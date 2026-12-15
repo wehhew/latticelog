@@ -12,7 +12,8 @@ priv struct VbcProgram {
   query_rels : Array[String]
   uses_custom_lattice : Bool
   uses_custom_fn : Bool
-  retract_probe : (String, Array[Value])? // fresh fact to add+retract round-trip
+  retract_probe : (String, Array[Value])? // live-graph fact to add+retract round-trip
+  aux_split : (Array[String], Int32, Array[(String, Array[String])])? // (extra_decls, rule_idx, replacement_rules)
 }
 
 ///|
@@ -71,11 +72,12 @@ fn make_threshold_iv_ops() -> OracleLatticeOps {
 
 ///|
 /// Generates a valid-by-construction, high-collision multi-stratum program
-/// spanning all 10 lattices, 0-arity/0-key, `not`, `agg` (including empty
-/// groups & chained `agg`), `CheckLetEq`, Kleene 3VL `Skip`, and `ColType::Any`.
+/// spanning all 10 lattices, mutual recursion (`rel <-> rel`, `lat <-> lat`),
+/// 0-arity/0-key, `not`, `agg` (including empty groups & chained `agg`),
+/// `CheckLetEq`, Kleene 3VL `Skip`, guarded `/` & `%`, and `ColType::Any`.
 fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram {
   let n_nodes = 3 + vbc_rng_int(rng, 3) // dense domain U in {3, 4, 5}
-  let family = seed_idx % 10
+  let family = seed_idx % 12
   let decls : Array[String] = []
   let facts : Array[String] = []
   let rules : Array[(String, Array[String])] = []
@@ -83,8 +85,9 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
   let mut uses_custom_lattice = false
   let mut uses_custom_fn = false
   let mut retract_probe : (String, Array[Value])? = None
+  let mut aux_split : (Array[String], Int32, Array[(String, Array[String])])? = None
 
-  // Helper to emit a dense cyclic directed edge graph (guaranteed >= 1 cycle)
+  // Helper to emit a dense cyclic directed edge graph (guaranteed >= 1 cycle, all weights >= 1)
   let add_weighted_edges = fn(rel_name : String, as_float : Bool) -> Unit {
     for u = 0; u < n_nodes; u = u + 1 {
       let next_u = (u + 1) % n_nodes
@@ -109,7 +112,7 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
 
   match family {
     0 => {
-      // Min<Int> cyclic SSSP + CheckLetEq + stratified `not` + chained `agg` + 0-arity
+      // Min<Int> cyclic SSSP + CheckLetEq + chained `agg` + 0-arity
       decls.push("rel Node(x: Int).")
       decls.push("rel Edge(u: Int, v: Int, w: Int).")
       decls.push("lat Dist(u: Int, v: Int; c: Min<Int>).")
@@ -137,10 +140,21 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       query_rels.push("Dist")
       query_rels.push("HasShort")
       query_rels.push("ShortDeg")
-      retract_probe = Some(("Node", [Int(99L)]))
+      // Live shortcut edge on existing nodes (0 -> 1, weight 0 < all EDB weights >= 1)
+      retract_probe = Some(("Edge", [Int(0L), Int(1L), Int(0L)]))
+      aux_split = Some(
+        (
+          ["rel AuxShort(u: Int, v: Int, d: Int)."],
+          2,
+          [
+            ("AuxShort(u, v, d)", ["Dist(u, v; d)", "let v = u + 1"]),
+            ("HasShort()", ["AuxShort(u, v, d)", "d <= \{lim}"]),
+          ],
+        ),
+      )
     }
     1 => {
-      // Max<Int> bounded monotone recursion (`min_val(d + w, cap)`) + stratified `agg sum/min/max`
+      // Max<Int> bounded monotone recursion (`min_val(d + w, cap)`) + stratified `agg sum/count`
       decls.push("rel Node(x: Int).")
       decls.push("rel Edge(u: Int, v: Int, w: Int).")
       decls.push("lat Score(u: Int; s: Max<Int>).")
@@ -164,10 +178,24 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       )
       query_rels.push("Score")
       query_rels.push("Summary")
-      retract_probe = Some(("Score", [Int(99L), Int(7L)]))
+      // Live better lattice value on existing key 0 (strictly exceeds cap)
+      retract_probe = Some(("Score", [Int(0L), Int((cap + 5).to_int64())]))
+      aux_split = Some(
+        (
+          ["lat AuxScore(v: Int; s: Max<Int>)."],
+          0,
+          [
+            (
+              "AuxScore(v; min_val(s + w, \{cap}))",
+              ["Score(u; s)", "Edge(u, v, w)"],
+            ),
+            ("Score(v; s)", ["AuxScore(v; s)"]),
+          ],
+        ),
+      )
     }
     2 => {
-      // Min<Float> + Max<Float> across two strata + sorted Float `agg sum`
+      // Min<Float> + Max<Float> across two strata + logical-PK-sorted Float `agg sum`
       decls.push("rel EdgeF(u: Int, v: Int, w: Float).")
       decls.push("lat LowF(u: Int; c: Min<Float>).")
       decls.push("lat HighF(u: Int; c: Max<Float>).")
@@ -183,10 +211,21 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       query_rels.push("LowF")
       query_rels.push("HighF")
       query_rels.push("TotalLow")
-      retract_probe = Some(("LowF", [Int(99L), Float(3.5)]))
+      // Live strictly-better value on existing key 1 (-1.0 < all positive path costs)
+      retract_probe = Some(("LowF", [Int(1L), Float(-1.0)]))
+      aux_split = Some(
+        (
+          ["lat AuxLow(v: Int; c: Min<Float>)."],
+          0,
+          [
+            ("AuxLow(v; d + w)", ["LowF(u; d)", "EdgeF(u, v, w)"]),
+            ("LowF(v; c)", ["AuxLow(v; c)"]),
+          ],
+        ),
+      )
     }
     3 => {
-      // BoolOr + BoolAnd + 0-key `lat` + `!b` / `b == false` / `not`
+      // BoolOr + BoolAnd + 0-key `lat` + `!b` / `not` on lasso graph (node 0 stays Clean)
       decls.push("rel Node(x: Int).")
       decls.push("rel Edge(u: Int, v: Int).")
       decls.push("lat AllOk(u: Int; ok: BoolAnd).")
@@ -195,12 +234,15 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       decls.push("rel Clean(u: Int).")
       for u = 0; u < n_nodes; u = u + 1 {
         facts.push("Node(\{u}).")
-        let next_u = (u + 1) % n_nodes
-        facts.push("Edge(\{u}, \{next_u}).")
         facts.push("AllOk(\{u}; true).")
       }
-      let bad_src = vbc_rng_int(rng, n_nodes)
-      facts.push("AllOk(\{bad_src}; false).")
+      // Lasso: 0 -> 1, cycle on 1..n_nodes-1
+      facts.push("Edge(0, 1).")
+      for u = 1; u < n_nodes; u = u + 1 {
+        let next_u = if u + 1 < n_nodes { u + 1 } else { 1 }
+        facts.push("Edge(\{u}, \{next_u}).")
+      }
+      facts.push("AllOk(1; false).")
       rules.push(("AllOk(v; b)", ["AllOk(u; b)", "Edge(u, v)"]))
       rules.push(("AnyBad(u; false)", ["Node(u)"]))
       rules.push(("AnyBad(u; true)", ["AllOk(u; b)", "!b"]))
@@ -214,10 +256,21 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       query_rels.push("AnyBad")
       query_rels.push("GlobalAlarm")
       query_rels.push("Clean")
-      retract_probe = Some(("Node", [Int(99L)]))
+      // Live flip on existing clean node 0: AllOk(0; false) removes Clean(0)
+      retract_probe = Some(("AllOk", [Int(0L), Bool(false)]))
+      aux_split = Some(
+        (
+          ["rel AuxBad(u: Int)."],
+          2,
+          [
+            ("AuxBad(u)", ["AllOk(u; b)", "!b"]),
+            ("AnyBad(u; true)", ["AuxBad(u)"]),
+          ],
+        ),
+      )
     }
     4 => {
-      // SetUnion finite closure (`union`, `intersect`, `diff`, `size`, `in`)
+      // SetUnion finite closure (`union`, `size`, `in`)
       decls.push("rel Node(x: Int).")
       decls.push("rel Edge(u: Int, v: Int).")
       decls.push("lat Reach(u: Int; s: SetUnion).")
@@ -231,6 +284,9 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
           facts.push("Edge(\{u}, \{v}).")
         }
       }
+      // Existing upstream feeder node `n_nodes` -> 0 (not yet reachable from cycle)
+      facts.push("Node(\{n_nodes}).")
+      facts.push("Edge(\{n_nodes}, 0).")
       rules.push(("Reach(u; set[u])", ["Node(u)"]))
       rules.push(
         (
@@ -243,10 +299,21 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       )
       query_rels.push("Reach")
       query_rels.push("BigReach")
-      retract_probe = Some(("Node", [Int(99L)]))
+      // Live shortcut edge `0 -> n_nodes` adds `n_nodes` to every cycle node's Reach set
+      retract_probe = Some(("Edge", [Int(0L), Int(n_nodes.to_int64())]))
+      aux_split = Some(
+        (
+          ["rel AuxZero(u: Int, s: Set)."],
+          2,
+          [
+            ("AuxZero(u, s)", ["Reach(u; s)", "0 in s"]),
+            ("BigReach(u, size(s))", ["AuxZero(u, s)", "size(s) >= 2"]),
+          ],
+        ),
+      )
     }
     5 => {
-      // Flat<Int> constant prop + `flat_mul(Top, 0)` + Kleene 3VL `Skip` (`||`, `!`, `flat_unwrap`)
+      // Flat<Int> constant prop + `flat_mul(Top, 0)` + Kleene 3VL `Skip` (`||`, `flat_unwrap`)
       decls.push("rel Edge(u: Int, v: Int).")
       decls.push("lat Const(u: Int; c: Flat<Int>).")
       decls.push("rel Exact(u: Int, v: Int).")
@@ -256,7 +323,8 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
         let c1 = vbc_rng_int(rng, 5)
         facts.push("Const(\{u}; \{c1}).")
       }
-      facts.push("Const(0; 1). Const(0; 2).") // forces Top on node 0
+      facts.push("Const(0; 1). Const(0; 2).") // forces Top on cycle
+      facts.push("Const(\{n_nodes}; 5).") // stays constant 5
       rules.push(("Const(v; flat_add(c, 1))", ["Const(u; c)", "Edge(u, v)"]))
       rules.push(("Const(99; flat_mul(c, 0))", ["Const(0; c)"]))
       rules.push(("Exact(u, flat_unwrap(c))", ["Const(u; c)"]))
@@ -271,7 +339,18 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       query_rels.push("Const")
       query_rels.push("Exact")
       query_rels.push("EitherPos")
-      retract_probe = Some(("Const", [Int(77L), Int(3L)]))
+      // Live conflict on existing key `n_nodes`: 5 ⊔ 6 = Top removes it from Exact
+      retract_probe = Some(("Const", [Int(n_nodes.to_int64()), Int(6L)]))
+      aux_split = Some(
+        (
+          ["lat AuxConst(v: Int; c: Flat<Int>)."],
+          0,
+          [
+            ("AuxConst(v; flat_add(c, 1))", ["Const(u; c)", "Edge(u, v)"]),
+            ("Const(v; c)", ["AuxConst(v; c)"]),
+          ],
+        ),
+      )
     }
     6 => {
       // Interval arithmetic + `IntervalEmpty` + recursive widening (guarantees widening_applied > 0!)
@@ -295,12 +374,23 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       )
       query_rels.push("Iv")
       query_rels.push("Bounded")
+      // Live lower-bound shift on existing cyclic node 0: [0, +inf] -> [-5, +inf]
       retract_probe = Some(
-        ("Iv", [Int(88L), Interval(lo=Some(1L), hi=Some(2L))]),
+        ("Iv", [Int(0L), Interval(lo=Some(-5L), hi=Some(-5L))]),
+      )
+      aux_split = Some(
+        (
+          ["rel AuxBnd(u: Int, a: Interval)."],
+          1,
+          [
+            ("AuxBnd(u, a)", ["Iv(u; a)", "iv_is_bounded(a)"]),
+            ("Bounded(u, iv_lo(a), iv_hi(a))", ["AuxBnd(u, a)"]),
+          ],
+        ),
       )
     }
     7 => {
-      // Interval widening with Unified Round 1 + `iv_lo_le` / `iv_hi_ge` / `iv_contains`
+      // Interval widening with Unified Round 1 + `iv_hi_ge` / `iv_contains`
       decls.push("rel Seed(u: Int, n: Int).")
       decls.push("lat Iv(u: Int; r: Interval).")
       decls.push("rel CoversZero(u: Int).")
@@ -313,7 +403,20 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       rules.push(("CoversZero(u)", ["Iv(u; a)", "iv_contains(a, 0)"]))
       query_rels.push("Iv")
       query_rels.push("CoversZero")
-      retract_probe = Some(("Seed", [Int(88L), Int(4L)]))
+      // Live interval merge on existing key 1: [b0, b0] ⊔ [0, 0] = [0, b0] adds CoversZero(1)
+      retract_probe = Some(
+        ("Iv", [Int(1L), Interval(lo=Some(0L), hi=Some(0L))]),
+      )
+      aux_split = Some(
+        (
+          ["rel AuxIv(u: Int, a: Interval)."],
+          3,
+          [
+            ("AuxIv(u, a)", ["Iv(u; a)"]),
+            ("CoversZero(u)", ["AuxIv(u, a)", "iv_contains(a, 0)"]),
+          ],
+        ),
+      )
     }
     8 => {
       // Custom threshold-widening lattice (`ThreshIv`) with monotone custom transfer fn `thresh_add`
@@ -321,24 +424,39 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
       uses_custom_fn = true
       decls.push("rel Edge(u: Int, v: Int).")
       decls.push("lat T(u: Int; r: ThreshIv).")
+      decls.push("rel DoneT(u: Int).")
       for u = 0; u < n_nodes; u = u + 1 {
         facts.push("Edge(\{u}, \{(u + 1) % n_nodes}).")
       }
       let delta = 2 + vbc_rng_int(rng, 4)
       facts.push("T(0; thresh_iv(0, 2)).")
+      // Existing feeder node `n_nodes` -> 0 stays bounded [0, 1]
+      facts.push("Edge(\{n_nodes}, 0).")
+      facts.push("T(\{n_nodes}; thresh_iv(0, 1)).")
       rules.push(("T(v; thresh_add(a, \{delta}))", ["T(u; a)", "Edge(u, v)"]))
+      rules.push(("DoneT(u)", ["T(u; _)", "Edge(u, _)"]))
       query_rels.push("T")
+      query_rels.push("DoneT")
+      // Live join on existing key `n_nodes`: [0, 1] ⊔ [3, 5] = [0, 5]
       retract_probe = Some(
-        ("T", [Int(88L), Interval(lo=Some(0L), hi=Some(1L))]),
+        ("T", [Int(n_nodes.to_int64()), Interval(lo=Some(3L), hi=Some(5L))]),
+      )
+      aux_split = Some(
+        (
+          ["rel AuxT(u: Int)."],
+          1,
+          [("AuxT(u)", ["T(u; _)"]), ("DoneT(u)", ["AuxT(u)", "Edge(u, _)"])],
+        ),
       )
     }
-    _ => {
-      // ColType::Any + custom fn + empty-group agg + guarded `/` & `%` + strings
+    9 => {
+      // ColType::Any + custom fn + empty-group agg + REAL guarded `/` & `%` using `d` + strings
       uses_custom_fn = true
       decls.push("rel Group(g: Str).")
       decls.push("rel Item(g: Str, v: Any, d: Int).")
       decls.push("rel Res(g: Str, s: Any, q: Int, ln: Int).")
       decls.push("rel EmptyMin(g: Str, m: Any).")
+      decls.push("rel SafeDiv(g: Str, q: Int, r: Int).")
       facts.push("Group(\"g0\"). Group(\"g1\"). Group(\"empty\").")
       let v1 = 10 + vbc_rng_int(rng, 30)
       let v2 = 5 + vbc_rng_int(rng, 20)
@@ -359,9 +477,95 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
           ["Group(g)", "let m = agg min(v) over Item(g, v, _)"],
         ),
       )
+      rules.push(
+        (
+          "SafeDiv(g, q, r)",
+          ["Item(g, _, d)", "d != 0", "let q = 100 / d", "let r = 100 % d"],
+        ),
+      )
       query_rels.push("Res")
       query_rels.push("EmptyMin")
-      retract_probe = Some(("Group", [Str("probe_tmp")]))
+      query_rels.push("SafeDiv")
+      // Live item on existing group "g0" (updates Res, EmptyMin, and SafeDiv)
+      retract_probe = Some(("Item", [Str("g0"), Int(1L), Int(5L)]))
+      aux_split = Some(
+        (
+          ["rel AuxNz(g: Str, d: Int)."],
+          2,
+          [
+            ("AuxNz(g, d)", ["Item(g, _, d)", "d != 0"]),
+            (
+              "SafeDiv(g, q, r)",
+              ["AuxNz(g, d)", "let q = 100 / d", "let r = 100 % d"],
+            ),
+          ],
+        ),
+      )
+    }
+    10 => {
+      // Mutually recursive `rel <-> rel` (`|SCC| == 2`): Odd <-> Even parity on bipartite 4-cycle + `not` + `agg`
+      decls.push("rel Edge(u: Int, v: Int).")
+      decls.push("rel Odd(u: Int, v: Int).")
+      decls.push("rel Even(u: Int, v: Int).")
+      decls.push("rel OnlyOdd(u: Int, v: Int).")
+      decls.push("rel ParityCnt(n: Int).")
+      facts.push("Edge(0, 1). Edge(1, 2). Edge(2, 3). Edge(3, 0).")
+      if vbc_rng_int(rng, 2) == 0 {
+        facts.push("Edge(1, 0).") // still bipartite
+      }
+      rules.push(("Odd(u, v)", ["Edge(u, v)"]))
+      rules.push(("Even(u, z)", ["Odd(u, v)", "Edge(v, z)"]))
+      rules.push(("Odd(u, z)", ["Even(u, v)", "Edge(v, z)"]))
+      rules.push(("OnlyOdd(u, v)", ["Odd(u, v)", "not Even(u, v)"]))
+      rules.push(("ParityCnt(n)", ["let n = agg count() over OnlyOdd(_, _)"]))
+      query_rels.push("Odd")
+      query_rels.push("Even")
+      query_rels.push("OnlyOdd")
+      query_rels.push("ParityCnt")
+      // Live odd-cycle shortcut `Edge(0, 2)` collapses bipartite parity!
+      retract_probe = Some(("Edge", [Int(0L), Int(2L)]))
+      aux_split = Some(
+        (
+          ["rel AuxEven(u: Int, z: Int)."],
+          1,
+          [
+            ("AuxEven(u, z)", ["Odd(u, v)", "Edge(v, z)"]),
+            ("Even(u, z)", ["AuxEven(u, z)"]),
+          ],
+        ),
+      )
+    }
+    _ => {
+      // Mutually recursive `lat <-> lat` (`|SCC| == 2`): OddDist <-> EvenDist (`Min<Int>`) + cross-stratum join
+      decls.push("rel Edge(u: Int, v: Int, w: Int).")
+      decls.push("lat OddDist(u: Int, v: Int; c: Min<Int>).")
+      decls.push("lat EvenDist(u: Int, v: Int; c: Min<Int>).")
+      decls.push("lat BestPair(u: Int, v: Int; c: Min<Int>).")
+      add_weighted_edges("Edge", false)
+      rules.push(("OddDist(u, v; w)", ["Edge(u, v, w)"]))
+      rules.push(
+        ("EvenDist(u, z; d + w)", ["OddDist(u, v; d)", "Edge(v, z, w)"]),
+      )
+      rules.push(
+        ("OddDist(u, z; d + w)", ["EvenDist(u, v; d)", "Edge(v, z, w)"]),
+      )
+      rules.push(("BestPair(u, v; d)", ["OddDist(u, v; d)"]))
+      rules.push(("BestPair(u, v; d)", ["EvenDist(u, v; d)"]))
+      query_rels.push("OddDist")
+      query_rels.push("EvenDist")
+      query_rels.push("BestPair")
+      // Live 0-weight shortcut edge on existing cyclic nodes `0 -> 1`
+      retract_probe = Some(("Edge", [Int(0L), Int(1L), Int(0L)]))
+      aux_split = Some(
+        (
+          ["lat AuxEvenD(u: Int, z: Int; c: Min<Int>)."],
+          1,
+          [
+            ("AuxEvenD(u, z; d + w)", ["OddDist(u, v; d)", "Edge(v, z, w)"]),
+            ("EvenDist(u, z; c)", ["AuxEvenD(u, z; c)"]),
+          ],
+        ),
+      )
     }
   }
   {
@@ -372,6 +576,7 @@ fn gen_vbc_program(seed_idx : Int32, rng : @splitmix.RandomState) -> VbcProgram 
     uses_custom_lattice,
     uses_custom_fn,
     retract_probe,
+    aux_split,
   }
 }
 
@@ -494,15 +699,7 @@ test "Layer 2 VbC 100U: frontend fuzz + closure check + queryFuzz metamorphic + 
     for ri = p.rules.length() - 1; ri >= 0; ri = ri - 1 {
       rev_rules.push(p.rules[ri])
     }
-    let p_rev : VbcProgram = {
-      decls: p.decls,
-      facts: p.facts,
-      rules: rev_rules,
-      query_rels: p.query_rels,
-      uses_custom_lattice: p.uses_custom_lattice,
-      uses_custom_fn: p.uses_custom_fn,
-      retract_probe: p.retract_probe,
-    }
+    let p_rev : VbcProgram = { ..p, rules: rev_rules, }
     let src_rev = render_vbc(p_rev)
     validate_vbc_frontend(p_rev, src_rev)
     let o_rev = build_oracle_for_vbc(p_rev)
@@ -523,15 +720,7 @@ test "Layer 2 VbC 100U: frontend fuzz + closure check + queryFuzz metamorphic + 
     if mut_rules.length() > 0 {
       mut_rules.push(mut_rules[0])
     }
-    let p_mut : VbcProgram = {
-      decls: p.decls,
-      facts: p.facts,
-      rules: mut_rules,
-      query_rels: p.query_rels,
-      uses_custom_lattice: p.uses_custom_lattice,
-      uses_custom_fn: p.uses_custom_fn,
-      retract_probe: p.retract_probe,
-    }
+    let p_mut : VbcProgram = { ..p, rules: mut_rules, }
     let src_mut = render_vbc(p_mut)
     validate_vbc_frontend(p_mut, src_mut)
     let o_mut = build_oracle_for_vbc(p_mut)
@@ -539,10 +728,60 @@ test "Layer 2 VbC 100U: frontend fuzz + closure check + queryFuzz metamorphic + 
     ignore(o_mut.run())
     assert_eq(snapshot_all_rels(o_mut, p.query_rels), base_snap)
 
-    // 4c. State-machine round-trip: add fresh fact -> run -> retract -> run == base_snap
+    // 4c. queryFuzz Metamorphic #3: Shuffled EDB insertion order (Fisher-Yates)
+    let shuf_facts : Array[String] = Array(capacity=p.facts.length())
+    for f in p.facts {
+      shuf_facts.push(f)
+    }
+    for fi = shuf_facts.length() - 1; fi > 0; fi = fi - 1 {
+      let j = vbc_rng_int(rng, fi + 1)
+      let tmp = shuf_facts[fi]
+      shuf_facts[fi] = shuf_facts[j]
+      shuf_facts[j] = tmp
+    }
+    let p_shuf : VbcProgram = { ..p, facts: shuf_facts, }
+    let src_shuf = render_vbc(p_shuf)
+    validate_vbc_frontend(p_shuf, src_shuf)
+    let o_shuf = build_oracle_for_vbc(p_shuf)
+    o_shuf.load_program(src_shuf)
+    ignore(o_shuf.run())
+    assert_eq(snapshot_all_rels(o_shuf, p.query_rels), base_snap)
+
+    // 4d. queryFuzz Metamorphic #4: Auxiliary predicate split (`Aux :- A, B`)
+    if p.aux_split is Some((extra_decls, split_idx, repl_rules)) {
+      let aux_decls : Array[String] = Array(
+        capacity=p.decls.length() + extra_decls.length(),
+      )
+      for d in p.decls {
+        aux_decls.push(d)
+      }
+      for d in extra_decls {
+        aux_decls.push(d)
+      }
+      let aux_rules : Array[(String, Array[String])] = []
+      for ri = 0; ri < p.rules.length(); ri = ri + 1 {
+        if ri == split_idx {
+          for nr in repl_rules {
+            aux_rules.push(nr)
+          }
+        } else {
+          aux_rules.push(p.rules[ri])
+        }
+      }
+      let p_aux : VbcProgram = { ..p, decls: aux_decls, rules: aux_rules, }
+      let src_aux = render_vbc(p_aux)
+      validate_vbc_frontend(p_aux, src_aux)
+      let o_aux = build_oracle_for_vbc(p_aux)
+      o_aux.load_program(src_aux)
+      ignore(o_aux.run())
+      assert_eq(snapshot_all_rels(o_aux, p.query_rels), base_snap)
+    }
+
+    // 4e. Live-graph state-machine round-trip: add real shortcut/value -> run (MUST perturb) -> retract -> run == base_snap
     if p.retract_probe is Some((rel_name, probe_tup)) {
       assert_true(o.add_fact(rel_name, probe_tup))
       ignore(o.run())
+      assert_true(snapshot_all_rels(o, p.query_rels) != base_snap)
       assert_true(o.retract(rel_name, probe_tup))
       ignore(o.run())
       assert_eq(snapshot_all_rels(o, p.query_rels), base_snap)
@@ -681,4 +920,36 @@ test "Layer 2 adversarial error & boundary corpus: exact ErrorKind and atomic ro
   assert_true(o_atom.retract_key("Cost", [Str("a")]))
   ignore(o_atom.run())
   assert_eq(o_atom.query("Cost"), [])
+
+  // 6. Guard scheduling regressions (PR #7 P0 #2):
+  // (a) Arithmetic guard `x - 1 != 0` MUST run BEFORE `let q = 10 / (x - 1)` on A(1)
+  let o_guard = run_oracle_checked(
+    (
+      #|rel A(x: Int).
+      #|rel Q(x: Int, q: Int).
+      #|A(1). A(3).
+      #|Q(x, q) :- A(x), x - 1 != 0, let q = 10 / (x - 1).
+    ),
+  )
+  assert_eq(o_guard.query("Q"), [[Int(3L), Int(5L)]])
+
+  // (b) `ColType::Any`: infallible guard `k == "ok"` MUST run BEFORE `str_len(v) > 0` even when reversed!
+  let o_any_guard = run_oracle_checked(
+    (
+      #|rel R(k: Str, v: Any).
+      #|rel Out(k: Str, n: Int).
+      #|R("bad", 42). R("ok", "hi").
+      #|Out(k, str_len(v)) :- R(k, v), str_len(v) > 0, k == "ok".
+    ),
+  )
+  assert_eq(o_any_guard.query("Out"), [[Str("ok"), Int(2L)]])
+
+  // 7. Arity checks in RefOracle `eval_call` & `load_program` (must raise TypeMismatch, never panic)
+  assert_eq(
+    expect_oracle_err(
+      "rel A(x: Str). rel B(n: Int). A(\"hi\"). B(str_len(x, x)) :- A(x).",
+    ),
+    Some(TypeMismatch),
+  )
+  assert_eq(expect_oracle_err("rel A(x: Int). A(1, 2)."), Some(TypeMismatch))
 }

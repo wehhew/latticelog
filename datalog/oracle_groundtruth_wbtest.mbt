@@ -396,6 +396,162 @@ test "Layer 1.6 ground truth: exact match against SQLite recursive CTE suite (5 
 }
 
 ///|
+/// Layer 1.7: Non-associative Float `agg sum` logical PK order + Mutually
+/// Recursive SCC (`|SCC| >= 2`: both `rel <-> rel` and `lat <-> lat`).
+test "Layer 1.7 ground truth: Float agg sum PK order & mutually recursive SCCs (rel<->rel, lat<->lat)" {
+  // 1. Non-associative Float `agg sum` ([1e16, -1e16, 1.0]):
+  // Canonical logical PK order `"a" < "b" < "c"`: ((1e16 + -1e16) + 1.0) == 1.0
+  // (Whereas sorting by float value would fold ((-1e16 + 1.0) + 1e16) == 0.0!)
+  let src_flt_a =
+    #|rel Row(k: Str, v: Float).
+    #|rel Sum(s: Float).
+    #|Row("a", 1.0e16). Row("b", -1.0e16). Row("c", 1.0).
+    #|Sum(s) :- let s = agg sum(v) over Row(_, v).
+  assert_eq(run_oracle_checked(src_flt_a).query("Sum"), [[Float(1.0)]])
+  // Reversed EDB insertion order must STILL fold in logical PK order `"a" < "b" < "c"` -> 1.0!
+  let src_flt_a_rev =
+    #|rel Row(k: Str, v: Float).
+    #|rel Sum(s: Float).
+    #|Row("c", 1.0). Row("b", -1.0e16). Row("a", 1.0e16).
+    #|Sum(s) :- let s = agg sum(v) over Row(_, v).
+  assert_eq(run_oracle_checked(src_flt_a_rev).query("Sum"), [[Float(1.0)]])
+  // Moving 1.0 to key `"a"` gives logical PK fold ((1.0 + 1e16) + -1e16) == 0.0!
+  let src_flt_b =
+    #|rel Row(k: Str, v: Float).
+    #|rel Sum(s: Float).
+    #|Row("a", 1.0). Row("b", 1.0e16). Row("c", -1.0e16).
+    #|Sum(s) :- let s = agg sum(v) over Row(_, v).
+  assert_eq(run_oracle_checked(src_flt_b).query("Sum"), [[Float(0.0)]])
+
+  // 2. Mutually recursive `rel <-> rel` (`|SCC| == 2`): Even/Odd parity reachability
+  // Graph: 0->1, 1->2, 2->0 (3-cycle), 2->3 (tail), plus isolated 4->5 (bipartite pair)
+  let adj_p : Array[Array[Int32]] = [[1], [2], [0, 3], [], [5], []]
+  let n_p = 6
+  let exp_odd : Array[Array[Value]] = []
+  let exp_even : Array[Array[Value]] = []
+  for start = 0; start < n_p; start = start + 1 {
+    let seen_even = Array::make(n_p, false)
+    let seen_odd = Array::make(n_p, false)
+    let q : Array[(Int32, Bool)] = []
+    for v in adj_p[start] {
+      if !seen_odd[v] {
+        seen_odd[v] = true
+        q.push((v, true))
+      }
+    }
+    let mut head = 0
+    while head < q.length() {
+      let (u, is_odd) = q[head]
+      head += 1
+      for v in adj_p[u] {
+        if is_odd {
+          if !seen_even[v] {
+            seen_even[v] = true
+            q.push((v, false))
+          }
+        } else if !seen_odd[v] {
+          seen_odd[v] = true
+          q.push((v, true))
+        }
+      }
+    }
+    for v = 0; v < n_p; v = v + 1 {
+      if seen_odd[v] {
+        exp_odd.push([Int(start.to_int64()), Int(v.to_int64())])
+      }
+      if seen_even[v] {
+        exp_even.push([Int(start.to_int64()), Int(v.to_int64())])
+      }
+    }
+  }
+  let src_rel_scc =
+    #|rel Edge(u: Int, v: Int).
+    #|rel Odd(u: Int, v: Int).
+    #|rel Even(u: Int, v: Int).
+    #|Edge(0, 1). Edge(1, 2). Edge(2, 0). Edge(2, 3). Edge(4, 5).
+    #|Odd(u, v) :- Edge(u, v).
+    #|Even(u, z) :- Odd(u, v), Edge(v, z).
+    #|Odd(u, z) :- Even(u, v), Edge(v, z).
+  let plan_rel_scc = validate_program(src_rel_scc)
+  let mut has_rel_scc2 = false
+  for st in plan_rel_scc.strata {
+    if st.is_recursive && st.relations.length() == 2 {
+      has_rel_scc2 = true
+    }
+  }
+  assert_true(has_rel_scc2)
+  let o_rscc = run_oracle_checked(src_rel_scc)
+  assert_eq(o_rscc.query("Odd"), exp_odd)
+  assert_eq(o_rscc.query("Even"), exp_even)
+
+  // 3. Mutually recursive `lat <-> lat` (`|SCC| == 2`): Parity Min<Int> shortest paths
+  let n_w = 4
+  let inf = 1_000_000_000L
+  let w_edges : Array[(Int32, Int32, Int64)] = [
+    (0, 1, 3L),
+    (1, 2, 2L),
+    (2, 0, 4L),
+    (2, 3, 1L),
+    (0, 2, 10L),
+  ]
+  // Independent 2-parity Bellman-Ford (`dist[u][v][0] = even-hop`, `dist[u][v][1] = odd-hop`)
+  let d_even = Array::makei(n_w, fn(_) { Array::make(n_w, inf) })
+  let d_odd = Array::makei(n_w, fn(_) { Array::make(n_w, inf) })
+  for e in w_edges {
+    if e.2 < d_odd[e.0][e.1] {
+      d_odd[e.0][e.1] = e.2
+    }
+  }
+  for _iter = 0; _iter < 2 * n_w; _iter = _iter + 1 {
+    for u = 0; u < n_w; u = u + 1 {
+      for e in w_edges {
+        if d_odd[u][e.0] < inf && d_odd[u][e.0] + e.2 < d_even[u][e.1] {
+          d_even[u][e.1] = d_odd[u][e.0] + e.2
+        }
+        if d_even[u][e.0] < inf && d_even[u][e.0] + e.2 < d_odd[u][e.1] {
+          d_odd[u][e.1] = d_even[u][e.0] + e.2
+        }
+      }
+    }
+  }
+  let exp_odd_d : Array[Array[Value]] = []
+  let exp_even_d : Array[Array[Value]] = []
+  for u = 0; u < n_w; u = u + 1 {
+    for v = 0; v < n_w; v = v + 1 {
+      if d_odd[u][v] < inf {
+        exp_odd_d.push([Int(u.to_int64()), Int(v.to_int64()), Int(d_odd[u][v])])
+      }
+      if d_even[u][v] < inf {
+        exp_even_d.push([
+          Int(u.to_int64()),
+          Int(v.to_int64()),
+          Int(d_even[u][v]),
+        ])
+      }
+    }
+  }
+  let src_lat_scc =
+    #|rel Edge(u: Int, v: Int, w: Int).
+    #|lat OddDist(u: Int, v: Int; c: Min<Int>).
+    #|lat EvenDist(u: Int, v: Int; c: Min<Int>).
+    #|Edge(0, 1, 3). Edge(1, 2, 2). Edge(2, 0, 4). Edge(2, 3, 1). Edge(0, 2, 10).
+    #|OddDist(u, v; w) :- Edge(u, v, w).
+    #|EvenDist(u, z; d + w) :- OddDist(u, v; d), Edge(v, z, w).
+    #|OddDist(u, z; d + w) :- EvenDist(u, v; d), Edge(v, z, w).
+  let plan_lat_scc = validate_program(src_lat_scc)
+  let mut has_lat_scc2 = false
+  for st in plan_lat_scc.strata {
+    if st.is_recursive && st.relations.length() == 2 {
+      has_lat_scc2 = true
+    }
+  }
+  assert_true(has_lat_scc2)
+  let o_lscc = run_oracle_checked(src_lat_scc)
+  assert_eq(o_lscc.query("OddDist"), exp_odd_d)
+  assert_eq(o_lscc.query("EvenDist"), exp_even_d)
+}
+
+///|
 /// Layer 5: 8 Human-Readable Golden Samples (DSL -> verified output snapshots)
 /// for semantic sign-off before Stage 4 coding begins.
 test "Layer 5 golden snapshots: 8 canonical semantic showcases" {
@@ -426,12 +582,12 @@ test "Layer 5 golden snapshots: 8 canonical semantic showcases" {
     ),
   )
 
-  // Golden 2: Stratified negation + chained aggregation + empty group
+  // Golden 2: Stratified negation (non-empty) + chained aggregation + empty group
   let g2 = run_oracle_checked(
     (
       #|rel Node(x: Int). rel Edge(u: Int, v: Int).
       #|rel Isolated(x: Int). rel Chain(x: Int, deg: Int, next_deg: Int).
-      #|Node(0). Node(1). Node(2). Node(3).
+      #|Node(0). Node(1). Node(2). Node(3). Node(4).
       #|Edge(0, 1). Edge(0, 2). Edge(1, 2). Edge(3, 0).
       #|Isolated(x) :- Node(x), not Edge(x, _), not Edge(_, x).
       #|Chain(x, n, m) :- Node(x), let n = agg count() over Edge(x, _), let y = n + 1, let m = agg count() over Edge(y, _).
@@ -439,16 +595,21 @@ test "Layer 5 golden snapshots: 8 canonical semantic showcases" {
   )
   assert_eq(
     oracle_format_rows("Isolated", g2.query("Isolated")),
-    "Isolated (0 rows):\n",
+    (
+      #|Isolated (1 rows):
+      #|  (4)
+      #|
+    ),
   )
   assert_eq(
     oracle_format_rows("Chain", g2.query("Chain")),
     (
-      #|Chain (4 rows):
+      #|Chain (5 rows):
       #|  (0, 2, 1)
       #|  (1, 1, 0)
       #|  (2, 0, 1)
       #|  (3, 1, 0)
+      #|  (4, 0, 1)
       #|
     ),
   )

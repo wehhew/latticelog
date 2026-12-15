@@ -1002,6 +1002,47 @@ fn RefOracle::eval_call(
   name : String,
   args : Array[Value],
 ) -> OracleOutcome raise DatalogError {
+  let expected_arity = match name {
+    "iv_empty" | "iv_top" => 0
+    "iv_point"
+    | "iv_is_empty"
+    | "iv_not_empty"
+    | "iv_is_bounded"
+    | "iv_lo"
+    | "iv_hi"
+    | "size"
+    | "is_top"
+    | "flat"
+    | "flat_unwrap"
+    | "to_float"
+    | "to_int"
+    | "abs"
+    | "str_len" => 1
+    "iv"
+    | "iv_lo_le"
+    | "iv_hi_ge"
+    | "iv_contains"
+    | "iv_add"
+    | "iv_sub"
+    | "iv_mul"
+    | "union"
+    | "intersect"
+    | "diff"
+    | "flat_add"
+    | "flat_sub"
+    | "flat_mul"
+    | "min_val"
+    | "max_val"
+    | "str_concat"
+    | "str_contains"
+    | "str_starts_with" => 2
+    _ => -1
+  }
+  if expected_arity >= 0 && args.length() != expected_arity {
+    raise DatalogError::type_mismatch(
+      "built-in `\{name}` expects \{expected_arity} arg(s), got \{args.length()}",
+    )
+  }
   match name {
     "iv" =>
       match (args[0], args[1]) {
@@ -1367,14 +1408,42 @@ fn RefOracle::load_program(
       Rule(r) => raw_rules.push(r)
     }
   }
-  // Resolve new rules purely
+  // Resolve new rules purely and validate atom arities/relation existence
   let resolved_rules : Array[RuleStmt] = []
   for r in raw_rules {
-    resolved_rules.push({
-      head: r.head,
-      body: oracle_resolve_body(r.body, tmp_name_to_idx),
-      span: r.span,
-    })
+    let body = oracle_resolve_body(r.body, tmp_name_to_idx)
+    let hid = match tmp_name_to_idx.get(r.head.rel) {
+      Some(id) => id
+      None =>
+        raise DatalogError::make(UnknownRelation, "unknown `\{r.head.rel}`")
+    }
+    let hsch = tmp_schemas[hid]
+    if r.head.keys.length() != hsch.key_cols.length() ||
+      (r.head.lat_val is Some(_)) != (hsch.lattice is Some(_)) {
+      raise DatalogError::type_mismatch(
+        "arity mismatch on head `\{r.head.rel}`",
+      )
+    }
+    for item in body {
+      match item {
+        PosAtom(a) | NegAtom(a, _) | AggBind(atom=a, ..) => {
+          let aid = match tmp_name_to_idx.get(a.rel) {
+            Some(id) => id
+            None =>
+              raise DatalogError::make(UnknownRelation, "unknown `\{a.rel}`")
+          }
+          let asch = tmp_schemas[aid]
+          if a.keys.length() != asch.key_cols.length() ||
+            (a.lat_val is Some(_)) != (asch.lattice is Some(_)) {
+            raise DatalogError::type_mismatch(
+              "arity mismatch on body atom `\{a.rel}`",
+            )
+          }
+        }
+        _ => ()
+      }
+    }
+    resolved_rules.push({ head: r.head, body, span: r.span, })
   }
   // Stage ground facts (FactStmt `Skip` silently skipped; hard error aborts commit!)
   let empty_env : Map[String, Value] = Map([])
@@ -1385,6 +1454,10 @@ fn RefOracle::load_program(
       None => raise DatalogError::make(UnknownRelation, "unknown `\{f.rel}`")
     }
     let sch = tmp_schemas[rid]
+    if f.keys.length() != sch.key_cols.length() ||
+      (f.lat_val is Some(_)) != (sch.lattice is Some(_)) {
+      raise DatalogError::type_mismatch("arity mismatch on fact `\{f.rel}`")
+    }
     let keys : Array[Value] = []
     let mut skipped = false
     for ci = 0; ci < f.keys.length(); ci = ci + 1 {
@@ -1730,83 +1803,144 @@ fn oracle_copy_env(env : Map[String, Value]) -> Map[String, Value] {
 }
 
 ///|
-/// Independently computes dependency order for `LetBind ∪ AggBind` in `rule`.
-fn oracle_order_binds(rule : RuleStmt) -> Array[Int32] {
-  let pos_vars : Map[String, Bool] = Map([])
-  for item in rule.body {
-    if item is PosAtom(atom) {
-      for p in atom.keys {
-        if p is Var(v, _) {
-          pos_vars[v] = true
+/// Local expression variable collector (keeps `RefOracle` 100% decoupled from `check.mbt`).
+fn oracle_collect_expr_vars(expr : Expr, out : Array[String]) -> Unit {
+  match expr {
+    Var(v, _) => out.push(v)
+    LitInt(_)
+    | LitFloat(_)
+    | LitBool(_)
+    | LitStr(_)
+    | LitTop(_)
+    | LitIntervalEmpty(_) => ()
+    LitSet(xs, _) =>
+      for x in xs {
+        oracle_collect_expr_vars(x, out)
+      }
+    Unary(_, inner, _) => oracle_collect_expr_vars(inner, out)
+    Binary(_, l, r, _) => {
+      oracle_collect_expr_vars(l, out)
+      oracle_collect_expr_vars(r, out)
+    }
+    Call(_, args, _) =>
+      for a in args {
+        oracle_collect_expr_vars(a, out)
+      }
+  }
+}
+
+///|
+/// Returns true iff `expr` is guaranteed to evaluate to `Bool` (or `Skip`)
+/// without raising any `DatalogError`, even when variables have `ColType::Any`.
+fn oracle_expr_is_guaranteed_bool(expr : Expr) -> Bool {
+  match expr {
+    LitBool(_) => true
+    Binary(Eq | Ne, l, r, _) =>
+      !oracle_expr_can_error(l) && !oracle_expr_can_error(r)
+    Call("is_top", args, _) if args.length() == 1 =>
+      !oracle_expr_can_error(args[0])
+    Unary(Not, inner, _) => oracle_expr_is_guaranteed_bool(inner)
+    Binary(And | Or, l, r, _) =>
+      oracle_expr_is_guaranteed_bool(l) && oracle_expr_is_guaranteed_bool(r)
+    _ => false
+  }
+}
+
+///|
+/// Conservative runtime-error check (sound even on `ColType::Any`):
+/// only pure literals, vars, `==`/`!=`, `is_top`/`flat`/`flat_unwrap`/`iv_empty`/`iv_top`,
+/// and boolean combinations thereof are guaranteed error-free.
+fn oracle_expr_can_error(expr : Expr) -> Bool {
+  match expr {
+    LitInt(_)
+    | LitBool(_)
+    | LitStr(_)
+    | LitTop(_)
+    | LitIntervalEmpty(_)
+    | Var(_) => false
+    LitFloat(d, _) => !d.is_finite()
+    LitSet(xs, _) => {
+      for x in xs {
+        if oracle_expr_can_error(x) {
+          return true
         }
       }
-      if atom.lat_val is Some(Var(v, _)) {
-        pos_vars[v] = true
+      false
+    }
+    Unary(Not, inner, _) => !oracle_expr_is_guaranteed_bool(inner)
+    Unary(Neg, _, _) => true
+    Binary(Eq | Ne, l, r, _) =>
+      oracle_expr_can_error(l) || oracle_expr_can_error(r)
+    Binary(And | Or, l, r, _) =>
+      !(oracle_expr_is_guaranteed_bool(l) && oracle_expr_is_guaranteed_bool(r))
+    Binary(_, _, _, _) => true
+    Call(name, args, _) =>
+      match name {
+        "iv_empty" | "iv_top" if args.length() == 0 => false
+        "is_top" | "flat" | "flat_unwrap" if args.length() == 1 =>
+          oracle_expr_can_error(args[0])
+        _ => true
+      }
+  }
+}
+
+///|
+fn oracle_item_can_error(item : BodyItem) -> Bool {
+  match item {
+    NegAtom(_) => false
+    Filter(e) => oracle_expr_can_error(e)
+    LetBind(expr~, ..) => oracle_expr_can_error(expr)
+    AggBind(op~, ..) => op != Count
+    PosAtom(_) => false
+  }
+}
+
+///|
+fn oracle_item_is_ready(
+  item : BodyItem,
+  env : Map[String, Value],
+  pending_bind_targets : Map[String, Bool],
+) -> Bool {
+  match item {
+    NegAtom(a, _) => {
+      for kp in a.keys {
+        if kp is Var(v, _) && !env.contains(v) {
+          return false
+        }
+      }
+      match a.lat_val {
+        Some(Var(v, _)) => env.contains(v)
+        _ => true
       }
     }
-  }
-  let binds : Array[Int32] = []
-  let owner : Map[String, Int32] = Map([])
-  for idx = 0; idx < rule.body.length(); idx = idx + 1 {
-    match rule.body[idx] {
-      LetBind(target~, ..) => {
-        let node = binds.length()
-        binds.push(idx)
-        if !pos_vars.contains(target) {
-          owner[target] = node
+    Filter(e) | LetBind(expr=e, ..) => {
+      let vs : Array[String] = []
+      oracle_collect_expr_vars(e, vs)
+      for v in vs {
+        if !env.contains(v) {
+          return false
         }
       }
-      AggBind(target~, ..) => {
-        let node = binds.length()
-        binds.push(idx)
-        owner[target] = node
-      }
-      _ => ()
+      true
     }
-  }
-  let m = binds.length()
-  let visited = Array::make(m, false)
-  let order : Array[Int32] = []
-  fn visit(u : Int32) -> Unit {
-    visited[u] = true
-    let idx = binds[u]
-    match rule.body[idx] {
-      LetBind(expr~, ..) => {
-        let vs : Array[(String, Span)] = []
-        collect_expr_vars(expr, vs)
-        for p in vs {
-          match owner.get(p.0) {
-            Some(d) if !visited[d] => visit(d)
-            _ => ()
-          }
+    AggBind(target~, atom~, ..) => {
+      for kp in atom.keys {
+        if kp is Var(v, _) &&
+          v != target &&
+          pending_bind_targets.contains(v) &&
+          !env.contains(v) {
+          return false
         }
       }
-      AggBind(target~, atom~, ..) => {
-        for kp in atom.keys {
-          if kp is Var(v, _) && v != target {
-            match owner.get(v) {
-              Some(d) if !visited[d] => visit(d)
-              _ => ()
-            }
-          }
-        }
-        if atom.lat_val is Some(Var(v, _)) && v != target {
-          match owner.get(v) {
-            Some(d) if !visited[d] => visit(d)
-            _ => ()
-          }
-        }
+      match atom.lat_val {
+        Some(Var(v, _)) if v != target &&
+          pending_bind_targets.contains(v) &&
+          !env.contains(v) => false
+        _ => true
       }
-      _ => ()
     }
-    order.push(idx)
+    PosAtom(_) => true
   }
-  for u = 0; u < m; u = u + 1 {
-    if !visited[u] {
-      visit(u)
-    }
-  }
-  order
 }
 
 ///|
@@ -1886,20 +2020,16 @@ fn RefOracle::eval_agg(
           Val(Int(oracle_big_to_i64(acc, "agg sum")))
         }
         Float(_) => {
-          let fs : Array[Double] = Array(capacity=matched_vals.length())
+          // Strict left-fold in canonical logical primary-key order (already sorted by `table_rows_snapshot`).
+          let mut acc = 0.0
           for v in matched_vals {
             match v {
-              Float(d) => fs.push(d)
+              Float(d) => acc = oracle_canon_float(acc + d)
               _ =>
                 raise DatalogError::type_mismatch(
                   "mixed/non-Float in `agg sum`",
                 )
             }
-          }
-          fs.sort_by(fn(a, b) { a.total_compare(b) })
-          let mut acc = 0.0
-          for d in fs {
-            acc = oracle_canon_float(acc + d)
           }
           Val(Float(acc))
         }
@@ -1961,17 +2091,35 @@ fn RefOracle::eval_rule_into_pending(
   pending_lat : Array[Map[String, (Array[Value], Value)]],
 ) -> Unit raise DatalogError {
   let pos_atoms : Array[AtomPat] = []
-  let neg_atoms : Array[AtomPat] = []
-  let filters : Array[Expr] = []
+  let rest_items : Array[BodyItem] = []
+  let pos_vars : Map[String, Bool] = Map([])
   for item in rule.body {
     match item {
-      PosAtom(a) => pos_atoms.push(a)
-      NegAtom(a, _) => neg_atoms.push(a)
-      Filter(e) => filters.push(e)
+      PosAtom(a) => {
+        pos_atoms.push(a)
+        for kp in a.keys {
+          if kp is Var(v, _) {
+            pos_vars[v] = true
+          }
+        }
+        if a.lat_val is Some(Var(v, _)) {
+          pos_vars[v] = true
+        }
+      }
+      _ => rest_items.push(item)
+    }
+  }
+  let pending_bind_targets : Map[String, Bool] = Map([])
+  for item in rest_items {
+    match item {
+      LetBind(target~, ..) =>
+        if !pos_vars.contains(target) {
+          pending_bind_targets[target] = true
+        }
+      AggBind(target~, ..) => pending_bind_targets[target] = true
       _ => ()
     }
   }
-  let bind_order = oracle_order_binds(rule)
   // Step 1: Enumerate all matching environments across `PosAtom`s
   let mut envs : Array[Map[String, Value]] = [Map([])]
   for atom in pos_atoms {
@@ -2008,81 +2156,66 @@ fn RefOracle::eval_rule_into_pending(
       return
     }
   }
-  // Step 2: Check safe guards (`not` + non-erroring filters) vs `LetBind`/`AggBind`
-  // Evaluate in declarative order: safe filters/negations that are already bound first,
-  // then binds in topological order, then remaining negations & filters, then head.
+  // Step 2: Ready-item two-tier scheduler:
+  //   Tier 0: always drain truly infallible ready guards/binds (`NegAtom`, pure `==`/`!=`, `flat_unwrap`, `agg count`).
+  //   Tier 1: execute the first ready fallible item in source order (preserving guard barriers such as
+  //           `x - 1 != 0, let q = 10 / (x - 1)` and `CheckLetEq` guards).
   let head_id = self.name_to_idx[rule.head.rel]
   let head_sch = self.schemas[head_id]
+  let m = rest_items.length()
   for env in envs {
-    // Run `NegAtom`s whose vars are already bound (guarding fallible `let`s!)
-    let neg_done = Array::make(neg_atoms.length(), false)
+    let done = Array::make(m, false)
+    let mut remaining = m
     let mut alive = true
-    for ni = 0; ni < neg_atoms.length(); ni = ni + 1 {
-      let na = neg_atoms[ni]
-      let mut all_bound = true
-      for kp in na.keys {
-        if kp is Var(v, _) && !env.contains(v) {
-          all_bound = false
-        }
-      }
-      if na.lat_val is Some(Var(v, _)) && !env.contains(v) {
-        all_bound = false
-      }
-      if all_bound {
-        neg_done[ni] = true
-        if self.neg_atom_matches_any(na, env) {
-          alive = false
+    while remaining > 0 && alive {
+      let mut picked = -1
+      // Tier 0: first ready infallible item
+      for idx = 0; idx < m; idx = idx + 1 {
+        if !done[idx] &&
+          !oracle_item_can_error(rest_items[idx]) &&
+          oracle_item_is_ready(rest_items[idx], env, pending_bind_targets) {
+          picked = idx
           break
         }
       }
-    }
-    if !alive {
-      continue
-    }
-    // Run `Filter`s whose vars are already bound and don't depend on uncomputed binds
-    let flt_done = Array::make(filters.length(), false)
-    for fi = 0; fi < filters.length(); fi = fi + 1 {
-      let fe = filters[fi]
-      let vs : Array[(String, Span)] = []
-      collect_expr_vars(fe, vs)
-      let mut all_bound = true
-      for p in vs {
-        if !env.contains(p.0) {
-          all_bound = false
-          break
-        }
-      }
-      if all_bound && !oracle_expr_is_fallible(fe) {
-        flt_done[fi] = true
-        match self.eval_expr(fe, env) {
-          Val(Bool(true)) => ()
-          Val(Bool(false)) | Skip => {
-            alive = false
+      // Tier 1: first ready fallible item in source order
+      if picked < 0 {
+        for idx = 0; idx < m; idx = idx + 1 {
+          if !done[idx] &&
+            oracle_item_is_ready(rest_items[idx], env, pending_bind_targets) {
+            picked = idx
             break
           }
-          _ => raise DatalogError::type_mismatch("filter expects Bool")
         }
       }
-    }
-    if !alive {
-      continue
-    }
-    // Evaluate `LetBind ∪ AggBind` in topological order
-    for b_idx in bind_order {
-      match rule.body[b_idx] {
+      if picked < 0 {
+        raise DatalogError::make(
+          UnboundVariable,
+          "unresolvable body item in rule `\{rule.head.rel}`",
+        )
+      }
+      done[picked] = true
+      remaining -= 1
+      match rest_items[picked] {
+        NegAtom(na, _) =>
+          if self.neg_atom_matches_any(na, env) {
+            alive = false
+          }
+        Filter(fe) =>
+          match self.eval_expr(fe, env) {
+            Val(Bool(true)) => ()
+            Val(Bool(false)) | Skip => alive = false
+            _ => raise DatalogError::type_mismatch("filter expects Bool")
+          }
         LetBind(target~, expr~, ..) =>
           match self.eval_expr(expr, env) {
-            Skip => {
-              alive = false
-              break
-            }
+            Skip => alive = false
             Val(v) => {
               let cv = oracle_canon_value(v)
               match env.get(target) {
                 Some(prev) =>
                   if oracle_compare_value(prev, cv) != 0 {
                     alive = false
-                    break
                   }
                 None => env[target] = cv
               }
@@ -2090,68 +2223,10 @@ fn RefOracle::eval_rule_into_pending(
           }
         AggBind(target~, op~, col~, atom~, ..) =>
           match self.eval_agg(op, col, atom, env) {
-            Skip => {
-              alive = false
-              break
-            }
+            Skip => alive = false
             Val(v) => env[target] = oracle_canon_value(v)
           }
-        _ => ()
-      }
-      // Immediately drain any newly-ready safe filters (e.g. `cnt == 0` guarding subsequent `let`)
-      for fi = 0; fi < filters.length(); fi = fi + 1 {
-        if flt_done[fi] || oracle_expr_is_fallible(filters[fi]) {
-          continue
-        }
-        let vs : Array[(String, Span)] = []
-        collect_expr_vars(filters[fi], vs)
-        let mut all_bound = true
-        for p in vs {
-          if !env.contains(p.0) {
-            all_bound = false
-            break
-          }
-        }
-        if all_bound {
-          flt_done[fi] = true
-          match self.eval_expr(filters[fi], env) {
-            Val(Bool(true)) => ()
-            Val(Bool(false)) | Skip => {
-              alive = false
-              break
-            }
-            _ => raise DatalogError::type_mismatch("filter expects Bool")
-          }
-        }
-      }
-      if !alive {
-        break
-      }
-    }
-    if !alive {
-      continue
-    }
-    // Remaining `NegAtom`s
-    for ni = 0; ni < neg_atoms.length(); ni = ni + 1 {
-      if !neg_done[ni] && self.neg_atom_matches_any(neg_atoms[ni], env) {
-        alive = false
-        break
-      }
-    }
-    if !alive {
-      continue
-    }
-    // Remaining `Filter`s (including fallible filters)
-    for fi = 0; fi < filters.length(); fi = fi + 1 {
-      if !flt_done[fi] {
-        match self.eval_expr(filters[fi], env) {
-          Val(Bool(true)) => ()
-          Val(Bool(false)) | Skip => {
-            alive = false
-            break
-          }
-          _ => raise DatalogError::type_mismatch("filter expects Bool")
-        }
+        PosAtom(_) => ()
       }
     }
     if !alive {
@@ -2200,76 +2275,6 @@ fn RefOracle::eval_rule_into_pending(
           }
         }
       _ => abort("unreachable")
-    }
-  }
-}
-
-///|
-fn oracle_expr_is_fallible(expr : Expr) -> Bool {
-  match expr {
-    LitInt(_)
-    | LitFloat(_)
-    | LitBool(_)
-    | LitStr(_)
-    | LitTop(_)
-    | LitIntervalEmpty(_)
-    | Var(_) => false
-    LitSet(xs, _) => {
-      for x in xs {
-        if oracle_expr_is_fallible(x) {
-          return true
-        }
-      }
-      false
-    }
-    Unary(Neg, _, _) => true
-    Unary(Not, inner, _) => oracle_expr_is_fallible(inner)
-    Binary(Add | Sub | Mul | Div | Mod, _, _, _) => true
-    Binary(_, l, r, _) =>
-      oracle_expr_is_fallible(l) || oracle_expr_is_fallible(r)
-    Call(name, args, _) => {
-      let fn_fallible = match name {
-        "abs" | "to_int" | "flat_add" | "flat_sub" | "flat_mul" => true
-        "iv"
-        | "iv_point"
-        | "iv_empty"
-        | "iv_top"
-        | "iv_lo_le"
-        | "iv_hi_ge"
-        | "iv_contains"
-        | "iv_not_empty"
-        | "iv_is_empty"
-        | "iv_is_bounded"
-        | "iv_lo"
-        | "iv_hi"
-        | "iv_add"
-        | "iv_sub"
-        | "iv_mul"
-        | "union"
-        | "intersect"
-        | "diff"
-        | "size"
-        | "is_top"
-        | "flat"
-        | "flat_unwrap"
-        | "to_float"
-        | "min_val"
-        | "max_val"
-        | "str_len"
-        | "str_concat"
-        | "str_contains"
-        | "str_starts_with" => false
-        _ => true // custom fn
-      }
-      if fn_fallible {
-        return true
-      }
-      for a in args {
-        if oracle_expr_is_fallible(a) {
-          return true
-        }
-      }
-      false
     }
   }
 }
