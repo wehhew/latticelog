@@ -29,11 +29,11 @@
 # datalog/lattice 零警告严格检查（含 proof-enabled 与 laws.mbtp）
 moon check --package-path datalog/lattice --deny-warn
 
-# 四端全量测试
-moon -C datalog test --target wasm-gc
-moon -C datalog test --target wasm
-moon -C datalog test --target js
-moon -C datalog test --target native
+# 四端全量测试（涵盖 datalog 白盒单测与 test/ 黑盒及回归套件）
+moon test --target wasm-gc
+moon test --target wasm
+moon test --target js
+moon test --target native
 
 # 仓库卫生门禁（UTF-8/LF、禁止产物、密钥与本机路径泄露扫描）
 python scripts/check_repo_hygiene.py

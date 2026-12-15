@@ -1,3 +1,4 @@
 members = [
   "./datalog",
+  "./test",
 ]
