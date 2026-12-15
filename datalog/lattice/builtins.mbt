@@ -725,6 +725,12 @@ pub struct ValSet[T] {
 }
 
 ///|
+/// Returns the `Bottom` element of `ValSet` (strictly below `ValSet::empty()`).
+pub fn[T] ValSet::bottom() -> ValSet[T] {
+  { elems: None, }
+}
+
+///|
 /// Returns the lifted empty set (`{}`), strictly above `Bottom`.
 pub fn[T] ValSet::empty() -> ValSet[T] {
   { elems: Some([]), }

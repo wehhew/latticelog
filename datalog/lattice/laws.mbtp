@@ -108,3 +108,13 @@ lemma interval_empty_identity(x : Interval) where {
   proof_require: x != Bottom,
   proof_ensure: Interval::join_values(Empty, x) == x,
 } {}
+
+///|
+lemma interval_widen_extensive_left(x : Interval, y : Interval) where {
+  proof_ensure: x.join_values(x.widen_values(y)) == x.widen_values(y),
+} {}
+
+///|
+lemma interval_widen_extensive_right(x : Interval, y : Interval) where {
+  proof_ensure: y.join_values(x.widen_values(y)) == x.widen_values(y),
+} {}
