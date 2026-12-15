@@ -383,8 +383,28 @@ fn ValTable::intern_str(
 }
 
 ///|
-/// Concatenates two interned strings while checking `max_string_bytes` BEFORE
-/// allocating the joined string.
+fn str_equals_concat(cand : String, a : String, b : String) -> Bool {
+  let la = a.length()
+  let lb = b.length()
+  if cand.length() != la + lb {
+    return false
+  }
+  for i = 0; i < la; i = i + 1 {
+    if cand.unsafe_get(i) != a.unsafe_get(i) {
+      return false
+    }
+  }
+  for j = 0; j < lb; j = j + 1 {
+    if cand.unsafe_get(la + j) != b.unsafe_get(j) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Concatenates two interned strings with zero-allocation cache-hit lookup and
+/// atomic `max_arena_cells`/`max_string_bytes` checks BEFORE allocating `sa + sb`.
 fn ValTable::concat_str(
   self : ValTable,
   a : ValId,
@@ -408,14 +428,35 @@ fn ValTable::concat_str(
       self.max_string_bytes,
     )
   }
-  let projected = self.string_bytes + total_len * 2
-  if projected > self.max_string_bytes || projected < self.string_bytes {
-    raise DatalogError::resource_limit(
-      "max_string_bytes",
-      self.max_string_bytes,
-    )
+  let mut h = mix_u32(HASH_SEED, total_len.reinterpret_as_uint())
+  for i = 0; i < sa.length(); i = i + 1 {
+    h = mix_u32(h, sa.unsafe_get(i).to_uint())
   }
-  self.intern_str(sa + sb)
+  for j = 0; j < sb.length(); j = j + 1 {
+    h = mix_u32(h, sb.unsafe_get(j).to_uint())
+  }
+  h = finalize_hash(h)
+  let mask = self.str_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.str_slots[pos]
+    if id == -1 {
+      let idx = self.strings.length()
+      self.check_pool_idx(idx)
+      self.check_and_charge(1, total_len)
+      self.strings.push(sa + sb)
+      self.str_slots[pos] = idx
+      if need_rehash(idx + 1, self.str_mask) {
+        self.rehash_str()
+      }
+      return make_valid(TAG_STR, idx)
+    }
+    if str_equals_concat(self.strings[id], sa, sb) {
+      return make_valid(TAG_STR, id)
+    }
+    pos = (pos + 1) & mask
+  }
+  val_bottom
 }
 
 ///|
@@ -1467,7 +1508,7 @@ fn format_public_value(v : Value) -> String {
       buf.write_char(']')
       buf.to_string()
     }
-    IntervalEmpty => "Interval::Empty"
+    IntervalEmpty => "IntervalEmpty"
     Interval(lo~, hi~) => {
       let lo_s = match lo {
         None => "-inf"
