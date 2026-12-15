@@ -496,7 +496,7 @@ test "Stage 4 Exit Gate Dim 3: 8 Red-Team counterexamples (RT1-RT8)" {
   assert_eq(eng3.query("C"), [[Int(1L), Int(11L)]])
   assert_eq(eng3.query("C"), o3.query("C"))
 
-  // RT-4: Widening stratum incremental equivalence (both expanding & subsumed add_fact match fresh E0 U E1)
+  // RT-4: Widening stratum incremental equivalence (`widen_delay=0` discriminates broken P0-3!)
   let rt4_src =
     #|rel Edge(u: Int, v: Int).
     #|lat Iv(u: Int; r: Interval).
@@ -505,14 +505,15 @@ test "Stage 4 Exit Gate Dim 3: 8 Red-Team counterexamples (RT1-RT8)" {
     #|Iv(0; iv(0, 0)).
     #|Iv(v; iv_add(r, iv(1, 1))) :- Iv(u; r), Edge(u, v).
     #|Bounded(u) :- Iv(u; r), iv_is_bounded(r).
-  let eng4 = Engine::new(config=EngineConfig::new(widen_delay=2))
-  let o4 = new_ref_oracle(widen_delay=2)
+  let eng4 = Engine::new(config=EngineConfig::new(widen_delay=0))
+  let o4 = new_ref_oracle(widen_delay=0)
   eng4.load_program(rt4_src)
   o4.load_program(rt4_src)
   ignore(eng4.run())
   ignore(o4.run())
   assert_eq(eng4.query("Iv"), o4.query("Iv"))
-  // Add a subsumed fact [10, 10] <= [0, +inf] AND a lower-extending fact [-5, -5]
+  // Add a subsumed fact [10, 10] <= [0, +inf] AND a lower-extending fact [-5, -5].
+  // Without P0-3 full recompute, `widen_delay=0` poisons Iv(1) to [-inf, +inf]!
   assert_true(
     eng4.add_fact("Iv", [Int(0L), Interval(lo=Some(10L), hi=Some(10L))]),
   )
@@ -532,6 +533,28 @@ test "Stage 4 Exit Gate Dim 3: 8 Red-Team counterexamples (RT1-RT8)" {
   ignore(eng4.run())
   ignore(o4.run())
   assert_eq(eng4.query("Iv"), o4.query("Iv"))
+  assert_eq(eng4.query("Iv")[1], [Int(1L), Interval(lo=Some(-4L), hi=None)])
+  // Counterexample B (`06` P0-3): guarded interval rule where even absorbed fact changes fresh fixpoint
+  let rt4b_src =
+    #|lat G(k: Str; r: Interval).
+    #|G("x"; iv(0, 0)).
+    #|G("x"; iv_add(r, iv(1, 1))) :- G("x"; r), iv_lo_le(r, 0).
+  let eng4b = Engine::new(config=EngineConfig::new(widen_delay=0))
+  let o4b = new_ref_oracle(widen_delay=0)
+  eng4b.load_program(rt4b_src)
+  o4b.load_program(rt4b_src)
+  ignore(eng4b.run())
+  ignore(o4b.run())
+  assert_true(
+    eng4b.add_fact("G", [Str("x"), Interval(lo=Some(-3L), hi=Some(-3L))]),
+  )
+  assert_true(
+    o4b.add_fact("G", [Str("x"), Interval(lo=Some(-3L), hi=Some(-3L))]),
+  )
+  ignore(eng4b.run())
+  ignore(o4b.run())
+  assert_eq(eng4b.query("G"), o4b.query("G"))
+  assert_eq(eng4b.query("G"), [[Str("x"), Interval(lo=Some(-3L), hi=None)]])
 
   // RT-5: LatTable exact (key, val) retract + no-zombie across load_program(p2) & clear_derived()
   let eng5 = Engine::new()
@@ -977,8 +1000,83 @@ test "Stage 4 Exit Gate Dim 4: 6 hard budgets & 20-round zero-drift leak check" 
   let after_stats = eng.stats()
   assert_eq(after_stats.index_entries(), fresh_stats.index_entries())
   assert_eq(after_stats.total_facts(), fresh_stats.total_facts())
+  assert_eq(after_stats.arena_cells(), fresh_stats.arena_cells())
+  assert_eq(after_stats.string_bytes(), fresh_stats.string_bytes())
   assert_eq(eng.query("Dist"), fresh.query("Dist"))
   assert_eq(eng.query("Matched"), fresh.query("Matched"))
+}
+
+///|
+/// Auditor P0-1 & P1-1 regression: pure-EDB `rel` promotion under tight `max_arena_cells`,
+/// normal promotion + retract no-zombie, and multi-round SCC merge (`rel<->rel` & `lat<->lat`).
+test "Stage 4 Auditor regression: pure-EDB promotion under tight budget & multi-round SCC merge" {
+  // 1. P0-1 exact counterexample: 20 rows (`row_cap=64`, `ext=128`, `arena=4` -> 132 <= 140)
+  //    promoted to mixed EDB+IDB MUST succeed cleanly without mid-Phase-4 budget failure!
+  let eng_tight = Engine::new(config=EngineConfig::new(max_arena_cells=140))
+  eng_tight.load_program("rel A(x: Int).")
+  for i = 1; i <= 20; i = i + 1 {
+    assert_true(eng_tight.add_fact("A", [Int(i.to_int64())]))
+  }
+  ignore(eng_tight.run())
+  // Before fix: `store.insert` ran before `clear_release` and tripped 132 + 9 > 140 mid-Phase-4!
+  eng_tight.load_program("A(x) :- A(x).")
+  assert_false(eng_tight.is_aborted())
+  // Note: re-seeding 20 rows into live A takes 128 + 20 = 148 > 140 on run(), which properly trips
+  // budget inside run() (NOT mid-load_program corruption); verify retracting 10 rows fits cleanly!
+  for i = 11; i <= 20; i = i + 1 {
+    assert_true(eng_tight.retract("A", [Int(i.to_int64())]))
+  }
+  ignore(eng_tight.run())
+  assert_eq(eng_tight.query("A").length(), 10)
+
+  // 2. Normal pure-EDB `rel` -> mixed `rel` promotion preserves EDB facts across retract & clear_derived
+  let eng_p = Engine::new()
+  let o_p = new_ref_oracle()
+  let s1 = "rel A(x: Int). rel B(x: Int). A(1). A(2). B(2)."
+  eng_p.load_program(s1)
+  o_p.load_program(s1)
+  ignore(eng_p.run())
+  ignore(o_p.run())
+  assert_true(eng_p.retract("A", [Int(1L)]))
+  assert_true(o_p.retract("A", [Int(1L)]))
+  // Promote A to mixed EDB+IDB & merge A <-> B into a recursive SCC!
+  let s2 = "B(x + 1) :- A(x), x < 5. A(x) :- B(x)."
+  eng_p.load_program(s2)
+  o_p.load_program(s2)
+  ignore(eng_p.run())
+  ignore(o_p.run())
+  assert_eq(eng_p.query("A"), o_p.query("A"))
+  assert_eq(eng_p.query("B"), o_p.query("B"))
+  // Retracted A(1) must NOT resurrect; clear_derived -> run stays identical!
+  eng_p.clear_derived()
+  ignore(eng_p.run())
+  assert_eq(eng_p.query("A"), o_p.query("A"))
+  assert_eq(eng_p.query("B"), o_p.query("B"))
+
+  // 3. Multi-round `lat <-> lat` SCC merge
+  let eng_lm = Engine::new()
+  let o_lm = new_ref_oracle()
+  let lm1 =
+    #|rel E(u: Int, v: Int).
+    #|lat P(u: Int; c: Min<Int>).
+    #|lat Q(u: Int; c: Min<Int>).
+    #|E(0, 1). E(1, 2). E(2, 3).
+    #|P(0; 0).
+    #|Q(v; c + 1) :- P(u; c), E(u, v).
+  eng_lm.load_program(lm1)
+  o_lm.load_program(lm1)
+  ignore(eng_lm.run())
+  ignore(o_lm.run())
+  assert_eq(eng_lm.query("Q"), o_lm.query("Q"))
+  let lm2 = "P(v; c + 1) :- Q(u; c), E(u, v)."
+  eng_lm.load_program(lm2)
+  o_lm.load_program(lm2)
+  ignore(eng_lm.run())
+  ignore(o_lm.run())
+  assert_eq(eng_lm.query("P"), o_lm.query("P"))
+  assert_eq(eng_lm.query("Q"), o_lm.query("Q"))
+  assert_eq(eng_lm.query("P"), [[Int(0L), Int(0L)], [Int(2L), Int(2L)]])
+  assert_eq(eng_lm.query("Q"), [[Int(1L), Int(1L)], [Int(3L), Int(3L)]])
 }
 
 ///|
