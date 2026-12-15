@@ -11,5 +11,9 @@ pub fn version() -> String {
 pub fn validate_program(source : StringView) -> PlanSummary raise DatalogError {
   let ast = parse_program(source.to_owned())
   let checked = check_program(ast, [], [], empty_check_env())
-  build_plan_summary(checked, [])
+  let compiled = compile_program(checked, new_val_table())
+  build_plan_summary(
+    checked,
+    compiled.index_reg.format_summary(checked.schemas),
+  )
 }

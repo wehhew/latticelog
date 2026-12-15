@@ -51,7 +51,7 @@ pub(all) struct PlanSummary {
 ///|
 /// Internal static expression type distinguishing `Flat(T)` and `Custom(name)`
 /// without expanding the public `ColType` surface.
-#derive(Eq, @debug.Debug)
+#derive(Eq)
 priv enum ExprType {
   Scalar(ColType)
   Flat(ColType)
@@ -61,7 +61,7 @@ priv enum ExprType {
 
 ///|
 /// Domain-indexed monotonicity tone of an expression wrt active same-SCC lattice vars.
-#derive(Eq, @debug.Debug)
+#derive(Eq)
 priv enum ValTone {
   /// Independent of active same-SCC lattice variables.
   Discrete
@@ -250,8 +250,6 @@ priv struct CheckedProgram {
   rules : Array[RuleStmt]
   /// Source text owning each rule in `rules` (for multi-round diagnostics).
   rule_sources : Array[String]
-  /// Unified topological order over `LetBind ∪ AggBind` body indices per rule.
-  rule_bind_orders : Array[Array[Int32]]
   /// Typed empty-group result type per `(rule_idx, body_idx)` AggBind.
   agg_col_types : Map[(Int32, Int32), ColType]
   /// Explicit group-by variable names per `(rule_idx, body_idx)` AggBind.
@@ -266,8 +264,6 @@ priv struct CheckedProgram {
   strata_recursive : Array[Bool]
   /// Inter-stratum edges: `stratum_edges[from_stratum]` -> `(to_stratum, is_strict)`.
   stratum_edges : Array[Array[(Int32, Bool)]]
-  /// Source text of the most recently checked program unit.
-  source : String
 }
 
 ///|
@@ -2184,7 +2180,7 @@ fn check_program(
 
     for b_idx in bind_order {
       match rule.body[b_idx] {
-        LetBind(target~, target_span~, expr~, ..) => {
+        LetBind(target~, target_span~, expr~) => {
           let rhs_ty = check_expr_type(
             expr,
             var_types,
@@ -2641,7 +2637,6 @@ fn check_program(
     facts,
     rules,
     rule_sources,
-    rule_bind_orders,
     agg_col_types,
     agg_group_by,
     rel_stratum,
@@ -2649,7 +2644,6 @@ fn check_program(
     strata_rules,
     strata_recursive,
     stratum_edges,
-    source: ast.source,
   }
 }
 

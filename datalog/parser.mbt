@@ -793,12 +793,7 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
         )
       } else {
         let expr = self.parse_expr()
-        LetBind(
-          target~,
-          target_span~,
-          expr~,
-          span=merge_span(kw.span, expr.span()),
-        )
+        LetBind(target~, target_span~, expr~)
       }
     }
     Ident(_) if self.peek_at(1).kind == LParen && self.has_atom_only_syntax() =>
