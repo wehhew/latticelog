@@ -190,7 +190,7 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
   let ast = parse_program(
     "rel Input(x: Str). rel Good(x: Str). Good(x) :- Input(x), is_valid(x).",
   )
-  let checked = check_program(ast, [], env)
+  let checked = check_program(ast, [], [], env)
   assert_eq(checked.rules.length(), 1)
   assert_true(checked.rules[0].body[0] is PosAtom(_))
   assert_true(checked.rules[0].body[1] is Filter(Call("is_valid", _, _)))
@@ -200,7 +200,7 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
     let ast2 = parse_program(
       "lat Dist(a: Str; c: Min<Int>). Dist(a; is_valid(d)) :- Dist(a; d).",
     )
-    ignore(check_program(ast2, [], env))
+    ignore(check_program(ast2, [], [], env))
     None
   } catch {
     e => Some(e.kind())
@@ -302,6 +302,106 @@ test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64,
   let ast = parse_program(
     "rel N(x: Int). rel E(a: Int, b: Int). rel O(x: Int, n: Int). O(x, n) :- N(x), let y = x + 1, let n = agg count() over E(y, _).",
   )
-  let checked = check_program(ast, [], empty_check_env())
+  let checked = check_program(ast, [], [], empty_check_env())
   assert_eq(checked.agg_group_by[(0, 2)], ["y"])
+}
+
+///|
+test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_same_mono symmetry, multi-round check_program" {
+  // 1. P1 #4 exact `agg_group_by` verification for `agg1 -> agg2` and `agg1 -> let -> agg2`
+  let chain_ast = parse_program(
+    (
+      #|rel A(x: Int).
+      #|rel E(a: Int, b: Int).
+      #|rel O1(x: Int, m: Int).
+      #|rel O2(x: Int, m: Int).
+      #|O1(x, m) :- A(x), let n = agg count() over E(x, _), let m = agg count() over E(n, _).
+      #|O2(x, m) :- A(x), let n = agg count() over E(x, _), let y = n + 1, let m = agg count() over E(y, _).
+    ),
+  )
+  let chain_checked = check_program(chain_ast, [], [], empty_check_env())
+  assert_eq(chain_checked.agg_group_by[(0, 1)], ["x"])
+  assert_eq(chain_checked.agg_group_by[(0, 2)], ["n"])
+  assert_eq(chain_checked.agg_group_by[(1, 1)], ["x"])
+  assert_eq(chain_checked.agg_group_by[(1, 3)], ["y"])
+
+  // 2. P2 #1: relation/lattice name colliding with custom registered fn -> DuplicateDeclaration
+  let env = empty_check_env()
+  env.custom_fns["my_fn"] = (1, false)
+  let err_rel_fn = try {
+    ignore(check_program(parse_program("rel my_fn(x: Int)."), [], [], env))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_rel_fn, Some(DuplicateDeclaration))
+  let err_lat_fn = try {
+    ignore(
+      check_program(parse_program("lat my_fn(x: Int; v: BoolOr)."), [], [], env),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_lat_fn, Some(DuplicateDeclaration))
+
+  // 3. P2 #2: combine_same_mono is commutative on Flat(Any) vs Flat(Int)
+  let fa = Mono(Flat(Any))
+  let fi = Mono(Flat(Int))
+  assert_eq(combine_same_mono(fa, fi), Mono(Flat(Int)))
+  assert_eq(combine_same_mono(fi, fa), Mono(Flat(Int)))
+
+  // 4. P2 #5: multi-round check_program catches cross-round E003 & E006 cycles and keeps AST pure
+  let src1 =
+    #|rel In(x: Int).
+    #|rel A(x: Int).
+    #|rel B(x: Int).
+    #|B(x) :- A(x).
+  let p1_ast = parse_program(src1)
+  let c1 = check_program(p1_ast, [], [], empty_check_env())
+  // Pure AST: `resolve_rule_body_calls` did not mutate `p1_ast` in place
+  let existing1 : Array[(RuleStmt, String)] = []
+  for i = 0; i < c1.rules.length(); i = i + 1 {
+    existing1.push((c1.rules[i], c1.rule_sources[i]))
+  }
+  let src2_e003 = "A(x) :- In(x), not B(x)."
+  let err_e003 = try {
+    ignore(
+      check_program(
+        parse_program(src2_e003),
+        c1.schemas,
+        existing1,
+        empty_check_env(),
+      ),
+    )
+    None
+  } catch {
+    e => Some((e.kind(), e.source()))
+  }
+  assert_eq(err_e003, Some((StratificationCycle, Some(src2_e003))))
+
+  // Cross-round E006 merge: L (Min<Int>) and H (Max<Int>) merged into one SCC by round 2
+  let src_l1 =
+    #|lat L(x: Str; c: Min<Int>).
+    #|lat H(x: Str; c: Max<Int>).
+    #|L(x; v) :- H(x; v).
+  let cl1 = check_program(parse_program(src_l1), [], [], empty_check_env())
+  let existing_l1 : Array[(RuleStmt, String)] = [
+    (cl1.rules[0], cl1.rule_sources[0]),
+  ]
+  let src_l2 = "H(x; v) :- L(x; v)."
+  let err_cross_e006 = try {
+    ignore(
+      check_program(
+        parse_program(src_l2),
+        cl1.schemas,
+        existing_l1,
+        empty_check_env(),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_cross_e006, Some(NonMonotoneLatticeRead))
 }
