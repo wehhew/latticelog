@@ -1,0 +1,152 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "local/latticelog/lattice"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn[L : BoundedLattice] check_bounded_lattice_laws(ArrayView[L]) -> LawViolation?
+
+pub fn[T : Eq] check_join_laws(ArrayView[T], (T, T) -> T) -> LawViolation?
+
+pub fn[L : Lattice] check_lattice_laws(ArrayView[L]) -> LawViolation?
+
+pub fn[L : WideningLattice] check_widening_laws(ArrayView[L]) -> LawViolation?
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum BoolAnd {
+  Bottom
+  Val(Bool)
+}
+pub fn BoolAnd::equal(Self, Self) -> Bool
+pub fn BoolAnd::join_values(Self, Self) -> Self
+pub impl BoundedLattice for BoolAnd
+pub impl Lattice for BoolAnd
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BoolOr {
+  Bottom
+  Val(Bool)
+}
+pub fn BoolOr::equal(Self, Self) -> Bool
+pub fn BoolOr::join_values(Self, Self) -> Self
+pub impl BoundedLattice for BoolOr
+pub impl Lattice for BoolOr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Flat[T] {
+  Bottom
+  Const(T)
+  Top
+}
+pub fn[T : Eq] Flat::equal(Self[T], Self[T]) -> Bool
+pub impl[T : Eq] BoundedLattice for Flat[T]
+pub impl[T : Eq] Lattice for Flat[T]
+
+#derive(Eq, @debug.Debug)
+pub enum Interval {
+  Bottom
+  Empty
+  Range(lo~ : Int64?, hi~ : Int64?)
+}
+pub fn Interval::contains(Self, Int64) -> Bool
+pub fn Interval::empty() -> Self
+pub fn Interval::equal(Self, Self) -> Bool
+pub fn Interval::hi(Self) -> Int64?
+pub fn Interval::is_bottom(Self) -> Bool
+pub fn Interval::is_empty(Self) -> Bool
+pub fn Interval::is_top(Self) -> Bool
+pub fn Interval::join_values(Self, Self) -> Self
+pub fn Interval::lo(Self) -> Int64?
+pub fn Interval::point(Int64) -> Self
+pub fn Interval::range(lo~ : Int64?, hi~ : Int64?) -> Self
+pub fn Interval::widen_values(Self, Self) -> Self
+pub impl BoundedLattice for Interval
+pub impl Lattice for Interval
+pub impl WideningLattice for Interval
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LawViolation {
+  NotIdempotent(Int32)
+  NotCommutative(Int32, Int32)
+  NotAssociative(Int32, Int32, Int32)
+  BottomNotIdentity(Int32)
+  LeqInconsistent(Int32, Int32)
+  TopNotAbsorbing(Int32)
+  WidenNotExtensive(Int32, Int32)
+}
+pub fn LawViolation::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub enum MaxFloat {
+  Bottom
+  Val(Double)
+}
+pub fn MaxFloat::equal(Self, Self) -> Bool
+pub fn MaxFloat::from_double(Double) -> Self?
+pub fn MaxFloat::value(Self) -> Double?
+pub impl Lattice for MaxFloat
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MaxInt {
+  Bottom
+  Val(Int64)
+}
+pub fn MaxInt::equal(Self, Self) -> Bool
+pub fn MaxInt::join_values(Self, Self) -> Self
+pub impl Lattice for MaxInt
+
+#derive(Eq, @debug.Debug)
+pub enum MinFloat {
+  Bottom
+  Val(Double)
+}
+pub fn MinFloat::equal(Self, Self) -> Bool
+pub fn MinFloat::from_double(Double) -> Self?
+pub fn MinFloat::value(Self) -> Double?
+pub impl Lattice for MinFloat
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MinInt {
+  Bottom
+  Val(Int64)
+}
+pub fn MinInt::equal(Self, Self) -> Bool
+pub fn MinInt::join_values(Self, Self) -> Self
+pub impl Lattice for MinInt
+
+#derive(Eq, @debug.Debug)
+pub struct ValSet[T] {
+  // private fields
+}
+pub fn[T : Compare] ValSet::contains(Self[T], T) -> Bool
+pub fn[T] ValSet::elements(Self[T]) -> ArrayView[T]?
+pub fn[T] ValSet::empty() -> Self[T]
+pub fn[T : Eq] ValSet::equal(Self[T], Self[T]) -> Bool
+pub fn[T : Compare] ValSet::from_array(ArrayView[T]) -> Self[T]
+pub fn[T : Compare] ValSet::intersect(Self[T], Self[T]) -> Self[T]
+pub fn[T] ValSet::is_bottom(Self[T]) -> Bool
+pub fn[T] ValSet::len(Self[T]) -> Int32
+pub fn[T] ValSet::singleton(T) -> Self[T]
+pub impl[T : Compare] Lattice for ValSet[T]
+
+// Type aliases
+
+// Traits
+pub(open) trait BoundedLattice : Lattice {
+  fn top() -> Self
+}
+
+pub(open) trait Lattice : Eq {
+  fn bottom() -> Self
+  fn join(Self, Self) -> Self
+  fn leq(Self, Self) -> Bool = _
+}
+
+pub(open) trait WideningLattice : Lattice {
+  fn widen(Self, Self) -> Self
+}

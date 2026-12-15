@@ -1,0 +1,151 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "local/latticelog"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn validate_program(StringView) -> PlanSummary raise DatalogError
+
+pub fn version() -> String
+
+// Errors
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub suberror DatalogError {
+  DatalogError(kind~ : ErrorKind, code~ : String, message~ : String, span~ : Span?, source~ : String?, hint~ : String?)
+}
+pub fn DatalogError::code(Self) -> String
+pub fn DatalogError::division_by_zero(String) -> Self
+pub fn DatalogError::engine_aborted() -> Self
+pub fn DatalogError::equal(Self, Self) -> Bool
+pub fn DatalogError::float_non_finite(String) -> Self
+pub fn DatalogError::format_diagnostic(Self) -> String
+pub fn DatalogError::hint(Self) -> String?
+pub fn DatalogError::integer_overflow(String) -> Self
+pub fn DatalogError::kind(Self) -> ErrorKind
+pub fn DatalogError::make(ErrorKind, String, span? : Span, source? : String, hint? : String) -> Self
+pub fn DatalogError::message(Self) -> String
+pub fn DatalogError::resource_limit(String, Int32) -> Self
+pub fn DatalogError::source(Self) -> String?
+pub fn DatalogError::span(Self) -> Span?
+pub fn DatalogError::to_string(Self) -> String
+pub fn DatalogError::type_mismatch(String, hint? : String) -> Self
+pub impl Show for DatalogError
+
+// Types and methods
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum AggOp {
+  Count
+  Sum
+  Min
+  Max
+}
+pub fn AggOp::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum ColType {
+  Int
+  Float
+  Bool
+  Str
+  Set
+  Interval
+  Any
+}
+pub fn ColType::equal(Self, Self) -> Bool
+
+#non_exhaustive
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum ErrorKind {
+  Syntax
+  UnboundVariable
+  StratificationCycle
+  NonMonotoneLatticeRead
+  TypeMismatch
+  UnknownRelation
+  UnknownLattice
+  UnknownFunction
+  DuplicateDeclaration
+  DivisionByZero
+  IntegerOverflow
+  FloatNonFinite
+  InvalidJson
+  JsonPrecisionError
+  DecodeError
+  InvalidLatticeResult
+  ResourceLimitExceeded
+  EngineAborted
+}
+pub fn ErrorKind::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum LatticeKind {
+  MinInt
+  MaxInt
+  MinFloat
+  MaxFloat
+  BoolOr
+  BoolAnd
+  SetUnion
+  Flat(ColType)
+  Interval
+  Custom(String)
+}
+pub fn LatticeKind::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct PlanSummary {
+  relations : Array[RelSchema]
+  strata : Array[StratumPlan]
+  rule_count : Int32
+  fact_count : Int32
+  indexes : Array[String]
+}
+pub fn PlanSummary::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct RelSchema {
+  name : String
+  id : Int32
+  key_cols : Array[(String, ColType)]
+  lattice : (String, LatticeKind)?
+}
+pub fn RelSchema::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Span {
+  offset : Int32
+  length : Int32
+  line : Int32
+  column : Int32
+}
+pub fn Span::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct StratumPlan {
+  stratum : Int32
+  relations : Array[String]
+  is_recursive : Bool
+  rule_count : Int32
+}
+pub fn StratumPlan::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Value {
+  Int(Int64)
+  Float(Double)
+  Bool(Bool)
+  Str(String)
+  Set(Array[Value])
+  IntervalEmpty
+  Interval(lo~ : Int64?, hi~ : Int64?)
+  Top
+  Custom(tag~ : Int32, payload~ : Bytes)
+}
+pub fn Value::equal(Self, Self) -> Bool
+
+// Type aliases
+
+// Traits

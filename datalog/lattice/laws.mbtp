@@ -1,0 +1,44 @@
+///|
+lemma min_int_idempotent(x : MinInt) where {
+  proof_ensure: x.join_values(x) == x,
+} {}
+
+///|
+lemma min_int_commutative(x : MinInt, y : MinInt) where {
+  proof_ensure: x.join_values(y) == y.join_values(x),
+} {}
+
+///|
+lemma min_int_associative(x : MinInt, y : MinInt, z : MinInt) where {
+  proof_ensure: x.join_values(y).join_values(z) == x.join_values(y.join_values(z)),
+} {}
+
+///|
+lemma min_int_bottom_identity(x : MinInt) where {
+  proof_ensure: MinInt::join_values(Bottom, x) == x,
+} {}
+
+///|
+lemma max_int_idempotent(x : MaxInt) where {
+  proof_ensure: x.join_values(x) == x,
+} {}
+
+///|
+lemma max_int_commutative(x : MaxInt, y : MaxInt) where {
+  proof_ensure: x.join_values(y) == y.join_values(x),
+} {}
+
+///|
+lemma max_int_associative(x : MaxInt, y : MaxInt, z : MaxInt) where {
+  proof_ensure: x.join_values(y).join_values(z) == x.join_values(y.join_values(z)),
+} {}
+
+///|
+lemma bool_or_commutative(x : BoolOr, y : BoolOr) where {
+  proof_ensure: x.join_values(y) == y.join_values(x),
+} {}
+
+///|
+lemma bool_and_commutative(x : BoolAnd, y : BoolAnd) where {
+  proof_ensure: x.join_values(y) == y.join_values(x),
+} {}
