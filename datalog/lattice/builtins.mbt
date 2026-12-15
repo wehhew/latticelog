@@ -239,7 +239,7 @@ fn BoolOr::join_values(self : BoolOr, other : BoolOr) -> BoolOr {
 fn BoolOr::eq_values(self : BoolOr, other : BoolOr) -> Bool {
   match (self, other) {
     (Bottom, Bottom) => true
-    (Val(true), Val(true)) | (Val(false), Val(false)) => true
+    (Val(a), Val(b)) => a == b
     _ => false
   }
 }
@@ -290,7 +290,7 @@ fn BoolAnd::join_values(self : BoolAnd, other : BoolAnd) -> BoolAnd {
 fn BoolAnd::eq_values(self : BoolAnd, other : BoolAnd) -> Bool {
   match (self, other) {
     (Bottom, Bottom) => true
-    (Val(true), Val(true)) | (Val(false), Val(false)) => true
+    (Val(a), Val(b)) => a == b
     _ => false
   }
 }
