@@ -134,7 +134,14 @@ fn FlatHashIndex::ensure_ready(
     self.clear_release(budget)
     let target_buckets = needed_pow2_cap(tbl.len, budget)
     let target_next = compute_paged_cap_for(tbl.len)
-    budget.check_delta(target_buckets + target_next)
+    let total_delta = target_buckets + target_next
+    if total_delta < target_buckets {
+      raise DatalogError::resource_limit(
+        "max_index_entries",
+        budget.max_entries,
+      )
+    }
+    budget.check_delta(total_delta)
     self.grow_next_tid_to(tbl.len, budget)
     budget.charge(target_buckets)
     let mask = target_buckets - 1
@@ -167,7 +174,11 @@ fn FlatHashIndex::ensure_ready(
   } else {
     0
   }
-  budget.check_delta(b_delta + n_delta)
+  let total_delta = b_delta + n_delta
+  if total_delta < b_delta {
+    raise DatalogError::resource_limit("max_index_entries", budget.max_entries)
+  }
+  budget.check_delta(total_delta)
   self.grow_next_tid_to(tbl.len, budget)
   if target_buckets > self.buckets.length() {
     self.rehash_buckets(tbl, target_buckets, budget)

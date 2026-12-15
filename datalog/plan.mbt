@@ -100,7 +100,6 @@ priv enum PlanOp {
     rel_id~ : Int32,
     mode~ : NegMode,
     eq_checks~ : FixedArray[(Int32, Int32)],
-    intra_eq~ : FixedArray[(Int32, Int32)],
   )
   Filter(CompiledExpr)
   EvalLet(dst_reg~ : Int32, expr~ : CompiledExpr)
@@ -710,7 +709,6 @@ fn compile_program(
       }
       let bound_col_reg : Array[Int32] = Array::make(total_cols, -1)
       let all_eq : Array[(Int32, Int32)] = []
-      let intra_eq : Array[(Int32, Int32)] = []
 
       let handle_neg_pat = fn(
         c : Int32,
@@ -783,12 +781,7 @@ fn compile_program(
         }
         _ => all_eq
       }
-      NegCheck(
-        rel_id=rid,
-        mode~,
-        eq_checks=array_to_fixed_pairs(eq_final),
-        intra_eq=array_to_fixed_pairs(intra_eq),
-      )
+      NegCheck(rel_id=rid, mode~, eq_checks=array_to_fixed_pairs(eq_final))
     }
 
     // Helper: compile an `AggBind` step

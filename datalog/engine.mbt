@@ -1031,29 +1031,37 @@ pub fn Engine::load_program(
       self.tables[rid].indexes.clear()
     }
 
-    // Promote existing pure-EDB `rel`s that now have rules, and clear non-pure-EDB tables if rules added
+    // Promote existing pure-EDB `rel`s and clear all rule-headed tables BEFORE charging EdbStore
+    // so refunded `freed_ext`/`freed_idx`/`freed_facts` are realized first (infallible Phase 4).
     if rules_added {
+      let promoted_snaps : Array[(Int32, Array[Array[ValId]])] = []
       for rid = 0; rid < old_rel_count; rid = rid + 1 {
         let tbl = self.tables[rid]
-        if has_rule_head[rid] {
-          if tbl.is_pure_edb && tbl.lat_kind is None {
-            let store = new_edb_store(tbl.cols.length())
-            let row_tmp : Array[ValId] = Array::make(
-              tbl.cols.length(),
-              val_bottom,
-            )
-            for tid = 0; tid < tbl.len; tid = tid + 1 {
-              for c = 0; c < tbl.cols.length(); c = c + 1 {
-                row_tmp[c] = tbl.cols.unsafe_get(c).get(tid)
-              }
-              ignore(store.insert(row_tmp, self.vt))
-            }
-            tbl.edb = Some(store)
+        if has_rule_head[rid] && tbl.is_pure_edb && tbl.lat_kind is None {
+          let rows : Array[Array[ValId]] = Array(capacity=tbl.len)
+          let w = tbl.cols.length()
+          for tid = 0; tid < tbl.len; tid = tid + 1 {
+            rows.push(Array::makei(w, c => tbl.cols.unsafe_get(c).get(tid)))
           }
+          promoted_snaps.push((rid, rows))
+        }
+      }
+      for rid = 0; rid < old_rel_count; rid = rid + 1 {
+        if has_rule_head[rid] {
+          let tbl = self.tables[rid]
           tbl.is_pure_edb = false
           let old_len = tbl.clear_release(self.vt, self.idx_budget)
           self.total_facts -= old_len
         }
+      }
+      for pair in promoted_snaps {
+        let (rid, rows) = pair
+        let tbl = self.tables[rid]
+        let store = new_edb_store(tbl.cols.length())
+        for r in rows {
+          ignore(store.insert(r, self.vt))
+        }
+        tbl.edb = Some(store)
       }
     }
 
@@ -1675,14 +1683,15 @@ fn Engine::exec_ops(
         }
         return
       }
-      NegCheck(rel_id~, mode~, eq_checks~, intra_eq~) => {
+      NegCheck(rel_id~, mode~, eq_checks~) => {
         let tbl = self.tables[rel_id]
+        let empty_intra : FixedArray[(Int32, Int32)] = []
         let mut matched = false
         match mode {
           NegPk(key_regs) => {
             let tid = tbl.pk_lookup_regs(regs, key_regs)
             if tid >= 0 &&
-              check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+              check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
               matched = true
             }
           }
@@ -1691,7 +1700,7 @@ fn Engine::exec_ops(
             fidx.ensure_ready(tbl, self.idx_budget)
             let mut tid = fidx.probe_head(regs, probe_regs)
             while tid != -1 {
-              if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+              if check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
                 matched = true
                 break
               }
@@ -1700,7 +1709,7 @@ fn Engine::exec_ops(
           }
           NegScan =>
             for tid = 0; tid < tbl.len; tid = tid + 1 {
-              if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+              if check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
                 matched = true
                 break
               }
