@@ -55,14 +55,12 @@ pub(all) enum AggOp {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv enum UnOp {
   Neg
   Not
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv enum BinOp {
   Or
   And
@@ -82,7 +80,6 @@ priv enum BinOp {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv enum Expr {
   LitInt(Int64, Span)
   LitFloat(Double, Span)
@@ -115,7 +112,6 @@ fn Expr::span(self : Expr) -> Span {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv enum Pattern {
   Wildcard(Span)
   Var(String, Span)
@@ -142,7 +138,6 @@ fn Pattern::span(self : Pattern) -> Span {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct AtomPat {
   rel : String
   keys : Array[Pattern]
@@ -151,7 +146,6 @@ priv struct AtomPat {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct HeadAtom {
   rel : String
   keys : Array[Expr]
@@ -160,7 +154,6 @@ priv struct HeadAtom {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv enum BodyItem {
   PosAtom(AtomPat)
   NegAtom(AtomPat, Span)
@@ -173,19 +166,17 @@ priv enum BodyItem {
     atom~ : AtomPat,
     span~ : Span,
   )
-  LetBind(target~ : String, target_span~ : Span, expr~ : Expr, span~ : Span)
+  LetBind(target~ : String, target_span~ : Span, expr~ : Expr)
   Filter(Expr)
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct ColSpec {
   name : String
   ty : ColType
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct RelDecl {
   name : String
   cols : Array[ColSpec]
@@ -193,7 +184,6 @@ priv struct RelDecl {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct LatDecl {
   name : String
   key_cols : Array[ColSpec]
@@ -203,7 +193,6 @@ priv struct LatDecl {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct FactStmt {
   rel : String
   keys : Array[Expr]
@@ -212,7 +201,6 @@ priv struct FactStmt {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct RuleStmt {
   head : HeadAtom
   body : Array[BodyItem]
@@ -220,7 +208,6 @@ priv struct RuleStmt {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv enum Stmt {
   Rel(RelDecl)
   Lat(LatDecl)
@@ -229,7 +216,6 @@ priv enum Stmt {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct ProgramAst {
   stmts : Array[Stmt]
   source : String

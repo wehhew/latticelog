@@ -1,5 +1,5 @@
 ///|
-#derive(Eq, @debug.Debug)
+#derive(Eq)
 priv enum TokenKind {
   // Keywords
   KwRel
@@ -50,7 +50,6 @@ priv enum TokenKind {
 }
 
 ///|
-#derive(Eq, @debug.Debug)
 priv struct Token {
   kind : TokenKind
   span : Span

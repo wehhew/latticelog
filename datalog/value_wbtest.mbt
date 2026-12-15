@@ -19,7 +19,7 @@ test "ValId 29-bit inline int packing & overflow boundaries" {
     assert_eq(vt.as_int(id), Some(x))
     assert_eq(vt.materialize(id), Int(x))
     // Canonical uniqueness
-    assert_eq(vt.intern_int(x), id)
+    assert_true(vt.intern_int(x) == id)
   }
   // Verify inline vs big tag boundary
   assert_eq(vt.intern_int(268_435_455L).tag(), TAG_INLINE_INT)
@@ -34,13 +34,13 @@ test "ValTable hash-consing: Str, Float (-0.0/NaN), CSR Set, Interval, Custom" {
   // Zero-alloc StringView interning matches String interning
   let s1 = vt.intern_str("hello")
   let s2 = vt.intern_str_view("xxhelloyy".clamped_view(start=2, end=7))
-  assert_eq(s1, s2)
+  assert_true(s1 == s2)
   assert_eq(vt.as_str(s1), Some("hello"))
 
   // Float canonicalization & NaN/Inf rejection
   let f0 = vt.intern_float(-0.0)
   let f1 = vt.intern_float(0.0)
-  assert_eq(f0, f1)
+  assert_true(f0 == f1)
   let nan_err = try {
     ignore(vt.intern_float(0.0 / 0.0))
     None
@@ -55,31 +55,31 @@ test "ValTable hash-consing: Str, Float (-0.0/NaN), CSR Set, Interval, Custom" {
   let c = vt.intern_str("c")
   let set1 = vt.intern_set([b, a, b])
   let set2 = vt.intern_set([a, b])
-  assert_eq(set1, set2)
+  assert_true(set1 == set2)
   assert_eq(vt.set_len(set1), 2)
   assert_true(vt.set_contains(set1, a))
   assert_false(vt.set_contains(set1, c))
   let set3 = vt.intern_set([b, c])
   let u = vt.set_union(set1, set3)
   assert_eq(vt.set_len(u), 3)
-  assert_eq(vt.set_union(u, set1), u) // subsumption fast-path
-  assert_eq(vt.set_intersect(set1, set3), vt.intern_set([b]))
-  assert_eq(vt.set_diff(u, set3), vt.intern_set([a]))
+  assert_true(vt.set_union(u, set1) == u) // subsumption fast-path
+  assert_true(vt.set_intersect(set1, set3) == vt.intern_set([b]))
+  assert_true(vt.set_diff(u, set3) == vt.intern_set([a]))
 
   // Interval normalization (lo > hi -> VAL_INTERVAL_EMPTY) & Cousot widen
   let emp = vt.intern_interval(Some(10L), Some(5L))
-  assert_eq(emp, val_interval_empty)
+  assert_true(emp == val_interval_empty)
   let iv1 = vt.intern_interval(Some(8L), Some(10L))
   let iv2 = vt.intern_interval(Some(7L), Some(10L))
   let w = vt.interval_widen(iv1, iv2)
   assert_eq(vt.materialize(w), Interval(lo=None, hi=Some(10L)))
-  assert_eq(vt.interval_join(emp, iv1), iv1)
+  assert_true(vt.interval_join(emp, iv1) == iv1)
 
   // Custom hash-consing
   let c1 = vt.intern_custom(1, b"abc")
   let c2 = vt.intern_custom(1, b"abc")
   let c3 = vt.intern_custom(2, b"abc")
-  assert_eq(c1, c2)
+  assert_true(c1 == c2)
   assert_true(c1 != c3)
 }
 
@@ -139,8 +139,8 @@ test "semantic_compare uses lexical string order (not shortlex)" {
   let vt = new_val_table()
   let z = vt.intern_str("z")
   let aa = vt.intern_str("aa")
-  assert_true(vt.semantic_compare(aa, z) < 0)
-  assert_true(vt.semantic_compare(z, aa) > 0)
+  assert_true(vt.semantic_compare_memo(aa, z, Map([])) < 0)
+  assert_true(vt.semantic_compare_memo(z, aa, Map([])) > 0)
 }
 
 ///|
@@ -209,20 +209,22 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
 
   // UTF-16 surrogate pair escape decodes to exact Unicode scalar U+1F600
   let toks = tokenize("\"\\uD83D\\uDE00\"")
-  assert_eq(toks[0].kind, StrLit("😀"))
+  assert_true(toks[0].kind == StrLit("😀"))
 }
 
 ///|
 test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64, atomic budget, nested Set, diagnostics" {
   // 1. Pre-interned val_interval_top & unified Interval arithmetic matches @lattice.Interval
   let vt = new_val_table()
-  assert_eq(vt.intern_interval(None, None), val_interval_top)
+  assert_true(vt.intern_interval(None, None) == val_interval_top)
   assert_false(vt.interval_is_bounded(val_interval_top))
   assert_true(ValTable::interval_not_empty(val_interval_top))
   assert_true(ValTable::interval_is_empty(val_interval_empty))
   let iv_zero = vt.intern_interval(Some(0L), Some(0L))
-  assert_eq(vt.interval_mul(iv_zero, val_interval_top), iv_zero)
-  assert_eq(vt.interval_mul(val_interval_empty, iv_zero), val_interval_empty)
+  assert_true(vt.interval_mul(iv_zero, val_interval_top) == iv_zero)
+  assert_true(
+    vt.interval_mul(val_interval_empty, iv_zero) == val_interval_empty,
+  )
   let iv_min = vt.intern_interval(
     Some(@int64.MIN_VALUE),
     Some(@int64.MIN_VALUE),
@@ -283,7 +285,7 @@ test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64,
   let s_b = vt.intern_set([vt.intern_str("c")])
   let outer1 = vt.intern_set([s_b, s_a])
   let outer2 = vt.intern_set([s_a, s_b])
-  assert_eq(vt.semantic_compare(outer1, outer2), 0)
+  assert_eq(vt.semantic_compare_memo(outer1, outer2, Map([])), 0)
 
   // 6. format_diagnostic tab/non-BMP/multiline alignment & EngineAborted wording
   let src = "\t😀 bad\nline2"
@@ -348,8 +350,8 @@ test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_sam
   // 3. P2 #2: combine_same_mono is commutative on Flat(Any) vs Flat(Int)
   let fa = Mono(Flat(Any))
   let fi = Mono(Flat(Int))
-  assert_eq(combine_same_mono(fa, fi), Mono(Flat(Int)))
-  assert_eq(combine_same_mono(fi, fa), Mono(Flat(Int)))
+  assert_true(combine_same_mono(fa, fi) == Mono(Flat(Int)))
+  assert_true(combine_same_mono(fi, fa) == Mono(Flat(Int)))
 
   // 4. P2 #5: multi-round check_program catches cross-round E003 & E006 cycles and keeps AST pure
   let src1 =
@@ -414,7 +416,7 @@ test "Contract audit whitebox: concat_str zero-alloc cache hit, IntervalEmpty fo
   let sb = vt.intern_str("cd") // 4 bytes -> 8
   let sab = vt.intern_str("abcd") // 8 bytes -> 16 (remaining = 4 < 8!)
   let hit = vt.concat_str(sa, sb)
-  assert_eq(hit, sab)
+  assert_true(hit == sab)
   assert_eq(vt.string_bytes, 16)
   // Cache miss exceeding max_string_bytes still fails cleanly before allocation
   let miss_err = try {
