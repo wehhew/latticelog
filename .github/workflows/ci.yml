@@ -1,0 +1,95 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' }}
+
+jobs:
+  verify-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Strict check on datalog/lattice
+        run: moon check --package-path datalog/lattice --deny-warn
+
+      - name: Check & 4-target test datalog module
+        run: |
+          moon -C datalog check
+          moon -C datalog test --target wasm-gc
+          moon -C datalog test --target wasm
+          moon -C datalog test --target js
+          moon -C datalog test --target native
+
+      - name: Verify Wasm release builds
+        run: |
+          moon -C datalog build --target wasm-gc --release
+          moon -C datalog build --target wasm --release
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Strict check on datalog/lattice
+        run: moon check --package-path datalog/lattice --deny-warn
+
+      - name: Check & 4-target test datalog module
+        run: |
+          moon -C datalog check
+          moon -C datalog test --target wasm-gc
+          moon -C datalog test --target wasm
+          moon -C datalog test --target js
+          moon -C datalog test --target native
+
+  lint-and-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run repository hygiene checks
+        run: python scripts/check_repo_hygiene.py
+
+  prove-pilot:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Install Z3 SMT solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+
+      - name: Run non-blocking moon prove pilot on datalog/lattice
+        run: moon -C datalog prove lattice

@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a bug in the Lattice Datalog compiler, E006 static analyzer, lattice algebra, or runtime engine.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Datalog / MoonBit Reproduction
+      placeholder: |
+        rel Edge(a: Str, b: Str, w: Int).
+        lat Dist(a: Str, b: Str; cost: Min<Int>).
+        ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, target (wasm-gc / wasm / js / native), moon version --all"
+    validations:
+      required: true
