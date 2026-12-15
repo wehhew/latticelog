@@ -400,41 +400,81 @@ fn Parser::parse_mul(self : Parser) -> Expr raise DatalogError {
 
 ///|
 fn Parser::parse_unary(self : Parser) -> Expr raise DatalogError {
-  match self.peek().kind {
-    Minus => {
-      let op = self.bump()
-      match self.peek().kind {
-        MinIntMagnitude => {
-          let lit = self.bump()
-          LitInt(@int64.MIN_VALUE, merge_span(op.span, lit.span))
+  let ops : Array[(UnOp, Span)] = []
+  while true {
+    match self.peek().kind {
+      Minus => {
+        if self.depth + ops.length() >= MAX_PARSE_DEPTH {
+          raise self.syntax_err(
+            "expression nesting depth exceeded limit (\{MAX_PARSE_DEPTH})",
+            self.peek().span,
+          )
         }
-        IntLit(v) => {
-          let lit = self.bump()
-          LitInt(-v, merge_span(op.span, lit.span))
-        }
-        FloatLit(d) => {
-          let lit = self.bump()
-          let c = canon_float(-d)
-          LitFloat(c, merge_span(op.span, lit.span))
-        }
-        _ => {
-          let inner = self.parse_unary()
-          Unary(Neg, inner, merge_span(op.span, inner.span()))
+        let op = self.bump()
+        match self.peek().kind {
+          MinIntMagnitude => {
+            let lit = self.bump()
+            let mut expr : Expr = LitInt(
+              @int64.MIN_VALUE,
+              merge_span(op.span, lit.span),
+            )
+            for i = ops.length() - 1; i >= 0; i = i - 1 {
+              let (uop, osp) = ops[i]
+              expr = Unary(uop, expr, merge_span(osp, expr.span()))
+            }
+            return expr
+          }
+          IntLit(v) => {
+            let lit = self.bump()
+            let mut expr : Expr = LitInt(-v, merge_span(op.span, lit.span))
+            for i = ops.length() - 1; i >= 0; i = i - 1 {
+              let (uop, osp) = ops[i]
+              expr = Unary(uop, expr, merge_span(osp, expr.span()))
+            }
+            return expr
+          }
+          FloatLit(d) => {
+            let lit = self.bump()
+            let mut expr : Expr = LitFloat(
+              canon_float(-d),
+              merge_span(op.span, lit.span),
+            )
+            for i = ops.length() - 1; i >= 0; i = i - 1 {
+              let (uop, osp) = ops[i]
+              expr = Unary(uop, expr, merge_span(osp, expr.span()))
+            }
+            return expr
+          }
+          _ => ops.push((Neg, op.span))
         }
       }
+      Bang => {
+        if self.depth + ops.length() >= MAX_PARSE_DEPTH {
+          raise self.syntax_err(
+            "expression nesting depth exceeded limit (\{MAX_PARSE_DEPTH})",
+            self.peek().span,
+          )
+        }
+        let op = self.bump()
+        ops.push((Not, op.span))
+      }
+      KwNot =>
+        raise self.syntax_err(
+          "`not` cannot be used inside expressions; use `!expr` for boolean negation",
+          self.peek().span,
+          hint="`not Atom(...)` is reserved exclusively for stratified relation negation",
+        )
+      _ => break
     }
-    Bang => {
-      let op = self.bump()
-      let inner = self.parse_unary()
-      Unary(Not, inner, merge_span(op.span, inner.span()))
-    }
-    KwNot => {
-      let op = self.bump()
-      let inner = self.parse_unary()
-      Unary(Not, inner, merge_span(op.span, inner.span()))
-    }
-    _ => self.parse_primary()
   }
+  self.depth += ops.length()
+  let mut expr = self.parse_primary()
+  self.depth -= ops.length()
+  for i = ops.length() - 1; i >= 0; i = i - 1 {
+    let (uop, osp) = ops[i]
+    expr = Unary(uop, expr, merge_span(osp, expr.span()))
+  }
+  expr
 }
 
 ///|
@@ -580,6 +620,14 @@ fn Parser::parse_pattern(self : Parser) -> Pattern raise DatalogError {
       ignore(self.bump())
       LitFloat(d, tok.span)
     }
+    MinIntMagnitude =>
+      raise DatalogError::make(
+        IntegerOverflow,
+        "integer literal `9223372036854775808` overflows signed 64-bit integer range",
+        span=tok.span,
+        source=self.src,
+        hint="maximum positive Int64 is 9223372036854775807",
+      )
     Minus => {
       let op = self.bump()
       match self.peek().kind {
@@ -683,14 +731,16 @@ fn Parser::has_atom_only_syntax(self : Parser) -> Bool {
 fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
   match self.peek().kind {
     KwNot => {
-      let kw = self.peek()
-      if self.peek_at(1).kind == LParen {
-        Filter(self.parse_expr())
-      } else {
-        ignore(self.bump())
-        let atom = self.parse_atom_pat()
-        NegAtom(atom, merge_span(kw.span, atom.span))
+      let kw = self.bump()
+      if self.peek().kind == LParen {
+        raise self.syntax_err(
+          "`not (...)` is not valid boolean negation; use `!(...)`",
+          kw.span,
+          hint="`not Atom(...)` is reserved for stratified relation negation",
+        )
       }
+      let atom = self.parse_atom_pat()
+      NegAtom(atom, merge_span(kw.span, atom.span))
     }
     KwLet => {
       let kw = self.bump()

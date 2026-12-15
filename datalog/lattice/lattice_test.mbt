@@ -356,3 +356,73 @@ test "check_join_laws detects broken custom lattices" {
   let v3 = @lattice.check_join_laws([0, 2, 4], fn(a, b) { (a + b) / 2 })
   assert_true(v3 is Some(NotAssociative(_, _, _)))
 }
+
+///|
+test "MinFloat/MaxFloat/Interval ::bottom() constructors & Interval saturating arithmetic" {
+  assert_eq(@lattice.MinFloat::bottom().value(), None)
+  assert_eq(@lattice.MaxFloat::bottom().value(), None)
+  assert_true(@lattice.Interval::bottom().is_bottom())
+  assert_true(@lattice.Interval::top().is_top())
+  assert_false(@lattice.Interval::top().is_bounded())
+  assert_true(@lattice.Interval::point(7L).is_bounded())
+
+  let emp = @lattice.Interval::empty()
+  let top = @lattice.Interval::top()
+  let zero = @lattice.Interval::point(0L)
+  let p_max = @lattice.Interval::point(@int64.MAX_VALUE)
+  let p_min = @lattice.Interval::point(@int64.MIN_VALUE)
+  let one = @lattice.Interval::point(1L)
+  let neg_one = @lattice.Interval::point(-1L)
+
+  // Empty absorbs before anything else
+  assert_eq(emp.add(top), emp)
+  assert_eq(top.sub(emp), emp)
+  assert_eq(emp.mul(zero), emp)
+  assert_eq(zero.mul(emp), emp)
+
+  // Multiplication: 0 * ±inf = 0
+  assert_eq(zero.mul(top), zero)
+  assert_eq(top.mul(zero), zero)
+  assert_eq(
+    @lattice.Interval::range(lo=Some(0L), hi=Some(1L)).mul(
+      @lattice.Interval::range(lo=Some(1L), hi=None),
+    ),
+    @lattice.Interval::range(lo=Some(0L), hi=None),
+  )
+
+  // INT64_MAX / INT64_MIN saturation (zero trap, sound over-approximation)
+  assert_eq(
+    p_max.add(one),
+    @lattice.Interval::range(lo=Some(@int64.MAX_VALUE), hi=None),
+  )
+  assert_eq(
+    p_min.sub(one),
+    @lattice.Interval::range(lo=None, hi=Some(@int64.MIN_VALUE)),
+  )
+  assert_eq(
+    zero.sub(p_min),
+    @lattice.Interval::range(lo=Some(@int64.MAX_VALUE), hi=None),
+  )
+  assert_eq(p_min.mul(one), p_min)
+  assert_eq(
+    p_min.mul(neg_one),
+    @lattice.Interval::range(lo=Some(@int64.MAX_VALUE), hi=None),
+  )
+}
+
+///|
+test "quickcheck 300U: Interval add/sub/mul monotonicity" {
+  @quickcheck.check(
+    fn(t : IntervalTriple) {
+      let a = t.a
+      let b = @lattice.Lattice::join(t.a, t.b) // guarantees a <= b
+      let c = t.c
+      @lattice.Lattice::leq(a.add(c), b.add(c)) &&
+      @lattice.Lattice::leq(a.sub(c), b.sub(c)) &&
+      @lattice.Lattice::leq(c.sub(a), c.sub(b)) &&
+      @lattice.Lattice::leq(a.mul(c), b.mul(c))
+    },
+    count=300U,
+    seed=0x7777_8888_9999_AAAAUL,
+  )
+}

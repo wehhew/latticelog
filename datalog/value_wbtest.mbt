@@ -211,3 +211,97 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
   let toks = tokenize("\"\\uD83D\\uDE00\"")
   assert_eq(toks[0].kind, StrLit("😀"))
 }
+
+///|
+test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64, atomic budget, nested Set, diagnostics" {
+  // 1. Pre-interned val_interval_top & unified Interval arithmetic matches @lattice.Interval
+  let vt = new_val_table()
+  assert_eq(vt.intern_interval(None, None), val_interval_top)
+  assert_false(vt.interval_is_bounded(val_interval_top))
+  assert_true(ValTable::interval_not_empty(val_interval_top))
+  assert_true(ValTable::interval_is_empty(val_interval_empty))
+  let iv_zero = vt.intern_interval(Some(0L), Some(0L))
+  assert_eq(vt.interval_mul(iv_zero, val_interval_top), iv_zero)
+  assert_eq(vt.interval_mul(val_interval_empty, iv_zero), val_interval_empty)
+  let iv_min = vt.intern_interval(
+    Some(@int64.MIN_VALUE),
+    Some(@int64.MIN_VALUE),
+  )
+  let iv_neg1 = vt.intern_interval(Some(-1L), Some(-1L))
+  let prod = vt.interval_mul(iv_min, iv_neg1)
+  assert_eq(vt.materialize(prod), Interval(lo=Some(@int64.MAX_VALUE), hi=None))
+  assert_eq(
+    @lattice.Interval::point(@int64.MIN_VALUE).mul(
+      @lattice.Interval::point(-1L),
+    ),
+    @lattice.Interval::range(lo=Some(@int64.MAX_VALUE), hi=None),
+  )
+  let iv_0_10 = vt.intern_interval(Some(0L), Some(10L))
+  assert_true(vt.interval_lo_le(iv_0_10, 0L))
+  assert_false(vt.interval_lo_le(iv_0_10, -1L))
+  assert_true(vt.interval_hi_ge(iv_0_10, 10L))
+  assert_false(vt.interval_hi_ge(iv_0_10, 11L))
+  assert_false(vt.interval_lo_le(val_interval_empty, 0L))
+
+  // 2. checked_double_to_int64 strict [-2^63, 2^63) guard
+  assert_eq(checked_double_to_int64(-9223372036854775808.0), @int64.MIN_VALUE)
+  assert_eq(checked_double_to_int64(42.9), 42L)
+  let ov_pos = try {
+    ignore(checked_double_to_int64(9223372036854775808.0))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(ov_pos, Some(IntegerOverflow))
+
+  // 3. Atomic check_and_charge: failing arena_cells must NOT leak string_bytes
+  let vt_small = new_val_table(max_arena_cells=4, max_string_bytes=100)
+  let before_bytes = vt_small.string_bytes
+  let err_atomic = try {
+    ignore(vt_small.intern_str("hello"))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_atomic, Some(ResourceLimitExceeded))
+  assert_eq(vt_small.string_bytes, before_bytes)
+
+  // 4. concat_str pre-checks max_string_bytes before allocation
+  let vt_str = new_val_table(max_arena_cells=100, max_string_bytes=20)
+  let sa = vt_str.intern_str("abcd") // 8 bytes
+  let sb = vt_str.intern_str("efgh") // 8 bytes -> 16 total
+  let err_cat = try {
+    ignore(vt_str.concat_str(sa, sb)) // would need +16 -> 32 > 20
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_cat, Some(ResourceLimitExceeded))
+
+  // 5. Memoized nested Set semantic_compare
+  let s_a = vt.intern_set([vt.intern_str("b"), vt.intern_str("a")])
+  let s_b = vt.intern_set([vt.intern_str("c")])
+  let outer1 = vt.intern_set([s_b, s_a])
+  let outer2 = vt.intern_set([s_a, s_b])
+  assert_eq(vt.semantic_compare(outer1, outer2), 0)
+
+  // 6. format_diagnostic tab/non-BMP/multiline alignment & EngineAborted wording
+  let src = "\t😀 bad\nline2"
+  let diag = DatalogError::make(
+    Syntax,
+    "test",
+    span={ offset: 4, length: 10, line: 1, column: 4, },
+    source=src,
+  ).format_diagnostic()
+  assert_true(diag.contains("1 | \t😀 bad\n  | \t  ^~~"))
+  assert_true(
+    DatalogError::engine_aborted().message().contains("runtime error"),
+  )
+
+  // 7. CheckedProgram explicitly records `agg_group_by` including let-bound variables
+  let ast = parse_program(
+    "rel N(x: Int). rel E(a: Int, b: Int). rel O(x: Int, n: Int). O(x, n) :- N(x), let y = x + 1, let n = agg count() over E(y, _).",
+  )
+  let checked = check_program(ast, [], empty_check_env())
+  assert_eq(checked.agg_group_by[(0, 2)], ["y"])
+}

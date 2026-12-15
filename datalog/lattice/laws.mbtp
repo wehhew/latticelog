@@ -10,7 +10,8 @@ lemma min_int_commutative(x : MinInt, y : MinInt) where {
 
 ///|
 lemma min_int_associative(x : MinInt, y : MinInt, z : MinInt) where {
-  proof_ensure: x.join_values(y).join_values(z) == x.join_values(y.join_values(z)),
+  proof_ensure: x.join_values(y).join_values(z) ==
+  x.join_values(y.join_values(z)),
 } {}
 
 ///|
@@ -30,7 +31,18 @@ lemma max_int_commutative(x : MaxInt, y : MaxInt) where {
 
 ///|
 lemma max_int_associative(x : MaxInt, y : MaxInt, z : MaxInt) where {
-  proof_ensure: x.join_values(y).join_values(z) == x.join_values(y.join_values(z)),
+  proof_ensure: x.join_values(y).join_values(z) ==
+  x.join_values(y.join_values(z)),
+} {}
+
+///|
+lemma max_int_bottom_identity(x : MaxInt) where {
+  proof_ensure: MaxInt::join_values(Bottom, x) == x,
+} {}
+
+///|
+lemma bool_or_idempotent(x : BoolOr) where {
+  proof_ensure: x.join_values(x) == x,
 } {}
 
 ///|
@@ -39,6 +51,60 @@ lemma bool_or_commutative(x : BoolOr, y : BoolOr) where {
 } {}
 
 ///|
+lemma bool_or_associative(x : BoolOr, y : BoolOr, z : BoolOr) where {
+  proof_ensure: x.join_values(y).join_values(z) ==
+  x.join_values(y.join_values(z)),
+} {}
+
+///|
+lemma bool_or_bottom_identity(x : BoolOr) where {
+  proof_ensure: BoolOr::join_values(Bottom, x) == x,
+} {}
+
+///|
+lemma bool_and_idempotent(x : BoolAnd) where {
+  proof_ensure: x.join_values(x) == x,
+} {}
+
+///|
 lemma bool_and_commutative(x : BoolAnd, y : BoolAnd) where {
   proof_ensure: x.join_values(y) == y.join_values(x),
+} {}
+
+///|
+lemma bool_and_associative(x : BoolAnd, y : BoolAnd, z : BoolAnd) where {
+  proof_ensure: x.join_values(y).join_values(z) ==
+  x.join_values(y.join_values(z)),
+} {}
+
+///|
+lemma bool_and_bottom_identity(x : BoolAnd) where {
+  proof_ensure: BoolAnd::join_values(Bottom, x) == x,
+} {}
+
+///|
+lemma interval_idempotent(x : Interval) where {
+  proof_ensure: x.join_values(x) == x,
+} {}
+
+///|
+lemma interval_commutative(x : Interval, y : Interval) where {
+  proof_ensure: x.join_values(y) == y.join_values(x),
+} {}
+
+///|
+lemma interval_associative(x : Interval, y : Interval, z : Interval) where {
+  proof_ensure: x.join_values(y).join_values(z) ==
+  x.join_values(y.join_values(z)),
+} {}
+
+///|
+lemma interval_bottom_identity(x : Interval) where {
+  proof_ensure: Interval::join_values(Bottom, x) == x,
+} {}
+
+///|
+lemma interval_empty_identity(x : Interval) where {
+  proof_require: x != Bottom,
+  proof_ensure: Interval::join_values(Empty, x) == x,
 } {}

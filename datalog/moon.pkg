@@ -8,4 +8,5 @@ import {
 
 import {
   "moonbitlang/core/int64",
+  "wehhew/latticelog/lattice",
 } for "wbtest"

@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "local/latticelog/lattice"
+package "wehhew/latticelog/lattice"
 
 import {
   "moonbitlang/core/debug",
@@ -23,7 +23,6 @@ pub(all) enum BoolAnd {
   Val(Bool)
 }
 pub fn BoolAnd::equal(Self, Self) -> Bool
-pub fn BoolAnd::join_values(Self, Self) -> Self
 pub impl BoundedLattice for BoolAnd
 pub impl Lattice for BoolAnd
 
@@ -33,7 +32,6 @@ pub(all) enum BoolOr {
   Val(Bool)
 }
 pub fn BoolOr::equal(Self, Self) -> Bool
-pub fn BoolOr::join_values(Self, Self) -> Self
 pub impl BoundedLattice for BoolOr
 pub impl Lattice for BoolOr
 
@@ -53,18 +51,22 @@ pub enum Interval {
   Empty
   Range(lo~ : Int64?, hi~ : Int64?)
 }
+pub fn Interval::add(Self, Self) -> Self
+pub fn Interval::bottom() -> Self
 pub fn Interval::contains(Self, Int64) -> Bool
 pub fn Interval::empty() -> Self
 pub fn Interval::equal(Self, Self) -> Bool
 pub fn Interval::hi(Self) -> Int64?
 pub fn Interval::is_bottom(Self) -> Bool
+pub fn Interval::is_bounded(Self) -> Bool
 pub fn Interval::is_empty(Self) -> Bool
 pub fn Interval::is_top(Self) -> Bool
-pub fn Interval::join_values(Self, Self) -> Self
 pub fn Interval::lo(Self) -> Int64?
+pub fn Interval::mul(Self, Self) -> Self
 pub fn Interval::point(Int64) -> Self
 pub fn Interval::range(lo~ : Int64?, hi~ : Int64?) -> Self
-pub fn Interval::widen_values(Self, Self) -> Self
+pub fn Interval::sub(Self, Self) -> Self
+pub fn Interval::top() -> Self
 pub impl BoundedLattice for Interval
 pub impl Lattice for Interval
 pub impl WideningLattice for Interval
@@ -86,6 +88,7 @@ pub enum MaxFloat {
   Bottom
   Val(Double)
 }
+pub fn MaxFloat::bottom() -> Self
 pub fn MaxFloat::equal(Self, Self) -> Bool
 pub fn MaxFloat::from_double(Double) -> Self?
 pub fn MaxFloat::value(Self) -> Double?
@@ -97,7 +100,6 @@ pub(all) enum MaxInt {
   Val(Int64)
 }
 pub fn MaxInt::equal(Self, Self) -> Bool
-pub fn MaxInt::join_values(Self, Self) -> Self
 pub impl Lattice for MaxInt
 
 #derive(Eq, @debug.Debug)
@@ -105,6 +107,7 @@ pub enum MinFloat {
   Bottom
   Val(Double)
 }
+pub fn MinFloat::bottom() -> Self
 pub fn MinFloat::equal(Self, Self) -> Bool
 pub fn MinFloat::from_double(Double) -> Self?
 pub fn MinFloat::value(Self) -> Double?
@@ -116,7 +119,6 @@ pub(all) enum MinInt {
   Val(Int64)
 }
 pub fn MinInt::equal(Self, Self) -> Bool
-pub fn MinInt::join_values(Self, Self) -> Self
 pub impl Lattice for MinInt
 
 #derive(Eq, @debug.Debug)

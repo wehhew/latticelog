@@ -107,7 +107,13 @@ fn Lexer::advance_ascii(self : Lexer) -> UInt16 {
 fn Lexer::advance_char(self : Lexer) -> Unit {
   let u = self.src.unsafe_get(self.pos)
   self.pos += 1
-  if u == '\n' {
+  if u == '\r' {
+    if self.pos < self.len && self.src.unsafe_get(self.pos) == '\n' {
+      self.pos += 1
+    }
+    self.line += 1
+    self.col = 1
+  } else if u == '\n' {
     self.line += 1
     self.col = 1
   } else if u >= 0xD800 && u <= 0xDBFF && self.pos < self.len {
@@ -140,10 +146,12 @@ fn is_digit(u : UInt16) -> Bool {
 fn Lexer::skip_ws_and_comments(self : Lexer) -> Unit raise DatalogError {
   while !self.eof() {
     let u = self.peek_u16()
-    if u == ' ' || u == '\t' || u == '\r' || u == '\n' {
+    if u == ' ' || u == '\t' {
       ignore(self.advance_ascii())
+    } else if u == '\r' || u == '\n' {
+      self.advance_char()
     } else if u == '/' && self.peek_u16_at(1) == Some('/') {
-      while !self.eof() && self.peek_u16() != '\n' {
+      while !self.eof() && self.peek_u16() != '\n' && self.peek_u16() != '\r' {
         self.advance_char()
       }
     } else if u == '/' && self.peek_u16_at(1) == Some('*') {
@@ -214,7 +222,7 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
       }
       return { kind: StrLit(buf.to_string()), span: sp, }
     }
-    if u == '\n' {
+    if u == '\n' || u == '\r' {
       raise DatalogError::make(
         Syntax,
         "unterminated string literal",
@@ -241,15 +249,34 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
           source=self.src,
         )
       }
-      let e = self.advance_ascii()
-      match e {
-        '"' => buf.write_char('"')
-        '\\' => buf.write_char('\\')
-        'n' => buf.write_char('\n')
-        'r' => buf.write_char('\r')
-        't' => buf.write_char('\t')
-        '0' => buf.write_char('\u{0000}')
+      let e_u16 = self.peek_u16()
+      match e_u16 {
+        '"' => {
+          ignore(self.advance_ascii())
+          buf.write_char('"')
+        }
+        '\\' => {
+          ignore(self.advance_ascii())
+          buf.write_char('\\')
+        }
+        'n' => {
+          ignore(self.advance_ascii())
+          buf.write_char('\n')
+        }
+        'r' => {
+          ignore(self.advance_ascii())
+          buf.write_char('\r')
+        }
+        't' => {
+          ignore(self.advance_ascii())
+          buf.write_char('\t')
+        }
+        '0' => {
+          ignore(self.advance_ascii())
+          buf.write_char('\u{0000}')
+        }
         'u' => {
+          ignore(self.advance_ascii())
           let read_hex4 = fn() -> Int32 raise DatalogError {
             let mut v = 0
             for _i = 0; _i < 4; _i = _i + 1 {
@@ -338,19 +365,21 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
             }
           }
         }
-        _ =>
+        _ => {
+          self.advance_char()
           raise DatalogError::make(
             Syntax,
             "unknown string escape sequence",
             span={
               offset: esc_pos,
-              length: 2,
+              length: self.pos - esc_pos,
               line: esc_line,
               column: esc_col,
             },
             source=self.src,
             hint="supported escapes are \\\", \\\\, \\n, \\r, \\t, \\0, \\uXXXX",
           )
+        }
       }
     } else {
       // Preserve full Unicode scalar value / surrogate pairs
@@ -608,12 +637,13 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
                   hint="relations hold non-null tuples; use a lifted lattice (`Flat<T>`, `Min<Int>`, etc.) for optional/absent values",
                 )
               } else {
+                lex.advance_char()
                 raise DatalogError::make(
                   Syntax,
                   "unexpected character in Datalog source",
                   span={
                     offset: start_pos,
-                    length: 1,
+                    length: lex.pos - start_pos,
                     line: start_line,
                     column: start_col,
                   },

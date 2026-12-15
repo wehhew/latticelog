@@ -180,3 +180,204 @@ fn checked_div_f64(a : Double, b : Double) -> Double raise DatalogError {
   }
   canon_float(a / b)
 }
+
+///|
+/// Trap-free `Double -> Int64` truncation guarded to `[-2^63, 2^63)` so Wasm
+/// `i64.trunc_f64_s` and native C casts never invoke UB or trap.
+fn checked_double_to_int64(d : Double) -> Int64 raise DatalogError {
+  let c = canon_float(d)
+  if c < -9223372036854775808.0 || c >= 9223372036854775808.0 {
+    raise DatalogError::integer_overflow(
+      "Float to Int64 conversion out of range: \{c}",
+    )
+  }
+  c.trunc().to_int64()
+}
+
+///|
+fn abs_u64(x : Int64) -> UInt64 {
+  if x >= 0L {
+    x.reinterpret_as_uint64()
+  } else {
+    (-(x + 1L)).reinterpret_as_uint64() + 1UL
+  }
+}
+
+///|
+priv enum ExtBound {
+  NegInf
+  Fin(Int64)
+  PosInf
+}
+
+///|
+fn ext_min(a : ExtBound, b : ExtBound) -> ExtBound {
+  match (a, b) {
+    (NegInf, _) | (_, NegInf) => NegInf
+    (PosInf, x) | (x, PosInf) => x
+    (Fin(x), Fin(y)) => Fin(if x < y { x } else { y })
+  }
+}
+
+///|
+fn ext_max(a : ExtBound, b : ExtBound) -> ExtBound {
+  match (a, b) {
+    (PosInf, _) | (_, PosInf) => PosInf
+    (NegInf, x) | (x, NegInf) => x
+    (Fin(x), Fin(y)) => Fin(if x > y { x } else { y })
+  }
+}
+
+///|
+fn sat_add_ext(a : Int64, b : Int64) -> ExtBound {
+  let s = a + b
+  if ((a ^ s) & (b ^ s)) < 0L {
+    if a < 0L {
+      NegInf
+    } else {
+      PosInf
+    }
+  } else {
+    Fin(s)
+  }
+}
+
+///|
+fn sat_sub_ext(a : Int64, b : Int64) -> ExtBound {
+  let d = a - b
+  if ((a ^ b) & (a ^ d)) < 0L {
+    if a < 0L {
+      NegInf
+    } else {
+      PosInf
+    }
+  } else {
+    Fin(d)
+  }
+}
+
+///|
+fn sat_mul_ext(a : ExtBound, b : ExtBound) -> ExtBound {
+  match (a, b) {
+    (Fin(0L), _) | (_, Fin(0L)) => Fin(0L)
+    (NegInf, NegInf) | (PosInf, PosInf) => PosInf
+    (NegInf, PosInf) | (PosInf, NegInf) => NegInf
+    (NegInf, Fin(y)) | (Fin(y), NegInf) => if y > 0L { NegInf } else { PosInf }
+    (PosInf, Fin(y)) | (Fin(y), PosInf) => if y > 0L { PosInf } else { NegInf }
+    (Fin(x), Fin(y)) => {
+      let neg = (x < 0L) != (y < 0L)
+      let ax = abs_u64(x)
+      let ay = abs_u64(y)
+      let limit : UInt64 = if neg {
+        0x8000_0000_0000_0000UL
+      } else {
+        0x7FFF_FFFF_FFFF_FFFFUL
+      }
+      if ax > limit / ay {
+        if neg {
+          NegInf
+        } else {
+          PosInf
+        }
+      } else {
+        let mag = ax * ay
+        if neg {
+          if mag == 0x8000_0000_0000_0000UL {
+            Fin(@int64.MIN_VALUE)
+          } else {
+            Fin(-mag.reinterpret_as_int64())
+          }
+        } else {
+          Fin(mag.reinterpret_as_int64())
+        }
+      }
+    }
+  }
+}
+
+///|
+fn ext_to_lo(b : ExtBound) -> Int64? {
+  match b {
+    NegInf => None
+    Fin(v) => Some(v)
+    PosInf => Some(@int64.MAX_VALUE)
+  }
+}
+
+///|
+fn ext_to_hi(b : ExtBound) -> Int64? {
+  match b {
+    PosInf => None
+    Fin(v) => Some(v)
+    NegInf => Some(@int64.MIN_VALUE)
+  }
+}
+
+///|
+fn interval_add_bounds(
+  l1 : Int64?,
+  h1 : Int64?,
+  l2 : Int64?,
+  h2 : Int64?,
+) -> (Int64?, Int64?) {
+  let lo = match (l1, l2) {
+    (None, _) | (_, None) => None
+    (Some(a), Some(b)) => ext_to_lo(sat_add_ext(a, b))
+  }
+  let hi = match (h1, h2) {
+    (None, _) | (_, None) => None
+    (Some(a), Some(b)) => ext_to_hi(sat_add_ext(a, b))
+  }
+  (lo, hi)
+}
+
+///|
+fn interval_sub_bounds(
+  l1 : Int64?,
+  h1 : Int64?,
+  l2 : Int64?,
+  h2 : Int64?,
+) -> (Int64?, Int64?) {
+  let lo = match (l1, h2) {
+    (None, _) | (_, None) => None
+    (Some(a), Some(b)) => ext_to_lo(sat_sub_ext(a, b))
+  }
+  let hi = match (h1, l2) {
+    (None, _) | (_, None) => None
+    (Some(a), Some(b)) => ext_to_hi(sat_sub_ext(a, b))
+  }
+  (lo, hi)
+}
+
+///|
+fn interval_mul_bounds(
+  l1 : Int64?,
+  h1 : Int64?,
+  l2 : Int64?,
+  h2 : Int64?,
+) -> (Int64?, Int64?) {
+  let a0 = match l1 {
+    None => NegInf
+    Some(v) => Fin(v)
+  }
+  let a1 = match h1 {
+    None => PosInf
+    Some(v) => Fin(v)
+  }
+  let b0 = match l2 {
+    None => NegInf
+    Some(v) => Fin(v)
+  }
+  let b1 = match h2 {
+    None => PosInf
+    Some(v) => Fin(v)
+  }
+  let p0 = sat_mul_ext(a0, b0)
+  let p1 = sat_mul_ext(a0, b1)
+  let p2 = sat_mul_ext(a1, b0)
+  let p3 = sat_mul_ext(a1, b1)
+  (
+    ext_to_lo(ext_min(ext_min(p0, p1), ext_min(p2, p3))),
+    ext_to_hi(ext_max(ext_max(p0, p1), ext_max(p2, p3))),
+  )
+}

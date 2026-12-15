@@ -92,6 +92,16 @@ let val_interval_empty : ValId = ValId(0x2000_0004U)
 let val_empty_set : ValId = ValId(0xA000_0000U)
 
 ///|
+/// Pre-populated slot 0 in `interval_pool` representing `[-infinity, +infinity]`.
+let val_interval_top : ValId = ValId(0xC000_0000U)
+
+///|
+const MAX_POOL_IDX : Int32 = 536_870_911
+
+///|
+const MAX_SLOT_CAP : Int32 = 0x4000_0000
+
+///|
 const IV_FLAG_LO_NEG_INF : Byte = b'\x01'
 
 ///|
@@ -180,10 +190,21 @@ fn new_val_table(
   let set_slots = FixedArray::make(init_cap, -1)
   let empty_h = finalize_hash(mix_u32(HASH_SEED, 0U))
   set_slots[(empty_h & init_mask.reinterpret_as_uint()).reinterpret_as_int()] = 0
+  // Pre-populate slot 0 in interval_pool as [-infinity, +infinity] (`val_interval_top`)
+  let top_flags = IV_FLAG_LO_NEG_INF | IV_FLAG_HI_POS_INF
+  let iv_lo : Array[Int64] = [0L]
+  let iv_hi : Array[Int64] = [0L]
+  let iv_flags : Array[Byte] = [top_flags]
+  let iv_slots = FixedArray::make(init_cap, -1)
+  let mut top_h = mix_u32(HASH_SEED, top_flags.to_uint())
+  top_h = mix_u64(top_h, 0UL)
+  top_h = mix_u64(top_h, 0UL)
+  top_h = finalize_hash(top_h)
+  iv_slots[(top_h & init_mask.reinterpret_as_uint()).reinterpret_as_int()] = 0
   {
     max_arena_cells,
     max_string_bytes,
-    arena_cells: 1,
+    arena_cells: 4,
     string_bytes: 0,
     strings: [],
     str_slots: FixedArray::make(init_cap, -1),
@@ -199,10 +220,10 @@ fn new_val_table(
     set_offsets,
     set_slots,
     set_mask: init_mask,
-    iv_lo: [],
-    iv_hi: [],
-    iv_flags: [],
-    iv_slots: FixedArray::make(init_cap, -1),
+    iv_lo,
+    iv_hi,
+    iv_flags,
+    iv_slots,
     iv_mask: init_mask,
     exts: [],
     ext_slots: FixedArray::make(init_cap, -1),
@@ -211,31 +232,69 @@ fn new_val_table(
 }
 
 ///|
-fn ValTable::charge_arena(
-  self : ValTable,
-  units : Int32,
-) -> Unit raise DatalogError {
-  let next = self.arena_cells + units
-  if next > self.max_arena_cells || next < self.arena_cells {
-    raise DatalogError::resource_limit("max_arena_cells", self.max_arena_cells)
-  }
-  self.arena_cells = next
+fn need_rehash(count : Int32, mask : Int32) -> Bool {
+  let cap = mask + 1
+  count >= cap - (cap >> 2)
 }
 
 ///|
-fn ValTable::charge_string_bytes(
+fn ValTable::next_rehash_cap(
   self : ValTable,
+  mask : Int32,
+) -> Int32 raise DatalogError {
+  let old_cap = mask + 1
+  if old_cap >= MAX_SLOT_CAP {
+    raise DatalogError::resource_limit("max_arena_cells", self.max_arena_cells)
+  }
+  old_cap * 2
+}
+
+///|
+fn ValTable::check_pool_idx(
+  self : ValTable,
+  idx : Int32,
+) -> Unit raise DatalogError {
+  if idx >= MAX_POOL_IDX {
+    raise DatalogError::resource_limit("max_arena_cells", self.max_arena_cells)
+  }
+}
+
+///|
+/// Atomically validates BOTH `arena_cells` and `string_bytes` budgets before
+/// mutating either counter.
+fn ValTable::check_and_charge(
+  self : ValTable,
+  arena_units : Int32,
   utf16_len : Int32,
 ) -> Unit raise DatalogError {
-  let bytes = utf16_len * 2
-  let next = self.string_bytes + bytes
-  if next > self.max_string_bytes || next < self.string_bytes {
+  if utf16_len < 0 || utf16_len > 0x3FFF_FFFF {
     raise DatalogError::resource_limit(
       "max_string_bytes",
       self.max_string_bytes,
     )
   }
-  self.string_bytes = next
+  let bytes = utf16_len * 2
+  let next_str = self.string_bytes + bytes
+  if next_str > self.max_string_bytes || next_str < self.string_bytes {
+    raise DatalogError::resource_limit(
+      "max_string_bytes",
+      self.max_string_bytes,
+    )
+  }
+  let next_arena = self.arena_cells + arena_units
+  if next_arena > self.max_arena_cells || next_arena < self.arena_cells {
+    raise DatalogError::resource_limit("max_arena_cells", self.max_arena_cells)
+  }
+  self.string_bytes = next_str
+  self.arena_cells = next_arena
+}
+
+///|
+fn ValTable::charge_arena(
+  self : ValTable,
+  units : Int32,
+) -> Unit raise DatalogError {
+  self.check_and_charge(units, 0)
 }
 
 ///|
@@ -248,8 +307,8 @@ fn ValTable::intern_bool(b : Bool) -> ValId {
 }
 
 ///|
-fn ValTable::rehash_str(self : ValTable) -> Unit {
-  let new_cap = (self.str_mask + 1) * 2
+fn ValTable::rehash_str(self : ValTable) -> Unit raise DatalogError {
+  let new_cap = self.next_rehash_cap(self.str_mask)
   let new_mask = new_cap - 1
   let slots = FixedArray::make(new_cap, -1)
   for id = 0; id < self.strings.length(); id = id + 1 {
@@ -265,7 +324,7 @@ fn ValTable::rehash_str(self : ValTable) -> Unit {
 }
 
 ///|
-/// Interns a `StringView` with zero allocation on cache hit.
+/// Interns a `StringView` with zero allocation on cache hit and atomic budget charge.
 fn ValTable::intern_str_view(
   self : ValTable,
   sv : StringView,
@@ -277,17 +336,11 @@ fn ValTable::intern_str_view(
     let id = self.str_slots[pos]
     if id == -1 {
       let idx = self.strings.length()
-      if idx >= 536_870_911 {
-        raise DatalogError::resource_limit(
-          "max_arena_cells",
-          self.max_arena_cells,
-        )
-      }
-      self.charge_string_bytes(sv.length())
-      self.charge_arena(1)
+      self.check_pool_idx(idx)
+      self.check_and_charge(1, sv.length())
       self.strings.push(sv.to_owned())
       self.str_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.str_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.str_mask) {
         self.rehash_str()
       }
       return make_valid(TAG_STR, idx)
@@ -312,17 +365,11 @@ fn ValTable::intern_str(
     let id = self.str_slots[pos]
     if id == -1 {
       let idx = self.strings.length()
-      if idx >= 536_870_911 {
-        raise DatalogError::resource_limit(
-          "max_arena_cells",
-          self.max_arena_cells,
-        )
-      }
-      self.charge_string_bytes(s.length())
-      self.charge_arena(1)
+      self.check_pool_idx(idx)
+      self.check_and_charge(1, s.length())
       self.strings.push(s)
       self.str_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.str_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.str_mask) {
         self.rehash_str()
       }
       return make_valid(TAG_STR, idx)
@@ -336,8 +383,44 @@ fn ValTable::intern_str(
 }
 
 ///|
-fn ValTable::rehash_i64(self : ValTable) -> Unit {
-  let new_cap = (self.i64_mask + 1) * 2
+/// Concatenates two interned strings while checking `max_string_bytes` BEFORE
+/// allocating the joined string.
+fn ValTable::concat_str(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+) -> ValId raise DatalogError {
+  if a.tag() != TAG_STR || b.tag() != TAG_STR {
+    abort("internal invariant violated: concat_str requires TAG_STR operands")
+  }
+  let sa = self.strings[a.payload()]
+  let sb = self.strings[b.payload()]
+  if sa.length() == 0 {
+    return b
+  }
+  if sb.length() == 0 {
+    return a
+  }
+  let total_len = sa.length() + sb.length()
+  if total_len < sa.length() || total_len > 0x3FFF_FFFF {
+    raise DatalogError::resource_limit(
+      "max_string_bytes",
+      self.max_string_bytes,
+    )
+  }
+  let projected = self.string_bytes + total_len * 2
+  if projected > self.max_string_bytes || projected < self.string_bytes {
+    raise DatalogError::resource_limit(
+      "max_string_bytes",
+      self.max_string_bytes,
+    )
+  }
+  self.intern_str(sa + sb)
+}
+
+///|
+fn ValTable::rehash_i64(self : ValTable) -> Unit raise DatalogError {
+  let new_cap = self.next_rehash_cap(self.i64_mask)
   let new_mask = new_cap - 1
   let slots = FixedArray::make(new_cap, -1)
   for id = 0; id < self.int64s.length(); id = id + 1 {
@@ -368,10 +451,11 @@ fn ValTable::intern_int(self : ValTable, v : Int64) -> ValId raise DatalogError 
     let id = self.i64_slots[pos]
     if id == -1 {
       let idx = self.int64s.length()
+      self.check_pool_idx(idx)
       self.charge_arena(2)
       self.int64s.push(v)
       self.i64_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.i64_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.i64_mask) {
         self.rehash_i64()
       }
       return make_valid(TAG_BIG_INT, idx)
@@ -385,8 +469,8 @@ fn ValTable::intern_int(self : ValTable, v : Int64) -> ValId raise DatalogError 
 }
 
 ///|
-fn ValTable::rehash_f64(self : ValTable) -> Unit {
-  let new_cap = (self.f64_mask + 1) * 2
+fn ValTable::rehash_f64(self : ValTable) -> Unit raise DatalogError {
+  let new_cap = self.next_rehash_cap(self.f64_mask)
   let new_mask = new_cap - 1
   let slots = FixedArray::make(new_cap, -1)
   for id = 0; id < self.float_bits.length(); id = id + 1 {
@@ -416,11 +500,12 @@ fn ValTable::intern_float(
     let id = self.f64_slots[pos]
     if id == -1 {
       let idx = self.floats.length()
+      self.check_pool_idx(idx)
       self.charge_arena(2)
       self.floats.push(c)
       self.float_bits.push(bits)
       self.f64_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.f64_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.f64_mask) {
         self.rehash_f64()
       }
       return make_valid(TAG_FLOAT, idx)
@@ -462,9 +547,9 @@ fn ValTable::set_equals_slice(
 }
 
 ///|
-fn ValTable::rehash_set(self : ValTable) -> Unit {
+fn ValTable::rehash_set(self : ValTable) -> Unit raise DatalogError {
   let count = self.set_offsets.length() - 1
-  let new_cap = (self.set_mask + 1) * 2
+  let new_cap = self.next_rehash_cap(self.set_mask)
   let new_mask = new_cap - 1
   let slots = FixedArray::make(new_cap, -1)
   for id = 0; id < count; id = id + 1 {
@@ -501,13 +586,14 @@ fn ValTable::intern_sorted_set(
     let id = self.set_slots[pos]
     if id == -1 {
       let idx = self.set_offsets.length() - 1
+      self.check_pool_idx(idx)
       self.charge_arena(xs.length() + 1)
       for x in xs {
         self.set_elems.push(x)
       }
       self.set_offsets.push(self.set_elems.length())
       self.set_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.set_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.set_mask) {
         self.rehash_set()
       }
       return make_valid(TAG_SET, idx)
@@ -544,8 +630,8 @@ fn ValTable::intern_set(
 }
 
 ///|
-fn ValTable::rehash_iv(self : ValTable) -> Unit {
-  let new_cap = (self.iv_mask + 1) * 2
+fn ValTable::rehash_iv(self : ValTable) -> Unit raise DatalogError {
+  let new_cap = self.next_rehash_cap(self.iv_mask)
   let new_mask = new_cap - 1
   let slots = FixedArray::make(new_cap, -1)
   for id = 0; id < self.iv_flags.length(); id = id + 1 {
@@ -564,7 +650,8 @@ fn ValTable::rehash_iv(self : ValTable) -> Unit {
 }
 
 ///|
-/// Interns a closed interval; normalizes finite `lo > hi` to `val_interval_empty`.
+/// Interns a closed interval; normalizes finite `lo > hi` to `val_interval_empty`
+/// and hits pre-interned `val_interval_top` for `[-infinity, +infinity]`.
 fn ValTable::intern_interval(
   self : ValTable,
   lo : Int64?,
@@ -581,6 +668,9 @@ fn ValTable::intern_interval(
     None => flags = flags | IV_FLAG_HI_POS_INF
     Some(b) => hi_v = b
   }
+  if flags == (IV_FLAG_LO_NEG_INF | IV_FLAG_HI_POS_INF) {
+    return val_interval_top
+  }
   if flags == b'\x00' && lo_v > hi_v {
     return val_interval_empty
   }
@@ -594,12 +684,13 @@ fn ValTable::intern_interval(
     let id = self.iv_slots[pos]
     if id == -1 {
       let idx = self.iv_flags.length()
+      self.check_pool_idx(idx)
       self.charge_arena(3)
       self.iv_lo.push(lo_v)
       self.iv_hi.push(hi_v)
       self.iv_flags.push(flags)
       self.iv_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.iv_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.iv_mask) {
         self.rehash_iv()
       }
       return make_valid(TAG_INTERVAL, idx)
@@ -615,8 +706,8 @@ fn ValTable::intern_interval(
 }
 
 ///|
-fn ValTable::rehash_ext(self : ValTable) -> Unit {
-  let new_cap = (self.ext_mask + 1) * 2
+fn ValTable::rehash_ext(self : ValTable) -> Unit raise DatalogError {
+  let new_cap = self.next_rehash_cap(self.ext_mask)
   let new_mask = new_cap - 1
   let slots = FixedArray::make(new_cap, -1)
   for id = 0; id < self.exts.length(); id = id + 1 {
@@ -645,10 +736,11 @@ fn ValTable::intern_custom(
     let id = self.ext_slots[pos]
     if id == -1 {
       let idx = self.exts.length()
+      self.check_pool_idx(idx)
       self.charge_arena(payload.length() / 4 + 2)
       self.exts.push({ tag, payload, })
       self.ext_slots[pos] = idx
-      if (idx + 1) * 10 >= (self.ext_mask + 1) * 7 {
+      if need_rehash(idx + 1, self.ext_mask) {
         self.rehash_ext()
       }
       return make_valid(TAG_EXT, idx)
@@ -729,7 +821,22 @@ fn ValTable::as_str(self : ValTable, id : ValId) -> String? {
 }
 
 ///|
+fn assert_set_tag(id : ValId) -> Unit {
+  if id.tag() != TAG_SET {
+    abort("internal invariant violated: expected TAG_SET ValId")
+  }
+}
+
+///|
+fn assert_interval_tag(id : ValId) -> Unit {
+  if id != val_interval_empty && id.tag() != TAG_INTERVAL {
+    abort("internal invariant violated: expected Interval ValId")
+  }
+}
+
+///|
 fn ValTable::set_len(self : ValTable, id : ValId) -> Int32 {
+  assert_set_tag(id)
   let idx = id.payload()
   self.set_offsets[idx + 1] - self.set_offsets[idx]
 }
@@ -740,6 +847,7 @@ fn ValTable::set_contains(
   set_id : ValId,
   elem : ValId,
 ) -> Bool {
+  assert_set_tag(set_id)
   let idx = set_id.payload()
   let mut lo = self.set_offsets[idx]
   let mut hi = self.set_offsets[idx + 1]
@@ -760,6 +868,8 @@ fn ValTable::set_contains(
 ///|
 /// Fast-path subset test `a <= b` in O(|a| + |b|) with zero allocation.
 fn ValTable::set_is_subset(self : ValTable, a : ValId, b : ValId) -> Bool {
+  assert_set_tag(a)
+  assert_set_tag(b)
   if a == b || a == val_empty_set {
     return true
   }
@@ -795,6 +905,8 @@ fn ValTable::set_union(
   a : ValId,
   b : ValId,
 ) -> ValId raise DatalogError {
+  assert_set_tag(a)
+  assert_set_tag(b)
   if a == b || b == val_empty_set {
     return a
   }
@@ -848,6 +960,8 @@ fn ValTable::set_intersect(
   a : ValId,
   b : ValId,
 ) -> ValId raise DatalogError {
+  assert_set_tag(a)
+  assert_set_tag(b)
   if a == b {
     return a
   }
@@ -883,6 +997,8 @@ fn ValTable::set_diff(
   a : ValId,
   b : ValId,
 ) -> ValId raise DatalogError {
+  assert_set_tag(a)
+  assert_set_tag(b)
   if a == val_empty_set || b == val_empty_set {
     return a
   }
@@ -918,6 +1034,9 @@ fn ValTable::set_diff(
 
 ///|
 fn ValTable::interval_bounds(self : ValTable, id : ValId) -> (Int64?, Int64?) {
+  if id.tag() != TAG_INTERVAL {
+    abort("internal invariant violated: interval_bounds requires TAG_INTERVAL")
+  }
   let idx = id.payload()
   let flags = self.iv_flags[idx]
   let lo = if (flags & IV_FLAG_LO_NEG_INF) != b'\x00' {
@@ -934,11 +1053,27 @@ fn ValTable::interval_bounds(self : ValTable, id : ValId) -> (Int64?, Int64?) {
 }
 
 ///|
+fn ValTable::interval_is_empty(id : ValId) -> Bool {
+  assert_interval_tag(id)
+  id == val_interval_empty
+}
+
+///|
+fn ValTable::interval_not_empty(id : ValId) -> Bool {
+  assert_interval_tag(id)
+  id != val_interval_empty
+}
+
+///|
+fn ValTable::interval_is_bounded(self : ValTable, id : ValId) -> Bool {
+  assert_interval_tag(id)
+  id != val_interval_empty && self.iv_flags[id.payload()] == b'\x00'
+}
+
+///|
 fn ValTable::interval_is_unbounded(self : ValTable, id : ValId) -> Bool {
-  if id.tag() != TAG_INTERVAL {
-    return false
-  }
-  self.iv_flags[id.payload()] != b'\x00'
+  assert_interval_tag(id)
+  id != val_interval_empty && self.iv_flags[id.payload()] != b'\x00'
 }
 
 ///|
@@ -947,6 +1082,8 @@ fn ValTable::interval_join(
   a : ValId,
   b : ValId,
 ) -> ValId raise DatalogError {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
   if a == b || b == val_interval_empty {
     return a
   }
@@ -972,6 +1109,8 @@ fn ValTable::interval_widen(
   a : ValId,
   b : ValId,
 ) -> ValId raise DatalogError {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
   if a == b || b == val_interval_empty {
     return a
   }
@@ -992,11 +1131,95 @@ fn ValTable::interval_widen(
 }
 
 ///|
+fn ValTable::interval_add(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+) -> ValId raise DatalogError {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
+  if a == val_interval_empty || b == val_interval_empty {
+    return val_interval_empty
+  }
+  let (l1, h1) = self.interval_bounds(a)
+  let (l2, h2) = self.interval_bounds(b)
+  let (lo, hi) = interval_add_bounds(l1, h1, l2, h2)
+  self.intern_interval(lo, hi)
+}
+
+///|
+fn ValTable::interval_sub(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+) -> ValId raise DatalogError {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
+  if a == val_interval_empty || b == val_interval_empty {
+    return val_interval_empty
+  }
+  let (l1, h1) = self.interval_bounds(a)
+  let (l2, h2) = self.interval_bounds(b)
+  let (lo, hi) = interval_sub_bounds(l1, h1, l2, h2)
+  self.intern_interval(lo, hi)
+}
+
+///|
+fn ValTable::interval_mul(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+) -> ValId raise DatalogError {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
+  if a == val_interval_empty || b == val_interval_empty {
+    return val_interval_empty
+  }
+  let (l1, h1) = self.interval_bounds(a)
+  let (l2, h2) = self.interval_bounds(b)
+  let (lo, hi) = interval_mul_bounds(l1, h1, l2, h2)
+  self.intern_interval(lo, hi)
+}
+
+///|
+fn ValTable::interval_lo_le(
+  self : ValTable,
+  iv_id : ValId,
+  bound : Int64,
+) -> Bool {
+  assert_interval_tag(iv_id)
+  if iv_id == val_interval_empty {
+    return false
+  }
+  match self.interval_bounds(iv_id).0 {
+    None => true
+    Some(lo) => lo <= bound
+  }
+}
+
+///|
+fn ValTable::interval_hi_ge(
+  self : ValTable,
+  iv_id : ValId,
+  bound : Int64,
+) -> Bool {
+  assert_interval_tag(iv_id)
+  if iv_id == val_interval_empty {
+    return false
+  }
+  match self.interval_bounds(iv_id).1 {
+    None => true
+    Some(hi) => hi >= bound
+  }
+}
+
+///|
 fn ValTable::interval_contains(
   self : ValTable,
   iv_id : ValId,
   x : Int64,
 ) -> Bool {
+  assert_interval_tag(iv_id)
   if iv_id == val_interval_empty {
     return false
   }
@@ -1050,7 +1273,8 @@ fn compare_opt_bound(a : Int64?, b : Int64?, none_is_low : Bool) -> Int32 {
 
 ///|
 /// Cross-run deterministic total semantic ordering over `ValId`s.
-/// Unifies inline & overflow integers and uses `String::lexical_compare`.
+/// Unifies inline & overflow integers, uses `String::lexical_compare`, and
+/// memoizes nested `Set` sorting so inner sets are never re-sorted per compare.
 fn ValTable::semantic_compare(self : ValTable, a : ValId, b : ValId) -> Int32 {
   if a == b {
     return 0
@@ -1060,28 +1284,25 @@ fn ValTable::semantic_compare(self : ValTable, a : ValId, b : ValId) -> Int32 {
   if ra != rb {
     return ra.compare(rb)
   }
-  match ra {
+  if ra == 5 {
+    let memo : Map[Int32, Array[ValId]] = Map([])
+    return self.semantic_compare_memo(a, b, memo)
+  }
+  self.semantic_compare_scalar(ra, a, b)
+}
+
+///|
+fn ValTable::semantic_compare_scalar(
+  self : ValTable,
+  rank : Int32,
+  a : ValId,
+  b : ValId,
+) -> Int32 {
+  match rank {
     1 => self.as_int(a).unwrap().compare(self.as_int(b).unwrap())
     2 => self.as_float(a).unwrap().total_compare(self.as_float(b).unwrap())
     3 => (a == val_true).compare(b == val_true)
     4 => self.as_str(a).unwrap().lexical_compare(self.as_str(b).unwrap())
-    5 => {
-      // Compare sets in semantic element order for cross-run determinism
-      let sa = self.sorted_set_semantic(a)
-      let sb = self.sorted_set_semantic(b)
-      let min_len = if sa.length() < sb.length() {
-        sa.length()
-      } else {
-        sb.length()
-      }
-      for i = 0; i < min_len; i = i + 1 {
-        let c = self.semantic_compare(sa[i], sb[i])
-        if c != 0 {
-          return c
-        }
-      }
-      sa.length().compare(sb.length())
-    }
     7 => {
       let (l1, h1) = self.interval_bounds(a)
       let (l2, h2) = self.interval_bounds(b)
@@ -1117,19 +1338,69 @@ fn ValTable::semantic_compare(self : ValTable, a : ValId, b : ValId) -> Int32 {
 }
 
 ///|
-fn ValTable::sorted_set_semantic(
+fn ValTable::semantic_compare_memo(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+  memo : Map[Int32, Array[ValId]],
+) -> Int32 {
+  if a == b {
+    return 0
+  }
+  let ra = semantic_rank(a)
+  let rb = semantic_rank(b)
+  if ra != rb {
+    return ra.compare(rb)
+  }
+  if ra != 5 {
+    return self.semantic_compare_scalar(ra, a, b)
+  }
+  let sa = self.sorted_set_semantic_memo(a, memo)
+  let sb = self.sorted_set_semantic_memo(b, memo)
+  let min_len = if sa.length() < sb.length() {
+    sa.length()
+  } else {
+    sb.length()
+  }
+  for i = 0; i < min_len; i = i + 1 {
+    let c = self.semantic_compare_memo(sa[i], sb[i], memo)
+    if c != 0 {
+      return c
+    }
+  }
+  sa.length().compare(sb.length())
+}
+
+///|
+fn ValTable::sorted_set_semantic_memo(
   self : ValTable,
   set_id : ValId,
+  memo : Map[Int32, Array[ValId]],
 ) -> Array[ValId] {
+  assert_set_tag(set_id)
   let idx = set_id.payload()
+  match memo.get(idx) {
+    Some(cached) => return cached
+    None => ()
+  }
   let start = self.set_offsets[idx]
   let end = self.set_offsets[idx + 1]
   let out : Array[ValId] = Array(capacity=end - start)
   for i = start; i < end; i = i + 1 {
     out.push(self.set_elems[i])
   }
-  out.sort_by(fn(x, y) { self.semantic_compare(x, y) })
+  out.sort_by(fn(x, y) { self.semantic_compare_memo(x, y, memo) })
+  memo[idx] = out
   out
+}
+
+///|
+fn ValTable::sorted_set_semantic(
+  self : ValTable,
+  set_id : ValId,
+) -> Array[ValId] {
+  let memo : Map[Int32, Array[ValId]] = Map([])
+  self.sorted_set_semantic_memo(set_id, memo)
 }
 
 ///|

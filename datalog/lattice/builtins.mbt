@@ -8,9 +8,8 @@ pub(all) enum MinInt {
 }
 
 ///|
-/// Joins two `MinInt` values by taking the smaller integer.
 #proof_pure
-pub fn MinInt::join_values(self : MinInt, other : MinInt) -> MinInt {
+fn MinInt::join_values(self : MinInt, other : MinInt) -> MinInt {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Val(a), Val(b)) => if a < b { Val(a) } else { Val(b) }
@@ -46,9 +45,8 @@ pub(all) enum MaxInt {
 }
 
 ///|
-/// Joins two `MaxInt` values by taking the larger integer.
 #proof_pure
-pub fn MaxInt::join_values(self : MaxInt, other : MaxInt) -> MaxInt {
+fn MaxInt::join_values(self : MaxInt, other : MaxInt) -> MaxInt {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Val(a), Val(b)) => if a > b { Val(a) } else { Val(b) }
@@ -93,6 +91,12 @@ fn canonical_finite(d : Double) -> Double? {
 pub enum MinFloat {
   Bottom
   Val(Double)
+}
+
+///|
+/// Constructs the `Bottom` element of `MinFloat`.
+pub fn MinFloat::bottom() -> MinFloat {
+  Bottom
 }
 
 ///|
@@ -147,6 +151,12 @@ pub enum MaxFloat {
 }
 
 ///|
+/// Constructs the `Bottom` element of `MaxFloat`.
+pub fn MaxFloat::bottom() -> MaxFloat {
+  Bottom
+}
+
+///|
 /// Constructs a `MaxFloat` from a finite `Double`, returning `None` for
 /// `NaN` or `±Infinity`.
 pub fn MaxFloat::from_double(d : Double) -> MaxFloat? {
@@ -189,9 +199,6 @@ pub impl Lattice for MaxFloat with fn leq(self, other) {
 
 ///|
 /// Uniformly lifted boolean disjunction lattice: `Bottom < Val(false) < Val(true)`.
-///
-/// Lifting `Bottom` separately ensures `Val(false)` is stored as a first-class
-/// fact rather than conflated with key absence.
 #derive(Eq, @debug.Debug)
 pub(all) enum BoolOr {
   Bottom
@@ -199,9 +206,8 @@ pub(all) enum BoolOr {
 }
 
 ///|
-/// Joins two `BoolOr` values with logical OR.
 #proof_pure
-pub fn BoolOr::join_values(self : BoolOr, other : BoolOr) -> BoolOr {
+fn BoolOr::join_values(self : BoolOr, other : BoolOr) -> BoolOr {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Val(a), Val(b)) => Val(a || b)
@@ -234,9 +240,6 @@ pub impl BoundedLattice for BoolOr with fn top() {
 
 ///|
 /// Uniformly lifted boolean conjunction lattice: `Bottom < Val(true) < Val(false)`.
-///
-/// Lifting `Bottom` separately ensures `Val(true)` is stored as a first-class
-/// fact rather than conflated with key absence.
 #derive(Eq, @debug.Debug)
 pub(all) enum BoolAnd {
   Bottom
@@ -244,9 +247,8 @@ pub(all) enum BoolAnd {
 }
 
 ///|
-/// Joins two `BoolAnd` values with logical AND.
 #proof_pure
-pub fn BoolAnd::join_values(self : BoolAnd, other : BoolAnd) -> BoolAnd {
+fn BoolAnd::join_values(self : BoolAnd, other : BoolAnd) -> BoolAnd {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Val(a), Val(b)) => Val(a && b)
@@ -279,8 +281,6 @@ pub impl BoundedLattice for BoolAnd with fn top() {
 
 ///|
 /// Flat constant-propagation lattice: `Bottom < Const(v) < Top`.
-///
-/// Joining two distinct constants collapses to `Top`.
 #derive(Eq, @debug.Debug)
 pub(all) enum Flat[T] {
   Bottom
@@ -319,11 +319,6 @@ pub impl[T : Eq] BoundedLattice for Flat[T] with fn top() {
 ///|
 /// Uniformly lifted integer interval lattice with Cousot-style widening:
 /// `Bottom < Empty < Range(lo~, hi~) <= Top = Range(lo=None, hi=None)`.
-///
-/// - `Bottom` denotes key absence in a lattice relation.
-/// - `Empty` denotes an explicitly stored empty interval (`lo > hi`), acting as
-///   identity for non-bottom `join` and `widen`.
-/// - `lo = None` denotes `-infinity`; `hi = None` denotes `+infinity`.
 #derive(Eq, @debug.Debug)
 pub enum Interval {
   Bottom
@@ -332,9 +327,21 @@ pub enum Interval {
 }
 
 ///|
+/// Constructs the `Bottom` element of `Interval`.
+pub fn Interval::bottom() -> Interval {
+  Bottom
+}
+
+///|
 /// Constructs the empty interval (`Empty`, strictly above `Bottom`).
 pub fn Interval::empty() -> Interval {
   Empty
+}
+
+///|
+/// Constructs the unbounded top interval `[-infinity, +infinity]`.
+pub fn Interval::top() -> Interval {
+  Range(lo=None, hi=None)
 }
 
 ///|
@@ -369,6 +376,12 @@ pub fn Interval::is_empty(self : Interval) -> Bool {
 /// Returns true if the interval is `[-infinity, +infinity]`.
 pub fn Interval::is_top(self : Interval) -> Bool {
   self is Range(lo=None, hi=None)
+}
+
+///|
+/// Returns true if the interval is a finite bounded `Range(lo=Some(_), hi=Some(_))`.
+pub fn Interval::is_bounded(self : Interval) -> Bool {
+  self is Range(lo=Some(_), hi=Some(_))
 }
 
 ///|
@@ -409,6 +422,7 @@ pub fn Interval::contains(self : Interval, x : Int64) -> Bool {
 }
 
 ///|
+#proof_pure
 fn min_lo(a : Int64?, b : Int64?) -> Int64? {
   match (a, b) {
     (None, _) | (_, None) => None
@@ -417,6 +431,7 @@ fn min_lo(a : Int64?, b : Int64?) -> Int64? {
 }
 
 ///|
+#proof_pure
 fn max_hi(a : Int64?, b : Int64?) -> Int64? {
   match (a, b) {
     (None, _) | (_, None) => None
@@ -426,7 +441,6 @@ fn max_hi(a : Int64?, b : Int64?) -> Int64? {
 
 ///|
 fn leq_lo(a : Int64?, b : Int64?) -> Bool {
-  // `[a, _] <= [b, _]` iff `b <= a` (smaller lower bound is higher in lattice)
   match (a, b) {
     (_, None) => true
     (None, Some(_)) => false
@@ -436,7 +450,6 @@ fn leq_lo(a : Int64?, b : Int64?) -> Bool {
 
 ///|
 fn leq_hi(a : Int64?, b : Int64?) -> Bool {
-  // `[_, a] <= [_, b]` iff `a <= b`
   match (a, b) {
     (_, None) => true
     (None, Some(_)) => false
@@ -445,8 +458,8 @@ fn leq_hi(a : Int64?, b : Int64?) -> Bool {
 }
 
 ///|
-/// Joins two `Interval` values via interval hull.
-pub fn Interval::join_values(self : Interval, other : Interval) -> Interval {
+#proof_pure
+fn Interval::join_values(self : Interval, other : Interval) -> Interval {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Empty, x) | (x, Empty) => x
@@ -456,10 +469,8 @@ pub fn Interval::join_values(self : Interval, other : Interval) -> Interval {
 }
 
 ///|
-/// Cousot-Cousot interval widening: unstable lower bounds jump to `-infinity`
-/// and unstable upper bounds jump to `+infinity`, while stable bounds stay
-/// untouched.
-pub fn Interval::widen_values(self : Interval, other : Interval) -> Interval {
+#proof_pure
+fn Interval::widen_values(self : Interval, other : Interval) -> Interval {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Empty, x) | (x, Empty) => x
@@ -473,6 +484,203 @@ pub fn Interval::widen_values(self : Interval, other : Interval) -> Interval {
         (Some(a), Some(b)) => if b > a { None } else { Some(a) }
       }
       Range(lo=new_lo, hi=new_hi)
+    }
+  }
+}
+
+///|
+fn abs_u64(x : Int64) -> UInt64 {
+  if x >= 0L {
+    x.reinterpret_as_uint64()
+  } else {
+    (-(x + 1L)).reinterpret_as_uint64() + 1UL
+  }
+}
+
+///|
+priv enum ExtBound {
+  NegInf
+  Fin(Int64)
+  PosInf
+}
+
+///|
+fn ext_min(a : ExtBound, b : ExtBound) -> ExtBound {
+  match (a, b) {
+    (NegInf, _) | (_, NegInf) => NegInf
+    (PosInf, x) | (x, PosInf) => x
+    (Fin(x), Fin(y)) => Fin(if x < y { x } else { y })
+  }
+}
+
+///|
+fn ext_max(a : ExtBound, b : ExtBound) -> ExtBound {
+  match (a, b) {
+    (PosInf, _) | (_, PosInf) => PosInf
+    (NegInf, x) | (x, NegInf) => x
+    (Fin(x), Fin(y)) => Fin(if x > y { x } else { y })
+  }
+}
+
+///|
+fn sat_add_ext(a : Int64, b : Int64) -> ExtBound {
+  let s = a + b
+  if ((a ^ s) & (b ^ s)) < 0L {
+    if a < 0L {
+      NegInf
+    } else {
+      PosInf
+    }
+  } else {
+    Fin(s)
+  }
+}
+
+///|
+fn sat_sub_ext(a : Int64, b : Int64) -> ExtBound {
+  let d = a - b
+  if ((a ^ b) & (a ^ d)) < 0L {
+    if a < 0L {
+      NegInf
+    } else {
+      PosInf
+    }
+  } else {
+    Fin(d)
+  }
+}
+
+///|
+/// Zero-allocation `UInt64` saturating extended multiplication with `0 * ±inf = 0`.
+fn sat_mul_ext(a : ExtBound, b : ExtBound) -> ExtBound {
+  match (a, b) {
+    (Fin(0L), _) | (_, Fin(0L)) => Fin(0L)
+    (NegInf, NegInf) | (PosInf, PosInf) => PosInf
+    (NegInf, PosInf) | (PosInf, NegInf) => NegInf
+    (NegInf, Fin(y)) | (Fin(y), NegInf) => if y > 0L { NegInf } else { PosInf }
+    (PosInf, Fin(y)) | (Fin(y), PosInf) => if y > 0L { PosInf } else { NegInf }
+    (Fin(x), Fin(y)) => {
+      let neg = (x < 0L) != (y < 0L)
+      let ax = abs_u64(x)
+      let ay = abs_u64(y)
+      let limit : UInt64 = if neg {
+        0x8000_0000_0000_0000UL
+      } else {
+        0x7FFF_FFFF_FFFF_FFFFUL
+      }
+      if ax > limit / ay {
+        if neg {
+          NegInf
+        } else {
+          PosInf
+        }
+      } else {
+        let mag = ax * ay
+        if neg {
+          if mag == 0x8000_0000_0000_0000UL {
+            Fin(@int64.MIN_VALUE)
+          } else {
+            Fin(-mag.reinterpret_as_int64())
+          }
+        } else {
+          Fin(mag.reinterpret_as_int64())
+        }
+      }
+    }
+  }
+}
+
+///|
+fn ext_to_lo(b : ExtBound) -> Int64? {
+  match b {
+    NegInf => None
+    Fin(v) => Some(v)
+    PosInf => Some(@int64.MAX_VALUE)
+  }
+}
+
+///|
+fn ext_to_hi(b : ExtBound) -> Int64? {
+  match b {
+    PosInf => None
+    Fin(v) => Some(v)
+    NegInf => Some(@int64.MIN_VALUE)
+  }
+}
+
+///|
+/// Sound saturating interval addition (`Empty` absorbs; `Int64` overflow
+/// saturates outward to `±infinity` without trapping).
+pub fn Interval::add(self : Interval, other : Interval) -> Interval {
+  match (self, other) {
+    (Bottom, _) | (_, Bottom) => Bottom
+    (Empty, _) | (_, Empty) => Empty
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) => {
+      let lo = match (l1, l2) {
+        (None, _) | (_, None) => None
+        (Some(a), Some(b)) => ext_to_lo(sat_add_ext(a, b))
+      }
+      let hi = match (h1, h2) {
+        (None, _) | (_, None) => None
+        (Some(a), Some(b)) => ext_to_hi(sat_add_ext(a, b))
+      }
+      Range(lo~, hi~)
+    }
+  }
+}
+
+///|
+/// Sound saturating interval subtraction (`Empty` absorbs; direct `INT64_MIN`-safe
+/// subtraction saturating outward to `±infinity`).
+pub fn Interval::sub(self : Interval, other : Interval) -> Interval {
+  match (self, other) {
+    (Bottom, _) | (_, Bottom) => Bottom
+    (Empty, _) | (_, Empty) => Empty
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) => {
+      let lo = match (l1, h2) {
+        (None, _) | (_, None) => None
+        (Some(a), Some(b)) => ext_to_lo(sat_sub_ext(a, b))
+      }
+      let hi = match (h1, l2) {
+        (None, _) | (_, None) => None
+        (Some(a), Some(b)) => ext_to_hi(sat_sub_ext(a, b))
+      }
+      Range(lo~, hi~)
+    }
+  }
+}
+
+///|
+/// Sound saturating interval multiplication (`Empty` absorbs first; `0 * ±inf = 0`;
+/// zero-allocation `UInt64` overflow saturates outward to `±infinity`).
+pub fn Interval::mul(self : Interval, other : Interval) -> Interval {
+  match (self, other) {
+    (Bottom, _) | (_, Bottom) => Bottom
+    (Empty, _) | (_, Empty) => Empty
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) => {
+      let a0 = match l1 {
+        None => NegInf
+        Some(v) => Fin(v)
+      }
+      let a1 = match h1 {
+        None => PosInf
+        Some(v) => Fin(v)
+      }
+      let b0 = match l2 {
+        None => NegInf
+        Some(v) => Fin(v)
+      }
+      let b1 = match h2 {
+        None => PosInf
+        Some(v) => Fin(v)
+      }
+      let p0 = sat_mul_ext(a0, b0)
+      let p1 = sat_mul_ext(a0, b1)
+      let p2 = sat_mul_ext(a1, b0)
+      let p3 = sat_mul_ext(a1, b1)
+      let lo = ext_to_lo(ext_min(ext_min(p0, p1), ext_min(p2, p3)))
+      let hi = ext_to_hi(ext_max(ext_max(p0, p1), ext_max(p2, p3)))
+      Range(lo~, hi~)
     }
   }
 }
@@ -511,9 +719,6 @@ pub impl WideningLattice for Interval with fn widen(self, other) {
 
 ///|
 /// Uniformly lifted finite set-union lattice: `Bottom < Empty({}) < {x} < ...`.
-///
-/// Elements are maintained in canonical sorted deduplicated order according to
-/// `Compare`.
 #derive(Eq, @debug.Debug)
 pub struct ValSet[T] {
   priv elems : Array[T]?

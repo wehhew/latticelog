@@ -37,7 +37,7 @@ pub(all) enum ErrorKind {
   InvalidLatticeResult
   /// One of the 6 Wasm32 memory/iteration hard budgets was exceeded.
   ResourceLimitExceeded
-  /// Engine is locked after a runtime arithmetic fault; call `clear_derived()` or `reset()`.
+  /// Engine is locked after a runtime error; call `clear_derived()` or `reset()`.
   EngineAborted
 }
 
@@ -202,31 +202,34 @@ pub fn DatalogError::resource_limit(
 }
 
 ///|
-/// Constructs an aborted-engine error when calling `run()` after a fault.
+/// Constructs an aborted-engine error when calling `run()` after a runtime error.
 pub fn DatalogError::engine_aborted() -> DatalogError {
   DatalogError::make(
     EngineAborted,
-    "Engine is in aborted state after a runtime arithmetic fault",
+    "Engine is in aborted state after a runtime error",
     hint="Call `engine.clear_derived()` to clear derived tables while keeping EDB facts, or `engine.reset()` for a full reset.",
   )
 }
 
 ///|
-fn extract_line(src : String, target_line : Int32) -> String? {
+fn extract_line_info(
+  src : String,
+  target_line : Int32,
+) -> (Int32, Int32, String)? {
   let mut line_no = 1
   let mut start = 0
   let n = src.length()
   let mut i = 0
   while i <= n {
     let at_end = i == n
-    let is_nl = !at_end && src.unsafe_get(i) == '\n'
-    if at_end || is_nl {
+    let is_lf = !at_end && src.unsafe_get(i) == '\n'
+    let is_cr = !at_end && src.unsafe_get(i) == '\r'
+    if at_end || is_lf || is_cr {
       if line_no == target_line {
-        let mut end = i
-        if end > start && src.unsafe_get(end - 1) == '\r' {
-          end -= 1
-        }
-        return Some(src.clamped_view(start~, end~).to_owned())
+        return Some((start, i, src.clamped_view(start~, end=i).to_owned()))
+      }
+      if is_cr && i + 1 < n && src.unsafe_get(i + 1) == '\n' {
+        i += 1
       }
       line_no += 1
       start = i + 1
@@ -237,8 +240,20 @@ fn extract_line(src : String, target_line : Int32) -> String? {
 }
 
 ///|
+fn utf16_step(s : String, i : Int32, end : Int32) -> Int32 {
+  let u = s.unsafe_get(i)
+  if u >= 0xD800 && u <= 0xDBFF && i + 1 < end {
+    let lo = s.unsafe_get(i + 1)
+    if lo >= 0xDC00 && lo <= 0xDFFF {
+      return 2
+    }
+  }
+  1
+}
+
+///|
 /// Formats a human- and LLM-friendly diagnostic message with source line,
-/// `^~~~` caret underline, and actionable hint.
+/// tab/non-BMP/multiline-safe `^~~~` caret underline, and actionable hint.
 pub fn DatalogError::format_diagnostic(self : DatalogError) -> String {
   let buf = StringBuilder()
   let DatalogError(code~, message~, span~, source~, hint~, ..) = self
@@ -254,8 +269,8 @@ pub fn DatalogError::format_diagnostic(self : DatalogError) -> String {
       buf.write_string(sp.column.to_string())
       match source {
         Some(src) =>
-          match extract_line(src, sp.line) {
-            Some(line_text) => {
+          match extract_line_info(src, sp.line) {
+            Some((line_start, line_end, line_text)) => {
               let lnum = sp.line.to_string()
               let pad = String::make(lnum.length(), ' ')
               buf.write_char('\n')
@@ -267,13 +282,49 @@ pub fn DatalogError::format_diagnostic(self : DatalogError) -> String {
               buf.write_char('\n')
               buf.write_string(pad)
               buf.write_string(" | ")
-              let col_spaces = if sp.column > 1 { sp.column - 1 } else { 0 }
-              for _c = 0; _c < col_spaces; _c = _c + 1 {
+              // Mirror tabs from source line and advance by Unicode codepoints
+              let line_len = line_text.length()
+              let target_col = if sp.column > 1 { sp.column - 1 } else { 0 }
+              let mut li = 0
+              let mut cp_seen = 0
+              while cp_seen < target_col && li < line_len {
+                if line_text.unsafe_get(li) == '\t' {
+                  buf.write_char('\t')
+                } else {
+                  buf.write_char(' ')
+                }
+                li += utf16_step(line_text, li, line_len)
+                cp_seen += 1
+              }
+              while cp_seen < target_col {
                 buf.write_char(' ')
+                cp_seen += 1
+              }
+              // Clamp caret span to current line end and count Unicode codepoints
+              let span_start = if sp.offset < line_start {
+                line_start
+              } else if sp.offset > line_end {
+                line_end
+              } else {
+                sp.offset
+              }
+              let raw_end = sp.offset + sp.length
+              let span_end = if raw_end > line_end {
+                line_end
+              } else if raw_end < span_start {
+                span_start
+              } else {
+                raw_end
+              }
+              let mut caret_cps = 0
+              let mut si = span_start
+              while si < span_end {
+                si += utf16_step(src, si, span_end)
+                caret_cps += 1
               }
               buf.write_char('^')
-              let carets = if sp.length > 1 { sp.length - 1 } else { 0 }
-              let capped = if carets > 40 { 40 } else { carets }
+              let tildes = if caret_cps > 1 { caret_cps - 1 } else { 0 }
+              let capped = if tildes > 40 { 40 } else { tildes }
               for _k = 0; _k < capped; _k = _k + 1 {
                 buf.write_char('~')
               }
