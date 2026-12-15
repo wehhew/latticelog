@@ -411,6 +411,18 @@ test "MinFloat/MaxFloat/Interval ::bottom() constructors & Interval saturating a
 }
 
 ///|
+test "ValSet::bottom() constructor consistency with Lattice::bottom and ValSet::empty" {
+  let b : @lattice.ValSet[Int32] = @lattice.ValSet::bottom()
+  let lb : @lattice.ValSet[Int32] = @lattice.Lattice::bottom()
+  let emp : @lattice.ValSet[Int32] = @lattice.ValSet::empty()
+  assert_eq(b, lb)
+  assert_true(b.is_bottom())
+  assert_true(b != emp)
+  assert_true(@lattice.Lattice::leq(b, emp))
+  assert_false(@lattice.Lattice::leq(emp, b))
+}
+
+///|
 test "quickcheck 300U: Interval add/sub/mul monotonicity" {
   @quickcheck.check(
     fn(t : IntervalTriple) {
