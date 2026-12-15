@@ -27,24 +27,26 @@
 
 ```text
 .
-├── moon.work                       # Multi-module MoonBit workspace manifest
-├── datalog/                        # `wehhew/latticelog` standalone module
+├── moon.work                       # Multi-module MoonBit workspace (`./datalog`, `./test`)
+├── datalog/                        # `wehhew/latticelog` pure publishable module
 │   ├── moon.mod                    # Zero third-party deps (moonbitlang/core only)
-│   ├── lattice/                    # Reusable `wehhew/latticelog/lattice` subpackage
+│   ├── lattice/                    # Pure `wehhew/latticelog/lattice` subpackage (0 test files)
 │   │   ├── trait.mbt               # Lattice, BoundedLattice, WideningLattice
 │   │   ├── builtins.mbt            # 9 lifted lattices + UInt64 saturating Interval ops
 │   │   ├── laws.mbt                # Algebraic semilattice & widening law checkers
-│   │   ├── laws.mbtp               # Non-blocking `moon prove` lemma pilot
-│   │   └── lattice_test.mbt        # 300U QuickCheck law & monotonicity tests
+│   │   └── laws.mbtp               # Non-blocking `moon prove` lemma pilot
 │   ├── error.mbt                   # Read-only `DatalogError`, `Span`, caret diagnostics
 │   ├── arith.mbt                   # Fixed-seed hash mixer & checked 4-target arithmetic
 │   ├── value.mbt                   # 32-bit `ValId` + hash-consed `ValTable`
 │   ├── ast.mbt / lexer.mbt / parser.mbt
 │   ├── check.mbt                   # Order-independent type checker + two-pass E006
-│   ├── frontend_test.mbt           # Blackbox frontend & E006 regression tests
-│   └── value_wbtest.mbt            # Whitebox `ValId` / `ValTable` / `CheckedProgram` tests
+│   └── value_wbtest.mbt            # Strictly whitebox (`priv`) tests required in-package
+├── test/                           # Dedicated MoonBit blackbox & regression suite (`wehhew/latticelog_test`)
+│   ├── lattice_test.mbt            # 300U QuickCheck law & monotonicity tests
+│   └── frontend_test.mbt           # Blackbox frontend & E006 regression tests
+├── tests/                          # Python unit tests for CI automation scripts
 ├── scripts/check_repo_hygiene.py   # UTF-8/LF, artifact, and secret/path leak gate
-└── .github/workflows/ci.yml        # Linux & Windows 4-target CI + hygiene + prove pilot
+└── .github/workflows/ci.yml        # Linux & Windows 4-target CI + hygiene + manual prove pilot
 ```
 
 ---
@@ -55,11 +57,11 @@
 # Strict check on datalog/lattice (proof-enabled + 0 warnings)
 moon check --package-path datalog/lattice --deny-warn
 
-# 4-target test suite
-moon -C datalog test --target wasm-gc
-moon -C datalog test --target wasm
-moon -C datalog test --target js
-moon -C datalog test --target native
+# 4-target workspace test suite (datalog whitebox + test/ blackbox & regressions)
+moon test --target wasm-gc
+moon test --target wasm
+moon test --target js
+moon test --target native
 
 # Repository hygiene gate
 python scripts/check_repo_hygiene.py

@@ -29,13 +29,13 @@ jobs:
       - name: Strict check on datalog/lattice
         run: moon check --package-path datalog/lattice --deny-warn
 
-      - name: Check & 4-target test datalog module
+      - name: Check & 4-target test workspace (datalog + test)
         run: |
           moon -C datalog check
-          moon -C datalog test --target wasm-gc
-          moon -C datalog test --target wasm
-          moon -C datalog test --target js
-          moon -C datalog test --target native
+          moon test --target wasm-gc
+          moon test --target wasm
+          moon test --target js
+          moon test --target native
 
       - name: Verify Wasm release builds
         run: |
@@ -74,13 +74,13 @@ jobs:
       - name: Strict check on datalog/lattice
         run: moon check --package-path datalog/lattice --deny-warn
 
-      - name: Check & 4-target test datalog module
+      - name: Check & 4-target test workspace (datalog + test)
         run: |
           moon -C datalog check
-          moon -C datalog test --target wasm-gc
-          moon -C datalog test --target wasm
-          moon -C datalog test --target js
-          moon -C datalog test --target native
+          moon test --target wasm-gc
+          moon test --target wasm
+          moon test --target js
+          moon test --target native
 
   lint-and-hygiene:
     runs-on: ubuntu-latest
@@ -101,7 +101,10 @@ jobs:
           python -m pip install --quiet pyyaml
           python -m unittest tests/test_cursor_grok_runner.py -v
 
+  # Manual-only until upstream MoonBit RC1 `moonc-prove` fixes `unbound type symbol 'array'`
+  # when exporting `ValSet[T]` (`Array[T]?`) into WhyML.
   prove-pilot:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
