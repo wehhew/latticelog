@@ -405,3 +405,54 @@ test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_sam
   }
   assert_eq(err_cross_e006, Some(NonMonotoneLatticeRead))
 }
+
+///|
+test "Contract audit whitebox: concat_str zero-alloc cache hit, IntervalEmpty format, & strict inter-stratum edge" {
+  // 1. ValTable::concat_str cache hit near max_string_bytes MUST succeed with 0 extra bytes!
+  let vt = new_val_table(max_arena_cells=100, max_string_bytes=20)
+  let sa = vt.intern_str("ab") // 4 bytes
+  let sb = vt.intern_str("cd") // 4 bytes -> 8
+  let sab = vt.intern_str("abcd") // 8 bytes -> 16 (remaining = 4 < 8!)
+  let hit = vt.concat_str(sa, sb)
+  assert_eq(hit, sab)
+  assert_eq(vt.string_bytes, 16)
+  // Cache miss exceeding max_string_bytes still fails cleanly before allocation
+  let miss_err = try {
+    ignore(vt.concat_str(sb, sa)) // "cdab" not interned; 16 + 8 > 20
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(miss_err, Some(ResourceLimitExceeded))
+  assert_eq(vt.string_bytes, 16)
+  // Cache miss exceeding max_arena_cells also fails atomically without leaking string_bytes
+  let vt_cells = new_val_table(max_arena_cells=6, max_string_bytes=1000)
+  let ca = vt_cells.intern_str("a") // cells: 4 -> 5
+  let cb = vt_cells.intern_str("b") // cells: 5 -> 6 (at limit!)
+  let before_b = vt_cells.string_bytes
+  let cell_err = try {
+    ignore(vt_cells.concat_str(ca, cb)) // would need cell 7 > 6
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(cell_err, Some(ResourceLimitExceeded))
+  assert_eq(vt_cells.string_bytes, before_b)
+
+  // 2. format_val aligns with DSL keyword `IntervalEmpty`
+  assert_eq(vt.format_val(val_interval_empty), "IntervalEmpty")
+
+  // 3. Cross-stratum unused `flat_unwrap(c)` MUST mark inter-stratum edge `is_strict == true`
+  let checked = check_program(
+    parse_program(
+      "lat F(k: Str; c: Flat<Int>). rel Out(k: Str). Out(k) :- F(k; c), let unused = flat_unwrap(c).",
+    ),
+    [],
+    [],
+    empty_check_env(),
+  )
+  let s_f = checked.rel_stratum[checked.name_to_id["F"]]
+  let s_out = checked.rel_stratum[checked.name_to_id["Out"]]
+  assert_true(s_f != s_out)
+  assert_eq(checked.stratum_edges[s_f], [(s_out, true)])
+}

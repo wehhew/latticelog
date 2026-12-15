@@ -1888,7 +1888,7 @@ fn oracle_expr_can_error(expr : Expr) -> Bool {
 fn oracle_item_can_error(item : BodyItem) -> Bool {
   match item {
     NegAtom(_) => false
-    Filter(e) => oracle_expr_can_error(e)
+    Filter(e) => !oracle_expr_is_guaranteed_bool(e)
     LetBind(expr~, ..) => oracle_expr_can_error(expr)
     AggBind(op~, ..) => op != Count
     PosAtom(_) => false
@@ -1955,17 +1955,37 @@ fn RefOracle::eval_agg(
   let sch = self.schemas[rid]
   let rows = self.table_rows_snapshot(rid)
   // Determine declared column type of `col` for empty-group `sum`
+  // (unifies concrete types across repeated columns + outer group-by bindings)
   let mut col_decl_ty : ColType = Any
   if col is Some(cname) {
+    let merge_decl = fn(next : ColType) -> Unit raise DatalogError {
+      if next == Any {
+        return
+      }
+      if col_decl_ty == Any {
+        col_decl_ty = next
+      } else if col_decl_ty != next {
+        raise DatalogError::type_mismatch(
+          "conflicting column types for `\{cname}` in `agg`",
+        )
+      }
+    }
     for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
       if atom.keys[ci] is Var(v, _) && v == cname {
-        col_decl_ty = sch.key_cols[ci].1
+        merge_decl(sch.key_cols[ci].1)
       }
     }
     if atom.lat_val is Some(Var(v, _)) && v == cname {
       match sch.lattice {
-        Some((_, MinInt | MaxInt)) => col_decl_ty = Int
-        Some((_, MinFloat | MaxFloat)) => col_decl_ty = Float
+        Some((_, MinInt | MaxInt)) => merge_decl(Int)
+        Some((_, MinFloat | MaxFloat)) => merge_decl(Float)
+        _ => ()
+      }
+    }
+    if col_decl_ty == Any {
+      match outer_env.get(cname) {
+        Some(Float(_)) => col_decl_ty = Float
+        Some(Int(_)) => col_decl_ty = Int
         _ => ()
       }
     }
