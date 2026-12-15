@@ -40,7 +40,7 @@ moon test --target wasm
 moon test --target js
 moon test --target native
 python scripts/check_repo_hygiene.py
-python -m unittest tests/test_cursor_grok_runner.py -v
+python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py -v
 ```
 
 ## 4. License

@@ -17,7 +17,8 @@
 | **Stage 1 (`datalog/lattice`)** | `Lattice` / `BoundedLattice` / `WideningLattice` 三大 Trait、9 种统一提升格（`MinInt`/`MaxInt`/`MinFloat`/`MaxFloat`/`BoolOr`/`BoolAnd`/`Flat[T]`/`Interval`（含饱和算术与 Cousot 加宽）/`ValSet[T]`）、代数公理检验器、300U QuickCheck、`proof-enabled` `laws.mbtp` 形式化引理试点 | **已完成** |
 | **Stage 2（运行时底座）** | 规范唯一 32-bit `ValId`（29-bit 有符号内联整数优先）、全池 Hash-Consing `ValTable`（CSR 扁平 `Set` + 并行 `Interval` + 原子预算守卫）、固定种子 `UInt32` 哈希混合器、四端受检 `Int64`/`Double` 算术、结构化 `DatalogError` 诊断 | **已完成** |
 | **Stage 3 + 3.5（DSL 前端与 E006 检查器）** | 零拷贝词法与深度受限语法解析（`rel`/`lat`、`;` 分隔、0-arity/0-key、`not`、无环 `let` DAG、`agg`、`set[...]`）、顺序无关两遍 `ExprType` 类型统一、域索引 `ValTone` 两阶段 E006 单调性分层检查 | **已完成** |
-| **Stage 4（执行内核与 Naive 预言机门禁）** | Epoch 标签化 `RelTable`/`LatTable` 半朴素不动点、`FlatHashIndex`、增量追加与诚实按层回撤、Widening 生命周期、白盒 Naive 预言机 Tier 1 差分门禁 | 下一阶段 |
+| **Stage 3.5+（洁净室预言机套件）** | 零共享 Naive Jacobi `RefOracle`、教科书与 SQLite CTE 真值校准（含互递归 SCC 与非结合律浮点求和）、100U VbC + `queryFuzz` 蜕变测试、8 组黄金语义快照 | **已完成** |
+| **Stage 4（执行内核）** | Epoch 标签化 `RelTable`/`LatTable` 半朴素不动点、`FlatHashIndex`（Option B-ZeroGroup）、Unified Round 1 加宽、增量追加与诚实按层回撤、100U `RefOracle` 差分门禁 | 下一阶段 |
 | **Stage 5（Provenance、`RowView` 与 JSON 桥接）** | 只追加 `ProofNodeId` Arena（普遍吸收替换 + Mark-and-Compact GC）、`RowView`/`FromRow`、`ShredSpec` + `load_json_doc` | 规划中 |
 | **Stage 6（验证护城河与基准）** | T01–T15 杀手级回归套件、`queryFuzz` 蜕变测试、B1–B5 `moon bench` | 规划中 |
 
@@ -35,7 +36,8 @@ moon test --target wasm
 moon test --target js
 moon test --target native
 
-# 仓库卫生门禁（UTF-8/LF、禁止产物、密钥与本机路径泄露扫描）
+# Python 异构真值与 CI 单测 + 仓库卫生门禁（UTF-8/LF、禁止产物、密钥与本机路径泄露扫描）
+python -m unittest tests/test_oracle_sqlite.py tests/test_cursor_grok_runner.py -v
 python scripts/check_repo_hygiene.py
 ```
 
