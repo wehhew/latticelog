@@ -952,4 +952,37 @@ test "Layer 2 adversarial error & boundary corpus: exact ErrorKind and atomic ro
     Some(TypeMismatch),
   )
   assert_eq(expect_oracle_err("rel A(x: Int). A(1, 2)."), Some(TypeMismatch))
+
+  // 8. Bare `Filter(Var(x))` on `ColType::Any` guarded by `k == "ok"` even when reversed!
+  let o_bare_any = run_oracle_checked(
+    (
+      #|rel R(k: Str, x: Any).
+      #|rel Out(k: Str).
+      #|R("bad", 42). R("ok", true).
+      #|Out(k) :- R(k, x), x, k == "ok".
+    ),
+  )
+  assert_eq(o_bare_any.query("Out"), [[Str("ok")]])
+
+  // 9. `RefOracle::eval_agg` empty-group Float sum inference:
+  // (a) Repeated `(Float, Any)` column inside agg atom
+  let o_agg_rep = run_oracle_checked(
+    (
+      #|rel E(a: Float, b: Any).
+      #|rel Out(s: Float).
+      #|Out(s) :- let s = agg sum(v) over E(v, v).
+    ),
+  )
+  assert_eq(o_agg_rep.query("Out"), [[Float(0.0)]])
+  // (b) Outer-bound `Float` group-by variable matching an `Any` column inside agg atom
+  let o_agg_outer = run_oracle_checked(
+    (
+      #|rel Outer(v: Float).
+      #|rel E(a: Any).
+      #|rel Out(v: Float, s: Float).
+      #|Outer(1.5).
+      #|Out(v, s) :- Outer(v), let s = agg sum(v) over E(v).
+    ),
+  )
+  assert_eq(o_agg_outer.query("Out"), [[Float(1.5), Float(0.0)]])
 }

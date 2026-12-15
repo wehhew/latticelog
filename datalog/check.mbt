@@ -1156,6 +1156,32 @@ fn is_ordered_num_lattice(l : LatticeKind) -> Bool {
 }
 
 ///|
+fn expr_can_skip(expr : Expr) -> Bool {
+  match expr {
+    Call("flat_unwrap" | "iv_lo" | "iv_hi", _, _) => true
+    Call(_, args, _) => {
+      for a in args {
+        if expr_can_skip(a) {
+          return true
+        }
+      }
+      false
+    }
+    Unary(_, inner, _) => expr_can_skip(inner)
+    Binary(_, l, r, _) => expr_can_skip(l) || expr_can_skip(r)
+    LitSet(elems, _) => {
+      for e in elems {
+        if expr_can_skip(e) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
 /// Computes domain-indexed `ValTone` for `expr` wrt `active_tone`.
 fn eval_expr_tone(
   expr : Expr,
@@ -1190,8 +1216,8 @@ fn eval_expr_tone(
       let tl = eval_expr_tone(l, active_tone, env)
       let tr = eval_expr_tone(r, active_tone, env)
       match op {
-        Or | And =>
-          match (tl, tr) {
+        Or | And => {
+          let base = match (tl, tr) {
             (Discrete, Discrete) => Discrete
             (Discrete, Mono(BoolOr | BoolAnd)) => tr
             (Mono(BoolOr | BoolAnd), Discrete) => tl
@@ -1199,6 +1225,19 @@ fn eval_expr_tone(
             (Mono(BoolAnd), Mono(BoolAnd)) => Mono(BoolAnd)
             _ => NonMono
           }
+          // Kleene 3VL: `Skip && false = false > Bottom = Skip && true` is anti-monotone on lifted `BoolOr`;
+          // dually `Skip || true = true > Bottom = Skip || false` is anti-monotone on lifted `BoolAnd`.
+          let skip_hazard = match (op, base) {
+            (And, Mono(BoolOr)) | (Or, Mono(BoolAnd)) =>
+              expr_can_skip(l) || expr_can_skip(r)
+            _ => false
+          }
+          if skip_hazard {
+            NonMono
+          } else {
+            base
+          }
+        }
         Add =>
           match combine_same_mono(tl, tr) {
             Discrete => Discrete
@@ -1469,7 +1508,16 @@ fn check_rule_monotonicity(
             ),
           )
         }
-        active_tone[target] = eval_expr_tone(expr, active_tone, env)
+        let tone = eval_expr_tone(expr, active_tone, env)
+        if tone == NonMono {
+          return Some(
+            (
+              "E006: non-monotone `let \{target}` expression on same-stratum lattice variable",
+              expr.span(),
+            ),
+          )
+        }
+        active_tone[target] = tone
       }
       _ => ()
     }

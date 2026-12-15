@@ -660,3 +660,78 @@ test "Issue #1 P1 #3 & #4 + P2 #3: AggBind repeated-var unification, chained agg
   )
   assert_eq(ok_top.rule_count, 3)
 }
+
+///|
+test "Contract audit regressions: unused NonMono let, Kleene Skip E006, and canonical parser types" {
+  // 1. Unused NonMono `let` (`flat_unwrap` / `iv_lo`) inside same SCC MUST trigger E006!
+  assert_eq(
+    expect_err(
+      (
+        #|lat F(k: Str; c: Flat<Int>).
+        #|lat G(k: Str; ok: BoolOr).
+        #|G(k; true) :- F(k; c), let unused = flat_unwrap(c).
+        #|F(k; Top) :- G(k; b), b == true.
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      (
+        #|lat Iv(k: Str; a: Interval).
+        #|Iv(k; iv_add(a, iv(1, 1))) :- Iv(k; a), let unused = iv_lo(a).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // Cross-stratum unused `flat_unwrap` remains legal (marks edge Strict across strata)
+  let ok_cross_unused = @latticelog.validate_program(
+    (
+      #|lat F(k: Str; c: Flat<Int>).
+      #|rel Out(k: Str).
+      #|Out(k) :- F(k; c), let unused = flat_unwrap(c).
+    ),
+  )
+  assert_eq(ok_cross_unused.strata.length(), 2)
+
+  // 2. Kleene 3VL Skip-capable operands break lifted BoolOr `&&` and lifted BoolAnd `||`!
+  assert_eq(
+    expect_err(
+      (
+        #|lat F(k: Str; f: Flat<Int>).
+        #|lat B(k: Str; b: BoolOr).
+        #|B("y"; (flat_unwrap(f) == 0) && b) :- F("x"; f), B("x"; b).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      (
+        #|lat F(k: Str; f: Flat<Int>).
+        #|lat BA(k: Str; b: BoolAnd).
+        #|BA("y"; (flat_unwrap(f) == 0) || b) :- F("x"; f), BA("x"; b).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // Monotone counterparts (`Skip || BoolOr` and `Skip && BoolAnd`) remain legal!
+  let ok_kleene_mono = @latticelog.validate_program(
+    (
+      #|lat F(k: Str; f: Flat<Int>).
+      #|lat B(k: Str; b: BoolOr).
+      #|lat BA(k: Str; b: BoolAnd).
+      #|B("y"; (flat_unwrap(f) == 0) || b) :- F("x"; f), B("x"; b).
+      #|BA("y"; (flat_unwrap(f) == 0) && b) :- F("x"; f), BA("x"; b).
+    ),
+  )
+  assert_eq(ok_kleene_mono.rule_count, 2)
+
+  // 3. Canonical parser grammar: undocumented aliases rejected cleanly
+  assert_eq(expect_err("rel R(x: String).").0, Syntax)
+  assert_eq(expect_err("rel R(x: set).").0, Syntax)
+  assert_eq(expect_err("lat L(k: Str; v: Flat).").0, Syntax)
+  // Unaliased names (`MinInt`, `Set`) parse as Custom lattices (not hijacking user custom names)
+  assert_eq(expect_err("lat L(k: Str; v: MinInt).").0, UnknownLattice)
+  assert_eq(expect_err("lat L(k: Str; v: Set).").0, UnknownLattice)
+}
