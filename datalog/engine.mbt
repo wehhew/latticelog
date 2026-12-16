@@ -2824,7 +2824,7 @@ fn Engine::commit_staged_round(
   }
   if self.config.enable_provenance &&
     self.proofs.len() >= self.proofs.next_gc_at &&
-    self.proofs.dead_hint * 2 > self.proofs.len() {
+    self.proofs.dead_hint > self.proofs.len() / 2 {
     self.compact_proofs(None)
   }
   (changed, round_ep)
@@ -3030,7 +3030,7 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
           self.proofs.len() <= 4096 ||
           (
             self.proofs.len() >= self.proofs.next_gc_at &&
-            self.proofs.dead_hint * 2 > self.proofs.len()
+            self.proofs.dead_hint > self.proofs.len() / 2
           )
         ) {
         self.compact_proofs(None)

@@ -231,7 +231,7 @@ fn parse_uint_from(s : String, start : Int32) -> (Int32, Int32)? {
     let c = s.unsafe_get(i)
     if c >= '0' && c <= '9' {
       let d = c.to_int() - '0'.to_int()
-      if acc <= 214748364 {
+      if acc < 214748364 || (acc == 214748364 && d <= 7) {
         acc = acc * 10 + d
       }
       digits += 1
