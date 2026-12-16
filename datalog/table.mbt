@@ -328,6 +328,22 @@ fn EdbStore::contains(self : EdbStore, row : ArrayView[ValId]) -> Bool {
 }
 
 ///|
+fn EdbStore::check_can_insert(
+  self : EdbStore,
+  add_count : Int32,
+  vt : ValTable,
+) -> Unit raise DatalogError {
+  if add_count <= 0 || self.row_width <= 0 {
+    return
+  }
+  let target_len = self.entries.length() + add_count
+  let max_fit = MAX_SLOT_CAP - (MAX_SLOT_CAP >> 2) - 1
+  if target_len < self.entries.length() || target_len > max_fit {
+    raise DatalogError::resource_limit("max_arena_cells", vt.max_arena_cells)
+  }
+}
+
+///|
 /// Inserts `row` into `EdbStore`, returning `true` iff it was not already present.
 fn EdbStore::insert(
   self : EdbStore,
@@ -336,6 +352,13 @@ fn EdbStore::insert(
 ) -> Bool raise DatalogError {
   if self.find_idx(row) >= 0 {
     return false
+  }
+  let next_len = self.entries.length() + 1
+  if self.row_width > 0 && self.slots.length() > 0 {
+    let cap = self.slots.length()
+    if next_len >= cap - (cap >> 2) && cap >= MAX_SLOT_CAP {
+      raise DatalogError::resource_limit("max_arena_cells", vt.max_arena_cells)
+    }
   }
   vt.charge_ext(self.entry_cells())
   let cp = FixedArray::make(self.row_width, val_bottom)
@@ -347,15 +370,13 @@ fn EdbStore::insert(
   if self.row_width == 0 {
     return true
   }
-  let next_len = idx + 1
   if self.slots.length() == 0 {
     self.rebuild_slots(16)
     return true
   }
   let cap = self.slots.length()
   if next_len >= cap - (cap >> 2) {
-    let new_cap = if cap < MAX_SLOT_CAP { cap * 2 } else { cap }
-    self.rebuild_slots(new_cap)
+    self.rebuild_slots(cap * 2)
     return true
   }
   let h = hash_valids_fixed(cp, self.row_width)
@@ -455,10 +476,12 @@ priv struct Table {
   key_arity : Int32
   lat_kind : LatticeKind?
   has_widen : Bool
+  has_proofs : Bool
   mut is_pure_edb : Bool
   cols : Array[PagedU32]
   epochs : PagedI32
   upgrades : PagedI32
+  proofs : PagedI32
   mut len : Int32
   mut row_cap : Int32
   mut max_epoch : Int32
@@ -478,6 +501,7 @@ fn new_table(
   key_arity : Int32,
   lat_kind : LatticeKind?,
   has_widen : Bool,
+  has_proofs : Bool,
   is_pure_edb : Bool,
 ) -> Table {
   let total_cols = match lat_kind {
@@ -496,10 +520,12 @@ fn new_table(
     key_arity,
     lat_kind,
     has_widen,
+    has_proofs,
     is_pure_edb,
     cols,
     epochs: new_paged_i32(),
     upgrades: new_paged_i32(),
+    proofs: new_paged_i32(),
     len: 0,
     row_cap: 0,
     max_epoch: 0,
@@ -515,7 +541,10 @@ fn new_table(
 
 ///|
 fn Table::col_count_for_arena(self : Table) -> Int32 {
-  self.cols.length() + 1 + (if self.has_widen { 1 } else { 0 })
+  self.cols.length() +
+  1 +
+  (if self.has_widen { 1 } else { 0 }) +
+  (if self.has_proofs { 1 } else { 0 })
 }
 
 ///|
@@ -660,16 +689,20 @@ fn Table::ensure_row_cap(
   if self.has_widen {
     self.upgrades.grow_unchecked(self.row_cap, delta, 0)
   }
+  if self.has_proofs {
+    self.proofs.grow_unchecked(self.row_cap, delta, -1)
+  }
   self.row_cap = self.row_cap + delta
 }
 
 ///|
 /// Appends a brand-new primary key row (`row.length() == cols.length()`) with
-/// `ep >= 1` and `upgrades = 0` (when `has_widen`). Caller must verify key is absent.
+/// `ep >= 1`, `upgrades = 0` (when `has_widen`), and `proof_id` (when `has_proofs`).
 fn Table::insert_new_row(
   self : Table,
   row : ArrayView[ValId],
   ep : Int32,
+  proof_id : Int32,
   vt : ValTable,
   budget : IndexBudget,
 ) -> Int32 raise DatalogError {
@@ -688,6 +721,9 @@ fn Table::insert_new_row(
   self.epochs.set(tid, ep)
   if self.has_widen {
     self.upgrades.set(tid, 0)
+  }
+  if self.has_proofs {
+    self.proofs.set(tid, proof_id)
   }
   self.len = tid + 1
   if ep > self.max_epoch {
@@ -719,11 +755,15 @@ fn Table::overwrite_lat_val(
   new_val : ValId,
   ep : Int32,
   next_up : Int32,
+  proof_id : Int32,
 ) -> Unit {
   self.cols.unsafe_get(self.key_arity).set(tid, new_val)
   self.epochs.set(tid, ep)
   if self.has_widen {
     self.upgrades.set(tid, next_up)
+  }
+  if self.has_proofs {
+    self.proofs.set(tid, proof_id)
   }
   if ep > self.max_epoch {
     self.max_epoch = ep
@@ -791,6 +831,9 @@ fn Table::remove_tid(
     if self.has_widen {
       self.upgrades.set(tid, self.upgrades.get(last))
     }
+    if self.has_proofs {
+      self.proofs.set(tid, self.proofs.get(last))
+    }
   }
   self.len = last
   // Step 4: Shrink `pk_slots` to exact canonical power-of-2 (guarantees 0-drift in 20-round gate)
@@ -834,6 +877,9 @@ fn Table::remove_tid(
       if self.has_widen {
         self.upgrades.clear()
       }
+      if self.has_proofs {
+        self.proofs.clear()
+      }
       self.row_cap = 0
     }
     self.max_epoch = 0
@@ -861,6 +907,9 @@ fn Table::clear_release(
     self.epochs.clear()
     if self.has_widen {
       self.upgrades.clear()
+    }
+    if self.has_proofs {
+      self.proofs.clear()
     }
     self.row_cap = 0
   }

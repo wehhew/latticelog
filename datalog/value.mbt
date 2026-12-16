@@ -1475,6 +1475,34 @@ fn ValTable::interval_is_bounded(self : ValTable, id : ValId) -> Bool {
 }
 
 ///|
+/// O(1) zero-allocation lattice partial order `a <= b` (`a` is a subset of `b`) for `Interval`.
+fn ValTable::interval_is_subset(self : ValTable, a : ValId, b : ValId) -> Bool {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
+  if a == b || a == val_interval_empty || b == val_interval_top {
+    return true
+  }
+  if b == val_interval_empty {
+    return false
+  }
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  if (fb & IV_FLAG_LO_NEG_INF) == b'\x00' {
+    if (fa & IV_FLAG_LO_NEG_INF) != b'\x00' || self.iv_lo[ia] < self.iv_lo[ib] {
+      return false
+    }
+  }
+  if (fb & IV_FLAG_HI_POS_INF) == b'\x00' {
+    if (fa & IV_FLAG_HI_POS_INF) != b'\x00' || self.iv_hi[ia] > self.iv_hi[ib] {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn ValTable::interval_join(
   self : ValTable,
   a : ValId,

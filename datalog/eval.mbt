@@ -107,7 +107,8 @@ fn LazyGroupCache::get_or_add_group(
   tbl : Table,
   group_cols : FixedArray[Int32],
   tid : Int32,
-) -> Int32 {
+  max_index_entries : Int32,
+) -> Int32 raise DatalogError {
   let width = group_cols.length()
   if self.slots.length() == 0 {
     self.slots = FixedArray::make(16, -1)
@@ -120,6 +121,12 @@ fn LazyGroupCache::get_or_add_group(
     let gid = self.slots.unsafe_get(pos)
     if gid == -1 {
       let new_gid = self.group_keys.length()
+      let cap = self.slots.length()
+      if new_gid + 1 >= cap - (cap >> 2) && cap >= MAX_SLOT_CAP {
+        raise DatalogError::resource_limit(
+          "max_index_entries", max_index_entries,
+        )
+      }
       let gk = FixedArray::make(width, val_bottom)
       for i = 0; i < width; i = i + 1 {
         gk.unsafe_set(i, tbl.cols.unsafe_get(group_cols.unsafe_get(i)).get(tid))
@@ -128,8 +135,7 @@ fn LazyGroupCache::get_or_add_group(
       self.group_tids.push([])
       self.group_results.push(None)
       self.slots.unsafe_set(pos, new_gid)
-      let cap = self.slots.length()
-      if new_gid + 1 >= cap - (cap >> 2) && cap < MAX_SLOT_CAP {
+      if new_gid + 1 >= cap - (cap >> 2) {
         self.rebuild_slots(cap * 2, width)
       }
       return new_gid
@@ -320,6 +326,7 @@ fn eval_agg_step(
   intra_eq : FixedArray[(Int32, Int32)],
   regs : FixedArray[ValId],
   vt : ValTable,
+  max_index_entries : Int32,
 ) -> (EvalOutcome, Int32) raise DatalogError {
   if !cache.partitioned {
     if group_cols.length() == 0 {
@@ -331,7 +338,9 @@ fn eval_agg_step(
     } else {
       for tid = 0; tid < tbl.len; tid = tid + 1 {
         if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
-          let gid = cache.get_or_add_group(tbl, group_cols, tid)
+          let gid = cache.get_or_add_group(
+            tbl, group_cols, tid, max_index_entries,
+          )
           cache.group_tids[gid].push(tid)
         }
       }
@@ -1039,6 +1048,7 @@ fn lattice_leq_vid(
   }
   match kind {
     SetUnion => vt.set_is_subset(a, b)
+    Interval => vt.interval_is_subset(a, b)
     Custom(name) =>
       match custom_lattices.get(name) {
         Some(ops) =>

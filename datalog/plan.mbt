@@ -134,11 +134,37 @@ priv struct CompiledBranch {
 }
 
 ///|
+/// Static negation pattern metadata captured once per rule for Stage 5 provenance.
+priv struct CompiledNegSpec {
+  rel_id : Int32
+  stratum : Int32
+  key_pat_regs : FixedArray[Int32] // -1 for wildcard `_`
+  all_keys_bound : Bool
+  val_pat_reg : Int32 // -1 for wildcard `_` or non-lat
+  is_lat : Bool
+}
+
+///|
+/// Static aggregate metadata captured once per rule for Stage 5 provenance.
+priv struct CompiledAggSpec {
+  agg_idx : Int32
+  op : AggOp
+  rel_id : Int32
+  dst_reg : Int32
+  group_regs : FixedArray[Int32]
+}
+
+///|
 /// Compiled rule ready for zero-allocation execution across rounds.
 priv struct CompiledRule {
+  rule_id : Int32
+  rule_name : String
   head_rel_id : Int32
   pos_count : Int32
+  pos_rel_ids : FixedArray[Int32]
   agg_count : Int32
+  neg_specs : FixedArray[CompiledNegSpec]
+  agg_specs : FixedArray[CompiledAggSpec]
   var_count : Int32
   const_vals : FixedArray[ValId]
   branches : FixedArray[CompiledBranch]
@@ -338,7 +364,7 @@ fn compile_expr(
     LitIntervalEmpty(_) => Const(val_interval_empty)
     Var(v, _) => Reg(var_to_reg[v])
     LitSet(xs, _) => {
-      let arr = FixedArray::make(xs.length(), Const(val_bottom))
+      let arr = FixedArray::make(xs.length(), CompiledExpr::Const(val_bottom))
       for i = 0; i < xs.length(); i = i + 1 {
         arr.unsafe_set(i, compile_expr(xs[i], var_to_reg, vt))
       }
@@ -352,7 +378,7 @@ fn compile_expr(
         compile_expr(r, var_to_reg, vt),
       )
     Call(name, args, _) => {
-      let arr = FixedArray::make(args.length(), Const(val_bottom))
+      let arr = FixedArray::make(args.length(), CompiledExpr::Const(val_bottom))
       for i = 0; i < args.length(); i = i + 1 {
         arr.unsafe_set(i, compile_expr(args[i], var_to_reg, vt))
       }
@@ -555,7 +581,7 @@ fn compile_program(
     // Pre-compile head expressions
     let head_key_exprs = FixedArray::make(
       rule.head.keys.length(),
-      Const(val_bottom),
+      CompiledExpr::Const(val_bottom),
     )
     for ci = 0; ci < rule.head.keys.length(); ci = ci + 1 {
       head_key_exprs.unsafe_set(
@@ -574,6 +600,104 @@ fn compile_program(
     let head_lat_kind : LatticeKind? = match head_sch.lattice {
       Some((_, lk)) => Some(lk)
       None => None
+    }
+
+    // Build static provenance metadata once per rule (shared across all branches)
+    let pos_rel_ids = FixedArray::makei(pos_schemas.length(), i => {
+      pos_schemas[i].id
+    })
+    let neg_spec_list : Array[CompiledNegSpec] = []
+    let agg_spec_list : Array[CompiledAggSpec] = []
+    for pair in rest_items {
+      let (b_idx, item) = pair
+      match item {
+        NegAtom(na, _) => {
+          let rid = checked.name_to_id[na.rel]
+          let sch = checked.schemas[rid]
+          let klen = sch.key_cols.length()
+          let key_pat_regs = FixedArray::make(klen, -1)
+          let mut all_bound = true
+          for c = 0; c < klen; c = c + 1 {
+            match na.keys[c] {
+              Wildcard(_) => all_bound = false
+              Var(v, _) => key_pat_regs.unsafe_set(c, var_to_reg[v])
+              pat => {
+                let vid = intern_pattern_literal(pat, vt).unwrap()
+                key_pat_regs.unsafe_set(c, alloc_const(vid))
+              }
+            }
+          }
+          let val_pat_reg = match na.lat_val {
+            None | Some(Wildcard(_)) => -1
+            Some(Var(v, _)) => var_to_reg[v]
+            Some(pat) => {
+              let vid = intern_pattern_literal(pat, vt).unwrap()
+              alloc_const(vid)
+            }
+          }
+          neg_spec_list.push({
+            rel_id: rid,
+            stratum: checked.rel_stratum[rid],
+            key_pat_regs,
+            all_keys_bound: all_bound,
+            val_pat_reg,
+            is_lat: sch.lattice is Some(_),
+          })
+        }
+        AggBind(target~, op~, atom~, ..) => {
+          let rid = checked.name_to_id[atom.rel]
+          let sch = checked.schemas[rid]
+          let (_, agg_idx) = agg_cache_slots[b_idx]
+          let group_by_names = checked.agg_group_by[(r_idx, b_idx)]
+          let group_by_set : Map[String, Bool] = Map([])
+          for g in group_by_names {
+            group_by_set[g] = true
+          }
+          let gregs : Array[Int32] = []
+          let seen_g : Map[String, Bool] = Map([])
+          for c = 0; c < sch.key_cols.length(); c = c + 1 {
+            if atom.keys[c] is Var(v, _) &&
+              group_by_set.contains(v) &&
+              !seen_g.contains(v) {
+              seen_g[v] = true
+              gregs.push(var_to_reg[v])
+            }
+          }
+          if atom.lat_val is Some(Var(v, _)) &&
+            group_by_set.contains(v) &&
+            !seen_g.contains(v) {
+            seen_g[v] = true
+            gregs.push(var_to_reg[v])
+          }
+          agg_spec_list.push({
+            agg_idx,
+            op,
+            rel_id: rid,
+            dst_reg: var_to_reg[target],
+            group_regs: array_to_fixed_i32(gregs),
+          })
+        }
+        _ => ()
+      }
+    }
+    let neg_specs = FixedArray::makei(neg_spec_list.length(), i => {
+      neg_spec_list[i]
+    })
+    let agg_specs = FixedArray::makei(agg_spec_list.length(), i => {
+      agg_spec_list[i]
+    })
+    let r_src = checked.rule_sources[r_idx]
+    let rsp = rule.span
+    let rule_name = if rsp.offset >= 0 &&
+      rsp.length > 0 &&
+      rsp.offset + rsp.length <= r_src.length() {
+      let sub = r_src.clamped_view(
+        start=rsp.offset,
+        end=rsp.offset + rsp.length,
+      )
+      sub.to_owned()
+    } else {
+      head_sch.name
     }
 
     // Helper: compile a single `PosAtom` step given currently bound vars
@@ -1074,9 +1198,14 @@ fn compile_program(
       branches_fixed.unsafe_set(bi, branches[bi])
     }
     compiled_rules.push({
+      rule_id: r_idx,
+      rule_name,
       head_rel_id: head_id,
       pos_count: n_pos,
+      pos_rel_ids,
       agg_count: local_agg_count,
+      neg_specs,
+      agg_specs,
       var_count,
       const_vals,
       branches: branches_fixed,

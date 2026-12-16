@@ -30,3 +30,12 @@ pub extend StratumPlan with Eq::{equal}
 
 ///|
 pub extend PlanSummary with Eq::{equal}
+
+///|
+pub extend JsonIntEncoding with Eq::{equal}
+
+///|
+pub extend ShredStep with Eq::{equal}
+
+///|
+pub extend ShredExpr with Eq::{equal}
