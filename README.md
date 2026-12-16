@@ -8,7 +8,19 @@
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
 
-See [`datalog/README.md`](datalog/README.md) for the complete `mooncakes.io` API guide, DSL syntax table, 10-lattice & 34-builtin reference, `RowView` / JSON `Int64` guide, and Provenance DAG schema.
+See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 34-builtin tables, and [`datalog/lattice/README.md`](datalog/lattice/README.md) for standalone lattice usage.
+
+## Documentation Map
+
+| Guide | Topic |
+| :--- | :--- |
+| [01. Getting Started](docs/01-getting-started.md) | 10-minute mental model (`rel` vs `lat`, absence = `Bottom`), first program, `validate_program` CI pattern |
+| [02. DSL & 10-Lattice Handbook](docs/02-dsl-and-lattices.md) | 9 built-in lattices, custom `LatticeOps` & law checking, `agg`, `let`, Kleene 3VL `Skip` |
+| [03. E006 & Diagnostics](docs/03-e006-and-diagnostics.md) | `E001`–`E019` reference + 6 common `^~~~` anti-patterns and exact fixes |
+| [04. Provenance, JSON & `FromRow`](docs/04-provenance-json-rowview.md) | `explain()` 5-node JSON DAG schema, `ShredSpec`, 4-table `load_json_doc`, lossless `Int64`, zero-JSON `RowView` |
+| [05. Industrial Cookbook](docs/05-cookbook.md) | Complete recipes: Enterprise RBAC, CycloneDX SBOM CVE/license audit, microservice failover, SSA `Flat<Int>` + `Interval` widening |
+| [06. Architecture & Budgets](docs/06-architecture-and-budgets.md) | `ValId`, SoA `Table`, `FlatHashIndex`, `EpochWindow`, `ProofArena` GC, tuning the 6 Wasm32 budgets & `aborted` lock recovery |
+| [`datalog/lattice/README.md`](datalog/lattice/README.md) | Standalone `wehhew/latticelog/lattice` subpackage guide |
 
 ---
 
@@ -95,13 +107,14 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 ├── datalog/                          # `wehhew/latticelog` publishable module (zero third-party deps)
 │   ├── moon.mod / moon.pkg / LICENSE / README.md
 │   ├── lattice/                      # Standalone `wehhew/latticelog/lattice` subpackage
-│   │   ├── trait.mbt / builtins.mbt / laws.mbt / laws.mbtp / extends.mbt
+│   │   ├── README.md / trait.mbt / builtins.mbt / laws.mbt / laws.mbtp / extends.mbt
 │   ├── error.mbt / arith.mbt / value.mbt
 │   ├── ast.mbt / lexer.mbt / parser.mbt / check.mbt
 │   ├── table.mbt / index.mbt / plan.mbt / eval.mbt / engine.mbt
 │   ├── provenance.mbt / json_bridge.mbt / lib.mbt / extends.mbt
 │   ├── pkg.generated.mbti            # Frozen public ABI
 │   └── *_wbtest.mbt                  # Whitebox ValTable, RefOracle, VbC, Stage 4/5 parity, B1 bench
+├── docs/                             # 6 topic guides (`01-getting-started.md` .. `06-architecture-and-budgets.md`)
 ├── test/                             # Blackbox public-API test & benchmark suite (`wehhew/latticelog_test`)
 │   ├── lattice_test.mbt / frontend_test.mbt / engine_test.mbt / stage5_test.mbt
 │   ├── scenarios_test.mbt            # T01–T15 canonical killer scenarios cookbook
@@ -122,7 +135,7 @@ moon -C datalog check --deny-warn
 moon check --package-path test --deny-warn
 moon -C datalog package --list
 
-# 4-target full test suite (83 tests: whitebox Oracle/VbC/parity + blackbox T01-T15)
+# 4-target full test suite (94 tests: whitebox Oracle/VbC/parity + blackbox T01-T15 + 11 mbt check doc-tests)
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js

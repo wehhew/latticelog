@@ -1330,6 +1330,20 @@ pub fn Engine::load_json_rows(
 
 ///|
 /// Parses a JSON array string with `preserve_number_repr=true` and atomically loads rows into `rel`.
+///
+/// Preserves exact `Int64` keys beyond `2^53` via RFC 8259 decimal decoding.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   eng.load_program("rel Event(trace_id: Int, svc: Str).")
+///   let n = eng.load_json_str_rows(
+///     "Event", "[{\"trace_id\":9007199254740993,\"svc\":\"auth\"}]",
+///   )
+///   assert_eq(n, 1)
+///   assert_eq(eng.query("Event"), [[Int(9007199254740993L), Str("auth")]])
+/// }
+/// ```
 pub fn Engine::load_json_str_rows(
   self : Engine,
   rel : String,
@@ -1662,6 +1676,24 @@ pub fn Engine::load_json_shred(
 
 ///|
 /// Parses a JSON string with `preserve_number_repr=true` and shreds it using `spec`.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   eng.load_program("rel Comp(name: Str, ver: Str).")
+///   let spec = @latticelog.ShredSpec::new([
+///     @latticelog.ShredRule::new(
+///       path=[Field("components"), EachElem],
+///       rel="Comp",
+///       cols=[Field("name"), Field("version")],
+///     ),
+///   ])
+///   let inserted = eng.load_json_str_shred(
+///     "{\"components\":[{\"name\":\"core\",\"version\":\"1.0.0\"}]}", spec,
+///   )
+///   assert_eq(inserted, 1)
+/// }
+/// ```
 pub fn Engine::load_json_str_shred(
   self : Engine,
   json_str : StringView,
@@ -1945,6 +1977,15 @@ pub fn Engine::load_json_doc(
 
 ///|
 /// Parses a JSON string with `preserve_number_repr=true` and loads it via `load_json_doc`.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   let root_id = eng.load_json_str_doc("{\"items\":[],\"empty\":null}")
+///   assert_eq(root_id, 0L)
+///   assert_eq(eng.query("j_node").length(), 3)
+/// }
+/// ```
 pub fn Engine::load_json_str_doc(
   self : Engine,
   json_str : StringView,

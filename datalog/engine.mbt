@@ -520,6 +520,24 @@ priv struct EvalCtx {
 /// Production Lattice Datalog execution engine supporting stratified negation,
 /// Soufflé-style aggregates, monotone lattice recursion, delayed widening,
 /// incremental `add_fact` / `retract`, why-provenance, JSON bridge, and Wasm32 budgets.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   eng.load_program(
+///     (
+///       #|rel Link(u: Str, v: Str, w: Int).
+///       #|lat Dist(u: Str, v: Str; cost: Min<Int>).
+///       #|Link("a", "b", 4). Link("b", "c", 5). Link("a", "c", 20).
+///       #|Dist(u, v; w) :- Link(u, v, w).
+///       #|Dist(u, z; d + w) :- Dist(u, v; d), Link(v, z, w).
+///     ),
+///   )
+///   ignore(eng.run())
+///   let rows = eng.query("Dist")
+///   assert_true(rows.contains([Str("a"), Str("c"), Int(9L)]))
+/// }
+/// ```
 pub struct Engine {
   priv config : EngineConfig
   priv mut vt : ValTable
@@ -815,6 +833,30 @@ fn is_builtin_lattice_name(name : String) -> Bool {
 
 ///|
 /// Registers a custom lattice under `name` before loading programs that reference it.
+///
+/// The engine automatically lifts `VAL_BOTTOM` (absent keys), so `join` and optional
+/// `leq`/`widen` callbacks only receive concrete non-bottom `Value` arguments.
+/// Populate custom lattice facts via `add_fact` or a registered constructor via `register_fn`.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   eng.register_lattice(
+///     "BitOr",
+///     @latticelog.LatticeOps::new(join=(a, b) => {
+///       match (a, b) {
+///         (Int(x), Int(y)) => Int(x | y)
+///         _ => raise @latticelog.DatalogError::type_mismatch("expected Int")
+///       }
+///     }),
+///   )
+///   eng.load_program("lat Flags(k: Str; mask: BitOr).")
+///   ignore(eng.add_fact("Flags", [Str("a"), Int(1L)]))
+///   ignore(eng.add_fact("Flags", [Str("a"), Int(4L)]))
+///   ignore(eng.run())
+///   assert_eq(eng.query("Flags"), [[Str("a"), Int(5L)]])
+/// }
+/// ```
 pub fn Engine::register_lattice(
   self : Engine,
   name : String,
@@ -3099,6 +3141,22 @@ pub fn Engine::query(
 
 ///|
 /// Streams escape-safe `RowView` snapshots for every live row in `rel` in canonical key order.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   eng.load_program(
+///     (
+///       #|rel Metric(id: Int, name: Str).
+///       #|Metric(1, "latency").
+///     ),
+///   )
+///   ignore(eng.run())
+///   let names : Array[String] = []
+///   eng.query_rows("Metric", rv => names.push(rv.get_str(1)))
+///   assert_eq(names, ["latency"])
+/// }
+/// ```
 pub fn Engine::query_rows(
   self : Engine,
   rel : String,
@@ -3133,6 +3191,25 @@ pub fn[T : FromRow] Engine::query_typed_rows(
 ///
 /// Requires `EngineConfig::new(enable_provenance=true)` (otherwise raises `ProvenanceDisabled`).
 /// For 0-key relations or lattices pass `key = []`.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new(
+///     config=@latticelog.EngineConfig::new(enable_provenance=true),
+///   )
+///   eng.load_program(
+///     (
+///       #|rel Edge(u: Str, v: Str).
+///       #|rel Reach(u: Str, v: Str).
+///       #|Edge("a", "b").
+///       #|Reach(u, v) :- Edge(u, v).
+///     ),
+///   )
+///   ignore(eng.run())
+///   let dag = eng.explain("Reach", [Str("a"), Str("b")])
+///   assert_true(dag is Some(_))
+/// }
+/// ```
 pub fn Engine::explain(
   self : Engine,
   rel : String,
