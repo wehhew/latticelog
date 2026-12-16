@@ -146,7 +146,8 @@ test "Stage 5 Blackbox: explain() error matrix and 0-key relations" {
   match eng.explain("ZeroRel", []) {
     Some(dag) => {
       let (root, nodes) = bb_assert_dag_valid(dag)
-      assert_eq(nodes[root.to_string()], nodes[root.to_string()])
+      guard nodes[root.to_string()] is Object(robj) else { fail("bad root") }
+      assert_eq(robj["type"], Json::string("RuleDerivation"))
       assert_eq(bb_count_node_type(nodes, "RuleDerivation"), 1)
     }
     None => fail("ZeroRel should have proof")
