@@ -1,9 +1,10 @@
 # `wehhew/latticelog`
 
-A modern **Lattice Datalog** engine in pure **MoonBit 1.0** — zero external dependencies, deterministic across all 4 targets (`wasm-gc` / `wasm` / `js` / `native`), with Flix/Ascent-style lifted lattices, domain-indexed **E006** monotonicity stratification, flat **Why-Provenance JSON DAGs**, zero-JSON **`RowView`/`FromRow`**, and lossless **JSON Fact Bridge** (`ShredSpec` + 4-table `load_json_doc`).
+A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party dependencies and identical results across `wasm-gc`, `wasm`, `js`, and `native`. Declare rules over graphs, policies, or JSON data; let the engine merge shortest paths, growing sets, and value ranges automatically across cycles, catch unsafe recursive checks before running (`E006`), read rows straight into structs (`RowView`/`FromRow`), and explain any result step-by-step with `explain()`.
 
-- **`wehhew/latticelog`** — DSL parser, static type & E006 monotonicity checker, epoch-windowed semi-naive fixpoint engine, why-provenance arena with Mark-and-Compact GC, `RowView`/`FromRow`, and JSON bridge.
-- **`wehhew/latticelog/lattice`** — standalone reusable `Lattice` / `BoundedLattice` / `WideningLattice` traits, 9 uniformly lifted lattices, `UInt64`-saturating `Interval` arithmetic, and algebraic law checkers (see [`lattice/README.md`](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)).
+- **`wehhew/latticelog`** — Datalog rule parser, static type & `E006` loop-safety checker, incremental fixpoint engine, `explain()` proof graphs, zero-JSON `RowView`/`FromRow`, and lossless JSON loaders.
+- **`wehhew/latticelog/lattice`** — standalone math lattices (`MinInt`, `MaxInt`, `SetUnion`, `Interval`, etc.) and law checkers you can reuse without the rule engine (see [`lattice/README.md`](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)).
+- **Bilingual Documentation Website**: [English](https://wehhew.github.io/latticelog/) | [简体中文](https://wehhew.github.io/latticelog/zh/)
 
 ---
 

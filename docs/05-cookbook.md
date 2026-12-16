@@ -1,12 +1,14 @@
 # Industrial Cookbook: Four End-to-End Recipes
 
-Four self-contained, production-ready recipes built strictly on the public `wehhew/latticelog` API (distilled from the `T01`–`T15` verification suite). Each snippet uses MoonBit 1.0 syntax and passes `@latticelog.validate_program(...)` with zero E003/E006 warnings.
+Four complete, copy-pasteable recipes built strictly on the public `wehhew/latticelog` API (distilled from the `T01`–`T15` end-to-end verification suite). Every snippet uses MoonBit 1.0 syntax and passes `@latticelog.validate_program(...)` with zero E003/E006 warnings.
 
 ---
 
-## Recipe 1: Enterprise RBAC Policy Audit + `NegatedAbsence` Provenance
+## Recipe 1: Enterprise RBAC Permission Audit + Proof of "Why Allowed?"
 
-Computes transitive role inheritance, enforces explicit deny overrides via stratified negation (`not ExplicitDeny`), aggregates allowed permission counts per user (including users with zero permissions), and exports compliance-grade Why-Provenance DAGs showing both `NegatedAbsence` and O(1) `aggregates` summaries.
+**The real-world problem**: Users inherit roles through a hierarchy (`sre` inherits `viewer`), explicit deny rules must always override grants, you need a per-user permission count that includes users with `0` permissions, and security auditors need a machine-readable proof explaining *both* which grant matched and confirming that no deny rule blocked it.
+
+This recipe combines recursive role expansion, staged negation (`not ExplicitDeny`), per-user counting (`agg count()`), and step-by-step explanations (`explain()`, returning `NegatedAbsence` and compact O(1) `aggregates` summaries).
 
 ```moonbit
 let eng = @latticelog.Engine::new(
@@ -48,15 +50,17 @@ let grant_proof = eng.explain("Allowed", [Str("alice"), Str("prod-db"), Str("wri
 let count_proof = eng.explain("UserAllowedCount", [Str("alice"), Int(2L)])
 ```
 
-**Why this pattern works**:
-- `not ExplicitDeny(u, res, act)` records a `NegatedAbsence` node (`reason: "absent_in_stratum"`) inside `grant_proof` proving no matching deny rule existed in the lower stratum.
-- `let n = agg count() over Allowed(u, _, _)` is automatically placed in a strictly higher stratum after `Allowed` reaches fixpoint, and empty groups (`"carol"`) cleanly bind `0`.
+**Why this pattern works cleanly**:
+- `not ExplicitDeny(u, res, act)` records a `NegatedAbsence` node (`reason: "absent_in_stratum"`) inside `grant_proof`, giving auditors explicit evidence that no matching deny rule existed in the earlier stage.
+- `let n = agg count() over Allowed(u, _, _)` is automatically scheduled in a later stage (strictly higher stratum) after `Allowed` has completely finished, and empty groups (`"carol"`) cleanly receive `0`.
 
 ---
 
 ## Recipe 2: CycloneDX SBOM Vulnerability Hops & License Contagion
 
-Selectively shreds a nested CycloneDX JSON document into narrow relations via `ShredSpec` (keys with `:`, `/`, `@`, `.` in `pkg:npm/...` purls need zero escaping), propagates shortest vulnerability hop distance (`Min<Int>`) and transitive license sets (`SetUnion`), filters VEX exemptions via stratified negation, and exports causal chains with `explain()`.
+**The real-world problem**: You receive a nested CycloneDX JSON software bill of materials (SBOM). You want to extract only the package metadata, dependencies, licenses, and CVEs — find the shortest dependency hop count from every app to every CVE, exclude VEX-exempted vulnerabilities, flag every package that pulls in a copyleft license (`GPL-3.0`) anywhere in its dependency graph, and export a causal explanation graph for every finding.
+
+This recipe uses `ShredSpec` (pulling only needed fields out of nested JSON; keys containing `:`, `/`, `@`, `.` like `pkg:npm/...` need zero escaping), `Min<Int>` for shortest hop distance, `SetUnion` for merged transitive licenses, `not VexExempt` to filter exemptions, and `explain()` for full audit trails.
 
 ```moonbit
 let eng = @latticelog.Engine::new(
@@ -160,15 +164,15 @@ let vuln_dag = eng.explain("ActiveVuln", [Str("pkg:npm/web-app@1.0.0"), Str("CVE
 let lic_dag = eng.explain("EffLicenses", [Str("pkg:npm/web-app@1.0.0")])
 ```
 
-**Why this pattern works**:
-- `optional=true` on the `licenses` child rule skips `"pkg:npm/legacy-util@0.1.0"` without error, while still failing loudly if a license field has an invalid JSON type.
-- `VulnHop` (`Min<Int>`) and `EffLicenses` (`SetUnion`) both stay monotone inside recursive SCCs; `ActiveVuln` reads the converged hop distance `h` in a strictly higher stratum where `not VexExempt` is evaluated.
+**Why this pattern works cleanly**:
+- `optional=true` on the `licenses` child rule skips `"pkg:npm/legacy-util@0.1.0"` (which has no `licenses` field) without error, while still failing loudly if a license entry has a broken JSON type.
+- `VulnHop` (`Min<Int>`) and `EffLicenses` (`SetUnion`) only ever improve monotonically inside their recursive rule loops (SCCs). `ActiveVuln` reads the final hop count `h` in a strictly higher stage where `not VexExempt` is safely evaluated.
 
 ---
 
 ## Recipe 3: Cyclic Microservice Mesh Latency + Live Failover (`retract`) + `FromRow`
 
-Models a cyclic service mesh with `Min<Int>` shortest latency, extracts typed MoonBit structs directly via zero-JSON `FromRow`, simulates a primary link outage with `retract` + `run()`, and inspects `explain()` to confirm rerouting onto the backup path.
+**The real-world problem**: Services call each other in a graph that includes cycles (`payments -> gateway`). You want the lowest end-to-end latency between every pair of services, read results directly into MoonBit structs with zero JSON overhead, remove a failed primary link at runtime, and confirm via `explain()` that traffic automatically rerouted onto the backup path.
 
 ```moonbit
 #derive(Eq, @debug.Debug)
@@ -215,15 +219,18 @@ let reroute_proof = eng.explain("Route", [Str("gateway"), Str("payments")])
 // `reroute_proof` shows cost "17" through "fallback" with 0 `LatticeJoin` nodes
 ```
 
-**Why this pattern works**:
-- Positive edge weights over cyclic links (`payments -> gateway`) always terminate under `Min<Int>` because any cycle increases latency and is dropped by `lattice_leq_vid`.
-- `retract` marks the `Link`/`Route` dependency closure for exact stratum recomputation; on `run()`, `Route` clears derived rows, re-seeds from EDB, and converges to the exact backup path (`17 ms`).
+**Why this pattern works cleanly**:
+- Even though `payments -> gateway` creates a cycle, positive link latencies always converge under `Min<Int>`: going around the cycle produces a higher latency, which `lattice_leq_vid` recognizes as no better than the stored minimum and immediately drops.
+- `retract` marks only the affected `Link`/`Route` stages for exact recomputation. On the next `run()`, `Route` clears stale derived rows, re-seeds from the surviving `Link` facts, and converges to the exact backup path (`17 ms`).
 
 ---
 
-## Recipe 4: Compiler SSA `Flat<Int>` + `Interval` Widening + JSON Config Audit
+## Recipe 4: Compiler SSA Analysis (`Flat<Int>` + `Interval` Widening) & JSON Config Audit
 
-Combines two classic static-analysis domains (`Flat<Int>` constant propagation with zero-absorption and `Interval` loop widening with `Widened` provenance) alongside a schema-free `load_json_str_doc` audit catching subtle JSON configuration bugs.
+**The real-world problem**: Two everyday static-analysis tasks:
+
+- **Part A (Compiler / IR analysis)**: Track which variables hold a single known constant (`Flat<Int>`, where multiplying an unknown `Top` by `0` still folds to `0`!), and bound a loop counter (`i = 0, 1, 2, ...`) using `Interval` widening so the analysis automatically generalizes `[0, 3]` to `[0, +inf]` instead of looping forever — with a `Widened` proof node showing the exact step where it widened.
+- **Part B (JSON config audit)**: Inspect untyped service configs where a missing `"ciphers"` key, `"ciphers": []`, and `"ciphers": null` each represent a different security bug.
 
 ### Part A: SSA Constant Propagation & Loop-Invariant Widening
 
@@ -283,9 +290,11 @@ let safe_vars = eng.query("SafeNonNeg")
 let widened_dag = eng.explain("Range", [Str("i")])
 ```
 
-> **Stratification reminder**: `!is_top(c)`, `flat_unwrap(c)`, and `iv_lo(r)` are non-monotone reads (`NonMono`). Placing them in separate higher-stratum relations (`Folded`, `SafeNonNeg`) keeps the recursive `Val` and `Range` SCCs 100% E006-clean.
+> **Why `Folded` and `SafeNonNeg` are separate tables (stratification reminder)**: `!is_top(c)`, `flat_unwrap(c)`, and `iv_lo(r)` inspect a lattice value in a way that could flip from true to false as values keep growing (`NonMono` reads). Putting them in separate downstream tables (`Folded`, `SafeNonNeg`) ensures they only run *after* the recursive `Val` and `Range` loops finish, keeping the program 100% E006-clean.
 
 ### Part B: Schema-Free JSON Config Audit (Missing vs `[]` vs `null`)
+
+Using `load_json_str_doc`, we load three service configs with no upfront schema and write three crisp Datalog rules that cleanly distinguish missing keys, empty arrays, and explicit `null`:
 
 ```moonbit
 let cfg_eng = @latticelog.Engine::new()
@@ -318,7 +327,7 @@ let findings = cfg_eng.query("ConfigFinding")
 - **01** · [Getting Started & 10-Minute Mental Model](01-getting-started.md)
 - **02** · [DSL Semantics & 10-Lattice Selection Handbook](02-dsl-and-lattices.md)
 - **03** · [E006 Monotonicity, Stratification & Diagnostics](03-e006-and-diagnostics.md)
-- **04** · [Why-Provenance DAG, JSON Fact Bridge & FromRow](04-provenance-json-rowview.md)
+- **04** · [Explanations (`explain()`), JSON Bridge & Fast `FromRow` Reads](04-provenance-json-rowview.md)
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md) *(you are here)*
-- **06** · [Architecture, Wasm32 Budgets & Recovery](06-architecture-and-budgets.md)
+- **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

@@ -1,0 +1,199 @@
+# 引擎内部原理、Wasm32 内存预算与故障恢复
+
+本手册带你打开 `wehhew/latticelog` 的引擎盖：看清一条规则如何从文本跑成结果、底层数据结构如何做到**零引用计数环（零 Perceus RC 循环）**与**四端完全一致**（`wasm-gc` / `wasm` / `js` / `native`），如何按需调优 **6 项 Wasm32 硬预算**，以及遇到运行期故障时怎么安全解锁恢复。
+
+---
+
+## 1. 一张图看懂执行管线
+
+```mermaid
+flowchart TD
+  A["DSL 源码 (StringView)"] --> B["词法与深度受限解析器 (MAX_PARSE_DEPTH = 256)"]
+  B --> C["两遍类型与 E006 检查器 (类型统一 + Tarjan SCC + ValTone)"]
+  C --> D["线性 PlanOp 编译器 (IndexRegistry + Delta 优先 + 两级守卫)"]
+  D --> E["EpochWindow 半朴素执行核 (轮次屏障 StagedTable + LazyGroupCache)"]
+  E --> F["统一列式 SoA Table (PagedU32 / PagedI32 + pk_slots + EdbStore)"]
+  E --> G["FlatHashIndex 扁平索引 (buckets + next_tid, val_version 追踪)"]
+  E --> H["ValTable 常量池 (32 位 ValId + 6 类去重池)"]
+  E --> I["ProofArena 证据池 (只追加 Int32 图 + 标记压缩回收 GC)"]
+```
+
+- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`wasm-gc --release --strip`：**405.8 KB 原始 / 152.3 KB gzip**；`wasm --release --strip`：**480.1 KB 原始 / 202.0 KB gzip**）。
+- **零引用计数循环（Zero Perceus RC Cycles）**：所有内部图结构（`ValTable`、`Table`、`FlatHashIndex`、`ProofArena`）全部用紧凑的 `UInt32` / `Int32` 数组下标互指，绝不构造循环堆指针，在引用计数目标（`wasm` / `native`）上天然零内存泄漏。
+
+---
+
+## 2. 核心数据结构与工程设计
+
+### 统一 32 位值编号（`ValId` 与 `ValTable`）
+
+引擎不给每个数字、字符串或集合单独装箱成堆对象，而是统一编成一个 **32 位整数编号 `ValId(UInt32)`**：
+
+- **常用小整数直接塞进编号里**，零堆分配。
+- **长字符串、大整数、浮点数、集合、区间去重只存一份**（Hash-Consing），放在 `ValTable` 的扁平池里。
+- 同一个 `ValTable` 中，两个值相等当且仅当它们的 `ValId` 按位完全一致——**比较相等就是一次 `UInt32` 整数对比（`a == b`）**。
+
+高 3 位 `[31:29]` 存类型标签，低 29 位 `[28:0]` 存内联载荷或池下标（`MAX_POOL_IDX = 536_870_911`）：
+
+| 标签 | 名称 | 载荷 / 底层去重池 | Arena 预算计费 |
+| :-: | :--- | :--- | :--- |
+| `0` | `TAG_INLINE_INT` | 29 位补码有符号 `Int64`，覆盖 `[-2^28, 2^28 - 1]`（`[-268_435_456, 268_435_455]`） | **0 单元**（零堆分配） |
+| `1` | `TAG_SPECIAL` | 立即常量：`0=false`、`1=true`、`2=val_bottom`（内部用）、`3=val_top`、`4=val_interval_empty` | **0 单元** |
+| `2` | `TAG_STR` | 去重 UTF-16 `strings: Array[String]`（命中 `StringView` 时零分配查找） | `1` 单元 + `2 * utf16_len` 字节 |
+| `3` | `TAG_BIG_INT` | 超出 `[-2^28, 2^28 - 1]` 的大 `Int64` 池 | `2` 单元 |
+| `4` | `TAG_FLOAT` | 规范有限 `Double` 池（`-0.0 -> +0.0`，按 `UInt64` 位模式去重；拒绝 `NaN`/`±Inf`） | `2` 单元 |
+| `5` | `TAG_SET` | CSR 扁平数组池（`set_elems: Array[ValId]`、`set_offsets: Array[Int32]`，0 号槽固定为 `set[]`） | `len + 1` 单元 |
+| `6` | `TAG_INTERVAL` | 并行扁平池（`iv_lo`、`iv_hi`、`iv_flags` 无穷标志位，0 号槽固定为 `[-inf, +inf]`） | `3` 单元 |
+| `7` | `TAG_EXT` | 自定义值（`tag: Int32`、`payload: Bytes`） | `payload.len / 4 + 2` 单元 |
+
+- **四端完全确定性**：所有开放寻址哈希表都用固定种子 32 位混合器（`HASH_SEED = 0x811C_9DC5U`）对 UTF-16 码元做哈希（`hash_str_utf16`）；所有对外可见顺序（`query`、`query_json`、`EachEntry`、`load_json_doc`、`Float` 的 `agg sum` 左折叠）统一按 `String::lexical_compare` 和规范 `semantic_compare` 排序。
+- **不踩 Wasm 陷阱的受检算术**：`Int64` 算术显式检查溢出（含 `MIN_VALUE / -1` 与 `MIN_VALUE % -1`）；`to_int` 在截断 `Double` 前先验 `[-2^63, 2^63)`；`Interval` 乘法用 `UInt64` 外扩饱和（且 `0 * ±inf = 0`）；`Int` 的 `agg sum` 用精确 128 位补码累加器（`Int128Acc`，零 `BigInt` 依赖）。
+
+### 按列分页存数据（统一列式 SoA `Table`）
+
+`rel` 普通表和 `lat` 格表共用同一套**按列分页存储**（Structure-of-Arrays，`rel` 有 `key_arity` 列，`lat` 有 `key_arity + 1` 列，最后一列 `cols[key_arity]` 放格值）：
+
+- **小表省内存，大表零拷贝扩容（`PagedU32` / `PagedI32`）**：第 0 页按 `0 -> 16 -> 64 -> 256 -> 1024` 槽阶梯增长，小表起手只占 16 槽，不白白浪费 4 KB；后续每页固定 `1024` 槽（`4 KB`），通过 `tid >> 10` 和 `tid & 1023` 直接定位，扩容时绝不搬迁旧页。
+- **按需分配元数据列**：`epochs: PagedI32` 始终存在，记录每行最后变更的版本号；`upgrades: PagedI32` **仅**为可加宽格（`Interval` 或带 `widen` 的自定义格）分配；`proofs: PagedI32` **仅**在 `enable_provenance=true` 时分配。
+- **0 主键表零槽快路径**：无主键开关表（`rel HasLeak().`、`lat Alert(; f: BoolOr).`）分配 **0** 个 `pk_slots`，直接靠 `tbl.len` 在 O(1) 判断存在性。
+- **纯输入表与混合表（`EdbStore`）**：从不被规则头写入的纯 EDB `rel` 表不保留多余 `EdbStore`（`edb == None`），删除时原地执行 Knuth Algorithm R 后移 + 末尾交换 + `pk_slots` 收缩；既有外部输入又有规则推导的混合 `rel` 表以及所有 `lat` 表，则维护一份去重 `EdbStore`，保证 `clear_derived()` 和局部重算总能准确还原原始输入。
+
+### 扁平数组索引（`FlatHashIndex`）与跨层新鲜度
+
+二级索引采用**扁平数组结构**（`buckets: FixedArray[Int32]` + `next_tid: PagedI32`），没有任何额外的桶数组堆对象。`IndexRegistry` 按 `(rel_id, sorted_cols)` 复用索引（跳过 0 主键表和已由 `pk_slots` 覆盖的全主键查询），支持按需懒建：
+
+- **纯主键列索引**（`includes_val_col == false`）：懒建且增量补齐，每次只给新增行 `[indexed_rows ..< tbl.len)` 补建索引。
+- **含格值列索引**（`includes_val_col == true`）：比对 `built_val_version` 与 `Table.val_version`（每次插入、格值覆写、删除或清空都会递增），过期时整洁重建。
+- **递归环内严禁建格值索引**：在格值会原地升级的活跃递归环（SCC）内部禁止对格值列建二级索引（`allow_val_col = atom_stratum < rule_stratum && sch.lattice is Some(_)`），只对已经冻结的低层表（含 `NegAtom` 探测）启用。
+
+### 按版本号时间窗增量扫（`EpochWindow`）、线性 `PlanOp`、安全守卫排序与证据池 GC
+
+- **按版本号时间窗只扫本轮新数据（`EpochWindow` 半开区间 `(lo_excl, hi_incl]`）**：引擎用同一条版本窗谓词 `ep > lo_excl && ep <= hi_incl`，统一驱动冷启动、增量第 1 轮以及递归第 2+ 轮：
+
+| 执行阶段 | `old_win` | `delta_win` | `total_win` | 激活分支 |
+| :--- | :--- | :--- | :--- | :--- |
+| **第 1 轮**（冷启动 `seen=0` 或增量 `seen=last_seen_epoch`） | `(0, seen]` | `(seen, frozen_limit]` | `(0, frozen_limit]` | 仅执行满足 `max_epoch > lo_excl` 的分支 |
+| **第 2+ 轮**（递归环提交 `prev_delta_ep` 之后） | `(0, prev_delta_ep - 1]` | `(prev_delta_ep - 1, prev_delta_ep]`（`use_delta_tids=true`） | `(0, prev_delta_ep]` | 仅执行 `drive_in_stratum == true` 分支；直接遍历 `tbl.delta_tids` |
+
+  每条规则为每个正前提原子编译一个 `CompiledBranch`（按规范 AST 顺序先分配 `Old` / `Delta` / `Total` 角色，**之后**再做 Delta 优先的贪心连接重排，彻底杜绝重复推导）。已初始化的分层若在第 1 轮没有任何激活分支，整层直接 O(1) 跳过。
+- **9 指令线性执行器（`PlanOp`）**：规则编译成 9 条平坦指令（`ScanFull`、`ProbePk`、`ProbeIndex`、`NegCheck`、`Filter`、`EvalLet`、`CheckLetEq`、`Agg`、`EmitHead`）。非循环指令在平直 `while` 循环里执行，只在循环扫描（`ScanFull`/`ProbeIndex`）处递归，把 Wasm32 调用栈深度牢牢锁在循环正原子个数以内。
+- **安全条件永远跑在危险算术前面（两级 `can_error` 守卫调度）**：连接规划阶段只把静态不会出错、零分配的守卫（`NegAtom`、保证返回布尔的 `Filter`、无错 `CheckLetEq`）提前下推到连接之间；连接之后先按 **Tier 0** 跑完所有无错项（`!plan_item_can_error`，含 `agg count()`），再按源码原序用 **Tier 1** 跑可能报错的操作（`/`、`%`、`+`、`-`、`*`、`sum`/`min`/`max`、自定义函数）——所以 `d != 0` 永远能挡在 `100 / d` 前面。
+- **证据池自动回收整理（`ProofArena` 先预留后读 Mark-and-Compact GC）**：读取任何 `Table.proofs` / `StagedTable.proofs` 编号之前，都会先调用 `ensure_proof_capacity(need, extra_staged)`。容量吃紧时——或在轮次/运行边界满足 `len >= next_gc_at`（初始阈值 `PROOF_GC_MIN_THRESHOLD = 65_536`，之后按 `2 * live` 调整）且 `dead_hint > len / 2` 时——迭代式保序 Mark-and-Compact 会原地清理死节点并向前紧缩（`dst <= old`），始终维持 `0 <= child < parent`，既不会越跑越爆内存，也绝不会悬空局部 `ProofNodeId`。
+
+---
+
+## 3. 6 项 Wasm32 硬预算与调优指南
+
+在浏览器或边缘节点跑不可信策略时，一个写错的规则就可能把内存打爆。`latticelog` 通过 `EngineConfig::new(...)` 提供 **6 项硬预算**（传入负数自动钳位到 `0`），触顶时干净中止并抛出 `ErrorKind::ResourceLimitExceeded`（`E017`），精准点名哪项超标：
+
+| `EngineConfig` 字段 | 默认值 | 管控对象 | 默认值估算 Wasm32 内存 | `RunStats` 观测指标 |
+| :--- | ---: | :--- | :--- | :--- |
+| `max_iterations` | `10_000` | 单次 `run()` 跨所有分层的总迭代轮数 | CPU / 延迟上限 | `stats.iterations()` |
+| `max_facts` | `1_000_000` | 所有 `rel` 与 `lat` 表的活跃去重主键总数 | 随 `arena_cells` 联动 | `stats.total_facts()` |
+| `max_arena_cells` | `4_000_000` | `ValTable` 常量池、SoA `Table` 数据页与 `EdbStore` 共享总单元上限 | 约 16–32 MB（4–8 B/单元） | `stats.arena_cells()` |
+| `max_index_entries` | `4_000_000` | `pk_slots` 与二级 `FlatHashIndex` 的 `buckets` + `next_tid` 总槽数 | 约 16 MB（4 B/槽） | `stats.index_entries()` |
+| `max_string_bytes` | `32_000_000` | 去重字符串池占用的 UTF-16 总字节数（`2 * utf16_len`） | 32 MB | `stats.string_bytes()` |
+| `max_proof_nodes` | `1_000_000` | `ProofArena` 活跃节点上限（触顶前会自动触发压缩回收） | 关闭时 0 B；开启约 32–48 MB | `stats.proof_nodes()` |
+
+其他常用 `EngineConfig` 与 `RunStats` 项：
+- `widen_delay`（默认 **`3`**）：递归层内单个主键在触发 `widen(old, joined)` 前允许的升级次数（实际触发次数见 `stats.widening_applied()`）。
+- `enable_provenance`（默认 **`false`**）：控制是否启用 `ProofArena` 溯源记录。
+- `stats.strata_evaluated()`：最近一次 `run()` 实际计算的分层数（不含 O(1) 跳过的层）。
+
+### 爆预算排查速查表
+
+| 触发的预算（`E017`） | 常见元凶 | 建议修复方式 |
+| :--- | :--- | :--- |
+| `max_iterations` | `Min<Int>` 出现负权环、无上界计数器（`x + 1`），或超长合法链（`> 10_000` 跳） | 改用 `Interval` 加宽或加上界过滤；确属合法长链再调高 `max_iterations` |
+| `max_facts` | 忘写关联变量导致意外笛卡尔积，或规则不断生成新主键 | 查看 `explain_plan().indexes`；补齐连接键或提前过滤 |
+| `max_arena_cells` | 宽表列太多、`SetUnion` 集合过大，或大量 `EdbStore` 副本 | 用 `ShredSpec` 只抽必要列、尽早去重，或调高 `max_arena_cells` |
+| `max_index_entries` | 对大表写了过多不同列组合的查询，建出多张 `FlatHashIndex` | 检查 `explain_plan().indexes`；统一连接键顺序或调高 `max_index_entries` |
+| `max_string_bytes` | 递归规则里反复 `str_concat` 拼字符串，或导入超大原始 JSON | 避免在递归环内无界拼接字符串；只抽取所需字段 |
+| `max_proof_nodes` | 开启 `enable_provenance=true` 时遇到高扇出 `SetUnion` 或超深推导链 | 热路径/批处理保持 `enable_provenance=false`，审计任务再调高 `max_proof_nodes` |
+
+```moonbit
+// 多租户边缘 Wasm32 Worker 的紧凑沙箱配置（约 8–12 MB 内存封顶）
+let cfg = @latticelog.EngineConfig::new(
+  max_iterations=2_000,
+  max_facts=100_000,
+  max_arena_cells=500_000,
+  max_index_entries=500_000,
+  max_string_bytes=4_000_000,
+  max_proof_nodes=100_000,
+  widen_delay=3,
+  enable_provenance=false,
+)
+let eng = @latticelog.Engine::new(config=cfg)
+// 在 `run()` 后或任意时刻通过 `eng.stats()` 查看实时遥测：
+let st = eng.stats()
+let _ = (
+  st.total_facts(),
+  st.arena_cells(),
+  st.index_entries(),
+  st.string_bytes(),
+  st.proof_nodes(),
+  st.iterations(),
+  st.strata_evaluated(),
+  st.widening_applied(),
+)
+```
+
+---
+
+## 4. 事务安全与故障恢复手册
+
+### 原子加载与导入（出错不触发安全锁）
+
+所有写入口——`load_program`、`add_fact`、`load_json[_str]_rows`、`load_json[_str]_shred`、`load_json[_str]_doc`——在改动任何表或结构之前，都会先拍 `ValTable::snapshot()`（配 `errdefer rollback_to`），预求值基础事实和自定义格合并，并跑完预算预检：
+
+- 一旦遇到语法错、类型错、E006、JSON 精度错、嵌套超深或超预算：**0 行写入**、**0 张表结构泄露**（含 `load_json_doc`）、`ValTable` 计数精确回退，且 **`eng.is_aborted()` 保持为 `false`**。
+
+### 运行期“安全锁”（`aborted` / `E018`）与标准恢复步骤
+
+每次 `run()` 开始时，引擎会保存一份 `pre_run_snap` 快照并挂上安全锁（`aborted = true`），只有正常收敛结束才会解锁。若计算中途触发任何运行期故障（`DivisionByZero` `E010`、`IntegerOverflow` `E011`、`FloatNonFinite` `E012`、`TypeMismatch` `E004`、`InvalidLatticeResult` `E016`、`ResourceLimitExceeded` `E017`），安全锁保持锁死，**彻底杜绝你读到算了一半的脏数据**：
+
+| `is_aborted() == true` 时仍允许调用 | 被拦截并报错 `EngineAborted`（`E018`） |
+| :--- | :--- |
+| `is_aborted()`、`stats()`、`explain_plan()`、`retract()`、`retract_key()`、`clear_derived()`、`reset()` | `run()`、`query*()`、`explain()`、`load_program()`、`add_fact()`、`load_json_*()`、`register_lattice()`、`register_fn()` |
+
+**4 步标准解锁恢复流程**（已在 `T15` 完整验证）：
+
+```moonbit
+// 1. 捕获运行期故障并确认进入 aborted 安全锁
+let _ = try {
+  ignore(eng.run())
+} catch {
+  _err => () // 例如 DivisionByZero (E010) 或 ResourceLimitExceeded (E017)
+}
+if eng.is_aborted() {
+  // 2. 删掉惹祸的原始输入事实（锁定期间仍可调 `retract` / `retract_key`，
+  //    纯只读查找，不会往常量池塞新值）
+  ignore(eng.retract("Divisor", [Int(0L)]))
+  // 3. 清空推导结果 + 紧缩证据池 + ValTable 回退到 run 前快照 + 解锁
+  eng.clear_derived()
+  // 4. 基于保留的正常输入和已编译规则干净重跑
+  ignore(eng.run())
+}
+// 备选方案：`eng.reset()` 清空表结构、规则与全部事实并换上全新 `ValTable`，
+// 但会保留 `EngineConfig`、自定义格与自定义函数。
+```
+
+### 增量更新、可加宽分层与 `retract` 等价性
+
+| 变更操作 | 引擎执行策略 | 语义等价保证 |
+| :--- | :--- | :--- |
+| 向非加宽层调用 `add_fact` / `load_json_*` | 真正的 `EpochWindow` 半朴素增量传播；未受影响的低层直接 O(1) 跳过（`B3b-3` 比冷启动快 **30×–92×**） | 严格等价；碰到 `not`、`agg` 或非单调读取等跨层依赖时，仅重算受影响的下游闭包 |
+| `add_fact` / `load_json_*` 触及可加宽递归层（`Interval` 或带 `widen` 的自定义格） | 自动将该层及其下游传递闭包标记为整层重播与重算 | 保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` 严格批处理等价（因为 Cousot 加宽结果与跨轮到达顺序相关） |
+| `retract` / `retract_key` | 标记被修改层及其下游传递闭包重算（`mark_recompute_closure`）；无关的低层和旁支层原封不动 | 跨越加宽、分层否定与聚合仍与从头全新计算完全一致，绝不留脏推导 |
+
+---
+
+### 手册导航
+
+- **01** · [快速上手与 10 分钟心智模型](01-getting-started.md)
+- **02** · [DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)
+- **03** · [E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)
+- **04** · [因果溯源图（`explain()`）、JSON 桥接与零 JSON 快速读取](04-provenance-json-rowview.md)
+- **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
+- **06** · [引擎内部原理、Wasm32 内存预算与故障恢复](06-architecture-and-budgets.md) *（当前页面）*
+- 返回 [核心包 API 与语法速查（`datalog-reference.md`）](datalog-reference.md)

@@ -1,8 +1,8 @@
 # `wehhew/latticelog/lattice`
 
-A standalone, zero-dependency **mathematical lattice** package in pure **MoonBit 1.0**, deterministic across all 4 targets (`wasm-gc` / `wasm` / `js` / `native`).
+A standalone, zero-dependency **lattice** library in pure **MoonBit 1.0** with identical behavior across `wasm-gc`, `wasm`, `js`, and `native`.
 
-Use `wehhew/latticelog/lattice` on its own for abstract interpretation, compiler dataflow analyses, CRDT-like state merges, graph fixpoints, or custom `Engine::register_lattice` law verification—without pulling in the Datalog parser or execution engine.
+In plain terms, a **lattice** is a value type with a well-behaved `join(a, b)` merge rule (such as taking the smaller cost, taking the union of two sets, or widening an integer range) plus a `Bottom` value meaning "not set yet". Use this package on its own for dataflow analysis, graph fixpoints, state merging, or testing custom merge rules passed to `Engine::register_lattice`—without pulling in the Datalog parser or engine.
 
 ---
 
