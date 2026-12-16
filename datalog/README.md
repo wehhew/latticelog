@@ -89,15 +89,15 @@ All lattices are uniformly lifted above an internal `VAL_BOTTOM` (absent key):
 
 | DSL Type | Element Type | Order / `join` | Widening | Same-SCC E006 Guard |
 | :--- | :--- | :--- | :--- | :--- |
-| `Min<Int>` | `Int` | Smaller is higher (`min`) | None | `d + c` (`c >= 0`), `d <= k` monotone; `d >= k` requires next stratum |
-| `Max<Int>` | `Int` | Larger is higher (`max`) | None | `d + c`, `d >= k` monotone; `d <= k` requires next stratum |
+| `Min<Int>` | `Int` | Smaller is higher (`min`) | None | `d + c` (discrete `c`; use `c >= 0` for cyclic termination), `d * k` (`k >= 0`), `d <= k` monotone; `d >= k` requires next stratum |
+| `Max<Int>` | `Int` | Larger is higher (`max`) | None | `d + c`, `d * k` (`k >= 0`), `d >= k` monotone; `d <= k` requires next stratum |
 | `Min<Float>` | `Float` | Finite canonical float (`-0.0 -> +0.0`), `min` | None | Same polarity as `Min<Int>` |
 | `Max<Float>` | `Float` | Finite canonical float, `max` | None | Same polarity as `Max<Int>` |
 | `BoolOr` | `Bool` | `false < true` (`\|\|`) | None | Bare `b` or `b == true` monotone in filter |
 | `BoolAnd` | `Bool` | `true < false` (`&&`) | None | `!b` or `b == false` monotone in filter; bare `b` is non-monotone |
-| `SetUnion` | `Set` | Subset inclusion (`union`) | None | `x in s`, `union(s, t)` monotone; `size(s)`, `diff`, `not in` require next stratum |
-| `Flat<T>` | `T` + `Top` | `Const(v) < Top` (conflicts join to `Top`) | None | `is_top(c)`, `c == Top`, `flat_{add,sub,mul}` monotone; `flat_unwrap(c)` requires next stratum |
-| `Interval` | `Interval` | `Empty < [lo, hi]` (hull join) | Cousot widening after `widen_delay` per-key upgrades | `iv_{add,sub,mul}`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` monotone; `iv_lo`/`iv_hi`/`iv_is_empty`/`iv_is_bounded` require next stratum |
+| `SetUnion` | `Set` | Subset inclusion (`union`) | None | `x in s`, `union(s, t)`, `intersect(s, t)`, `diff(s, discrete_set)`, `size(s) >= k` monotone; `diff(_, s)`, `size(s) <= k`, `not in` require next stratum |
+| `Flat<T>` | `T` + `Top` | `Const(v) < Top` (conflicts join to `Top`) | None | `is_top(c)`, `c == Top`, `flat_{add,sub,mul}` monotone; `flat(x)`/`flat_unwrap(c)` require next stratum |
+| `Interval` | `Interval` | `Empty < [lo, hi]` (hull join) | Cousot widening after `widen_delay` per-key upgrades | `iv_{add,sub,mul}`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` monotone; `iv`/`iv_point`/`iv_lo`/`iv_hi`/`iv_is_empty`/`iv_is_bounded` require next stratum |
 | `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Optional `widen` callback (checked extensive) | Custom monotone ops registered via `register_fn(..., is_monotone=true)` |
 
 ---
@@ -106,12 +106,12 @@ All lattices are uniformly lifted above an internal `VAL_BOTTOM` (absent key):
 
 | Category | Functions (Name / Arity) |
 | :--- | :--- |
-| **Interval (15)** | `iv(lo, hi)`, `iv_point(x)`, `iv_empty()`, `iv_top()`, `iv_lo_le(iv, k)`, `iv_hi_ge(iv, k)`, `iv_contains(iv, k)`, `iv_not_empty(iv)`, `iv_is_empty(iv)`\*, `iv_is_bounded(iv)`\*, `iv_lo(iv)`\* (may `Skip`), `iv_hi(iv)`\* (may `Skip`), `iv_add(a, b)`, `iv_sub(a, b)`, `iv_mul(a, b)` (`UInt64` outer-saturating to `±inf`, `0 * ±inf = 0`) |
-| **Set (4)** | `union(a, b)`, `intersect(a, b)`, `diff(a, b)`\*, `size(s)`\* |
+| **Interval (15)** | `iv(lo, hi)`\*, `iv_point(x)`\*, `iv_empty()`, `iv_top()`, `iv_lo_le(iv, k)`, `iv_hi_ge(iv, k)`, `iv_contains(iv, k)`, `iv_not_empty(iv)`, `iv_is_empty(iv)`\*, `iv_is_bounded(iv)`\*, `iv_lo(iv)`\* (may `Skip`), `iv_hi(iv)`\* (may `Skip`), `iv_add(a, b)`, `iv_sub(a, b)`, `iv_mul(a, b)` (`UInt64` outer-saturating to `±inf`, `0 * ±inf = 0`) |
+| **Set (4)** | `union(a, b)`, `intersect(a, b)`, `diff(a, b)` (monotone in `a` when `b` is discrete), `size(s)` (`Mono(MaxInt)` on `SetUnion`) |
 | **Flat (6)** | `is_top(x)`, `flat(x)`\*, `flat_unwrap(x)`\* (`Top` -> `Skip`), `flat_add(a, b)`, `flat_sub(a, b)`, `flat_mul(a, b)` (`flat_mul(Top, 0) == 0`) |
-| **Numeric & String (9)** | `to_float(x)`, `to_int(x)` (range-checked `[-2^63, 2^63)`), `abs(x)` (`Int`/`Float`), `min_val(a, b)`, `max_val(a, b)`, `str_len(s)` (UTF-16 code units, O(1)), `str_concat(a, b)` (budget-checked), `str_contains(s, sub)`, `str_starts_with(s, pfx)` |
+| **Numeric & String (9)** | `to_float(x)`, `to_int(x)` (range-checked `[-2^63, 2^63)`), `abs(x)`\* (`Int`/`Float`), `min_val(a, b)`, `max_val(a, b)`, `str_len(s)`\* (UTF-16 code units, O(1)), `str_concat(a, b)`\* (budget-checked), `str_contains(s, sub)`\*, `str_starts_with(s, pfx)`\* |
 
-> \* Discrete-only functions require a frozen stratum boundary when applied to lattice values (enforced statically by `E006`).
+> \* Strictly discrete-only (`NonMono` when given an active same-SCC lattice argument; enforced statically by `E006`).
 
 ---
 
@@ -148,11 +148,20 @@ Enable via `EngineConfig::new(enable_provenance=true)` (default `false` has zero
 ```json
 {
   "version": 1,
-  "root": 3,
+  "root": 4,
   "nodes": {
     "0": { "type": "EdbFact", "rel": "UserRole", "key": ["alice", "sre"], "epoch": 1 },
     "1": { "type": "EdbFact", "rel": "RoleGrant", "key": ["sre", "prod-db", "write"], "epoch": 1 },
     "2": {
+      "type": "RuleDerivation",
+      "rule_id": 0,
+      "rule_name": "EffRole(u, r) :- UserRole(u, r).",
+      "head": { "rel": "EffRole", "key": ["alice", "sre"] },
+      "premises": [0],
+      "negations": [],
+      "aggregates": []
+    },
+    "3": {
       "type": "NegatedAbsence",
       "rel": "ExplicitDeny",
       "key_pattern": ["alice", "prod-db", "write"],
@@ -160,13 +169,13 @@ Enable via `EngineConfig::new(enable_provenance=true)` (default `false` has zero
       "epoch": 1,
       "reason": "absent_in_stratum"
     },
-    "3": {
+    "4": {
       "type": "RuleDerivation",
       "rule_id": 2,
       "rule_name": "Allowed(u, res, act) :- EffRole(u, r), RoleGrant(r, res, act), not ExplicitDeny(u, res, act).",
       "head": { "rel": "Allowed", "key": ["alice", "prod-db", "write"] },
-      "premises": [0, 1],
-      "negations": [2],
+      "premises": [2, 1],
+      "negations": [3],
       "aggregates": []
     }
   }
@@ -233,7 +242,7 @@ Measured with `moon bench --release` on **Intel Core i5-12500H, Windows 11, `moo
 | **B3b-2** | Incremental `Min<Int>` SSSP single shortcut `add_fact + run` | **836.51 µs** | 1.21 ms | 1.47 ms | 1.85 ms |
 | **B3b-3** | Incremental upper-stratum `add_fact` skipping lower SSSP | **34.36 µs** (30.3×) | 50.97 µs (38.8×) | 58.91 µs (39.2×) | **29.48 µs** (92.6×) |
 | **B4-off / on** | 40-node SSSP + `SetUnion` (`provenance=false` vs `true`) | 722 µs / 897 µs (+24%) | 1.17 ms / 1.77 ms (+51%) | 1.52 ms / 2.09 ms (+38%) | 1.67 ms / 2.55 ms (+53%) |
-| **B4-explain** | Cold `explain()` JSON Proof DAG export (20-hop SSSP) | **5.85 µs** | 14.50 µs | 22.68 µs | 22.74 µs |
+| **B4-explain** | Cold `explain()` JSON Proof DAG export (8-hop SSSP `0 -> 20`) | **5.85 µs** | 14.50 µs | 22.68 µs | 22.74 µs |
 | **B5-shred** | 200-component CycloneDX SBOM `load_json_str_shred` + fixpoint | **349.67 µs** | 724.89 µs | 990.85 µs | 916.32 µs |
 | **B5-rowview** | 1,000-row mixed `Int32`/`Int64` via `query_typed_rows` (`RowView`) | **77.26 µs** (**4.2×**) | **134.02 µs** (**6.4×**) | **226.19 µs** (**5.2×**) | **315.35 µs** (**3.6×**) |
 | **B5-typed** | 1,000-row mixed `Int32`/`Int64` via `query_typed` (JSON) | 326.33 µs | 860.82 µs | 1.17 ms | 1.15 ms |

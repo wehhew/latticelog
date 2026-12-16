@@ -61,7 +61,7 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 | **B2b** | 倾斜 Hub Andersen 3 路指针分析（500 对象） | **42.92 ms** | 67.48 ms | 78.92 ms | 85.64 ms |
 | **B3a** | 50 变量 `Interval` 循环加宽收敛（`widen_delay=3`） | **134.12 µs** | 335.99 µs | 536.22 µs | 530.50 µs |
 | **B3b-1 / 2 / 3** | 50 节点双层 `Min<Int>` SSSP：冷启动 / 单捷径增量 / 上层加事实跳过低层 | 1.04 ms / 837 µs / **34.4 µs** | 1.98 ms / 1.21 ms / **51.0 µs** | 2.31 ms / 1.47 ms / **58.9 µs** | 2.73 ms / 1.85 ms / **29.5 µs** |
-| **B4-off / on / explain** | 40 节点 SSSP + `SetUnion`（关闭 / 开启溯源 / 20 跳 `explain()`） | 722 µs / 897 µs / **5.85 µs** | 1.17 ms / 1.77 ms / **14.5 µs** | 1.52 ms / 2.09 ms / **22.7 µs** | 1.67 ms / 2.55 ms / **22.7 µs** |
+| **B4-off / on / explain** | 40 节点 SSSP + `SetUnion`（关闭 / 开启溯源 / 8 跳 `explain()`） | 722 µs / 897 µs / **5.85 µs** | 1.17 ms / 1.77 ms / **14.5 µs** | 1.52 ms / 2.09 ms / **22.7 µs** | 1.67 ms / 2.55 ms / **22.7 µs** |
 | **B5-shred** | 200 组件 CycloneDX SBOM `load_json_str_shred` + 漏洞传播 | **349.67 µs** | 724.89 µs | 990.85 µs | 916.32 µs |
 | **B5-rowview / typed** | 1,000 行混合 `Int32`/`Int64`：`RowView/FromRow` vs JSON `query_typed` | **77.3 µs** vs 326 µs（**4.2×**） | **134 µs** vs 861 µs（**6.4×**） | **226 µs** vs 1.17 ms（**5.2×**） | **315 µs** vs 1.15 ms（**3.6×**） |
 
