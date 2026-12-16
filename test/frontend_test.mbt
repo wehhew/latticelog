@@ -735,3 +735,49 @@ test "Contract audit regressions: unused NonMono let, Kleene Skip E006, and cano
   assert_eq(expect_err("lat L(k: Str; v: MinInt).").0, UnknownLattice)
   assert_eq(expect_err("lat L(k: Str; v: Set).").0, UnknownLattice)
 }
+
+///|
+test "Stage 7A: E006 diagnostics have no duplicate E006: prefix" {
+  let cases : Array[String] = [
+    (
+      #|rel Edge(u: Str, v: Str, w: Int).
+      #|lat Dist(u: Str, v: Str; c: Min<Int>).
+      #|Dist(u, v; w) :- Edge(u, v, w).
+      #|Dist(u, z; d + w) :- Dist(u, v; d), Edge(v, z, w), d > 10.
+    ),
+    (
+      #|rel Edge(u: Str, v: Str, w: Int).
+      #|lat Dist(u: Str, v: Str; c: Min<Int>).
+      #|Dist(u, v; w) :- Edge(u, v, w).
+      #|Dist(u, v; d) :- Dist(u, v; d), Dist(v, u; d).
+    ),
+    (
+      #|lat Dist(u: Int; c: Min<Int>).
+      #|Dist(c; c) :- Dist(u; c).
+    ),
+    (
+      #|lat Dist(u: Str; c: Min<Int>).
+      #|Dist(u; c) :- Dist(u; d), let c = 10 - d.
+    ),
+  ]
+  for src in cases {
+    let err_opt : @latticelog.DatalogError? = try {
+      ignore(@latticelog.validate_program(src))
+      None
+    } catch {
+      e => Some(e)
+    }
+    match err_opt {
+      None => fail("expected E006 error for:\n\{src}")
+      Some(err) => {
+        assert_eq(err.kind(), NonMonotoneLatticeRead)
+        assert_eq(err.code(), "E006")
+        assert_false(err.message().has_prefix("E006:"))
+        let diag = err.format_diagnostic()
+        assert_true(diag.contains("error[E006]: "))
+        assert_false(diag.contains("error[E006]: E006:"))
+        assert_false(diag.contains("E006]: E006:"))
+      }
+    }
+  }
+}
