@@ -67,6 +67,7 @@ def _pull(**kwargs) -> grok.Trigger:
         pr_draft=False,
         pr_author_association="OWNER",
         pr_author_type="User",
+        pr_author_login="wehhew",
         issue_number="12",
         issue_title="Add a parser",
         issue_body="body",
@@ -87,6 +88,7 @@ def _issue(**kwargs) -> grok.Trigger:
         issue_body="acceptance",
         issue_labels=("todo",),
         issue_author_association="OWNER",
+        issue_author_login="wehhew",
     )
     fields.update(kwargs)
     return grok.Trigger(**fields)
@@ -109,6 +111,7 @@ def _comment(**kwargs) -> grok.Trigger:
         comment_body="/grok 看一下",
         comment_association="OWNER",
         comment_user_type="User",
+        comment_user_login="wehhew",
     )
     fields.update(kwargs)
     return grok.Trigger(**fields)
@@ -132,10 +135,12 @@ def _review_comment(**kwargs) -> grok.Trigger:
         pr_draft=False,
         pr_author_association="OWNER",
         pr_author_type="User",
+        pr_author_login="wehhew",
         comment_id="55",
         comment_body="/grok娘 这行什么意思",
         comment_association="MEMBER",
         comment_user_type="User",
+        comment_user_login="wehhew",
         comment_path="datalog/check.mbt",
         comment_line="10",
         comment_diff="@@ -1 +1 @@",
@@ -226,10 +231,18 @@ class RouteTests(unittest.TestCase):
         labeled = _issue(action="labeled", label_name="todo", actor="wehhew")
         self.assertEqual(grok.route(labeled, _no_lookup), "todo-issue")
         labeled_member = _issue(action="labeled", label_name="ToDo", actor="teammate")
-        self.assertEqual(grok.route(labeled_member, allow), "todo-issue")
-        self.assertEqual(seen, ["teammate"])
-        with self.assertRaises(grok.Die):
-            grok.route(_issue(action="labeled", label_name="agent:grok", actor="stranger"), deny)
+        # Default allowlist rejects non-allowlisted teammates even if collaborator lookup would pass.
+        with Env(GROK_ALLOWED_USERS=None):
+            with self.assertRaises(grok.Die):
+                grok.route(labeled_member, allow)
+            self.assertEqual(seen, [])
+        # When explicitly added to GROK_ALLOWED_USERS, collaborator lookup still gates permission.
+        with Env(GROK_ALLOWED_USERS="teammate"):
+            self.assertEqual(grok.route(labeled_member, allow), "todo-issue")
+            self.assertEqual(seen, ["teammate"])
+        with Env(GROK_ALLOWED_USERS="stranger"):
+            with self.assertRaises(grok.Die):
+                grok.route(_issue(action="labeled", label_name="agent:grok", actor="stranger"), deny)
         with self.assertRaises(grok.Skip):
             grok.route(_issue(action="labeled", label_name="bug", actor="wehhew"), _no_lookup)
         with self.assertRaises(grok.Die):
@@ -272,40 +285,85 @@ class RouteTests(unittest.TestCase):
 
     def test_workflow_dispatch_modes(self) -> None:
         self.assertEqual(
-            grok.route(grok.Trigger(event_name="workflow_dispatch", input_mode="custom"), _no_lookup),
+            grok.route(grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="custom"), _no_lookup),
             "custom",
         )
         self.assertEqual(
-            grok.route(grok.Trigger(event_name="workflow_dispatch"), _no_lookup),
+            grok.route(grok.Trigger(event_name="workflow_dispatch", actor="wehhew"), _no_lookup),
             "custom",
         )
         self.assertEqual(
             grok.route(
-                grok.Trigger(event_name="workflow_dispatch", input_mode="review-pr", input_pr_number="4"),
+                grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="review-pr", input_pr_number="4"),
                 _no_lookup,
             ),
             "review-pr",
         )
         self.assertEqual(
             grok.route(
-                grok.Trigger(event_name="workflow_dispatch", input_mode="review-pr", input_issue_number="4"),
+                grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="review-pr", input_issue_number="4"),
                 _no_lookup,
             ),
             "review-pr",
         )
         self.assertEqual(
             grok.route(
-                grok.Trigger(event_name="workflow_dispatch", input_mode="todo-issue", input_issue_number="16"),
+                grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="todo-issue", input_issue_number="16"),
                 _no_lookup,
             ),
             "todo-issue",
         )
         with self.assertRaises(grok.Die):
-            grok.route(grok.Trigger(event_name="workflow_dispatch", input_mode="todo-issue"), _no_lookup)
+            grok.route(grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="todo-issue"), _no_lookup)
         with self.assertRaises(grok.Die):
-            grok.route(grok.Trigger(event_name="workflow_dispatch", input_mode="review-pr"), _no_lookup)
+            grok.route(grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="review-pr"), _no_lookup)
         with self.assertRaises(grok.Die):
-            grok.route(grok.Trigger(event_name="workflow_dispatch", input_mode="ship-it"), _no_lookup)
+            grok.route(grok.Trigger(event_name="workflow_dispatch", actor="wehhew", input_mode="ship-it"), _no_lookup)
+
+
+class AllowlistTests(unittest.TestCase):
+    def test_default_allowlist_permits_only_wehhew(self) -> None:
+        with Env(GROK_ALLOWED_USERS=None):
+            self.assertEqual(grok.allowed_users(), frozenset({"wehhew"}))
+            self.assertTrue(grok.user_allowed("wehhew"))
+            self.assertTrue(grok.user_allowed("Wehhew"))
+            self.assertFalse(grok.user_allowed("he"))
+            self.assertFalse(grok.user_allowed("teammate"))
+            self.assertFalse(grok.user_allowed(""))
+            # Even COLLABORATOR / MEMBER actors are blocked unless on the fixed allowlist.
+            with self.assertRaises(grok.Die):
+                grok.route(_pull(actor="teammate", pr_author_login="teammate", pr_author_association="COLLABORATOR"), _no_lookup)
+            with self.assertRaises(grok.Die):
+                grok.route(_pull(actor="wehhew", pr_author_login="stranger", pr_author_association="COLLABORATOR"), _no_lookup)
+            with self.assertRaises(grok.Die):
+                grok.route(_comment(actor="teammate", comment_user_login="teammate", comment_association="COLLABORATOR"), _no_lookup)
+            with self.assertRaises(grok.Die):
+                grok.route(_review_comment(actor="wehhew", comment_user_login="stranger", comment_association="MEMBER"), _no_lookup)
+            with self.assertRaises(grok.Die):
+                grok.route(_issue(actor="wehhew", issue_author_login="stranger", issue_author_association="COLLABORATOR"), _no_lookup)
+            with self.assertRaises(grok.Die):
+                grok.route(grok.Trigger(event_name="workflow_dispatch", actor="teammate", input_mode="custom"), _no_lookup)
+
+    def test_env_expands_fixed_allowlist_and_validates_logins(self) -> None:
+        with Env(GROK_ALLOWED_USERS="alice, bob"):
+            self.assertEqual(grok.allowed_users(), frozenset({"wehhew", "alice", "bob"}))
+            self.assertEqual(
+                grok.route(_pull(actor="Alice", pr_author_login="Bob", pr_author_association="COLLABORATOR"), _no_lookup),
+                "review-pr",
+            )
+            self.assertEqual(
+                grok.route(grok.Trigger(event_name="workflow_dispatch", actor="BOB", input_mode="custom"), _no_lookup),
+                "custom",
+            )
+            with self.assertRaises(grok.Die):
+                grok.route(_pull(actor="charlie", pr_author_login="charlie", pr_author_association="COLLABORATOR"), _no_lookup)
+            with self.assertRaises(grok.Die):
+                grok.route(_pull(actor="ali", pr_author_login="ali", pr_author_association="COLLABORATOR"), _no_lookup)
+
+        for bad in ("alice;rm", "bad user", "-bad", "alice/bob"):
+            with Env(GROK_ALLOWED_USERS=bad):
+                with self.assertRaises(grok.Die):
+                    grok.allowed_users()
 
 
 class PermissionTests(unittest.TestCase):
@@ -676,7 +734,7 @@ class PayloadTests(unittest.TestCase):
                     "body": "Body @cursor",
                     "draft": False,
                     "author_association": "OWNER",
-                    "user": {"type": "User"},
+                    "user": {"type": "User", "login": "wehhew"},
                     "head": {"ref": "feat/parser", "repo": {"full_name": grok.CANONICAL_REPO, "fork": False}},
                     "base": {"ref": "dev"},
                 },
@@ -704,7 +762,7 @@ class PayloadTests(unittest.TestCase):
                     "id": 99,
                     "body": "请 /grok娘 实现",
                     "author_association": "COLLABORATOR",
-                    "user": {"type": "User"},
+                    "user": {"type": "User", "login": "wehhew"},
                 },
             },
             actor="wehhew",
@@ -721,7 +779,7 @@ class PayloadTests(unittest.TestCase):
                     "id": 55,
                     "body": "/grok",
                     "author_association": "OWNER",
-                    "user": {"type": "User"},
+                    "user": {"type": "User", "login": "wehhew"},
                     "path": "README.md",
                     "line": None,
                     "original_line": 3,
@@ -733,7 +791,7 @@ class PayloadTests(unittest.TestCase):
                     "body": "B",
                     "draft": False,
                     "author_association": "OWNER",
-                    "user": {"type": "User"},
+                    "user": {"type": "User", "login": "wehhew"},
                     "head": {"ref": "feat/docs", "repo": {"full_name": grok.CANONICAL_REPO, "fork": False}},
                     "base": {"ref": "dev"},
                 },
@@ -785,6 +843,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("cursor-agent --version", text)
         self.assertIn("CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}", text)
         self.assertIn("CURSOR_MODEL: ${{ vars.CURSOR_MODEL || 'auto' }}", text)
+        self.assertIn("GROK_ALLOWED_USERS: ${{ vars.GROK_ALLOWED_USERS || '' }}", text)
+        self.assertIn("format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || '')", text)
+        self.assertIn("github.event.pull_request.user.login", text)
+        self.assertIn("github.event.comment.user.login", text)
+        self.assertIn("github.event.issue.user.login", text)
         self.assertIn("GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", text)
         self.assertIn("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}", text)
         self.assertIn("contents: write", text)

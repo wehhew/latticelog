@@ -1,0 +1,100 @@
+site_name: latticelog
+site_description: >-
+  Pure MoonBit 1.0 Lattice Datalog rule engine with automatic cycle merging,
+  E006 loop-safety checks, step-by-step explain() proof graphs, and JSON/RowView loaders.
+site_url: https://wehhew.github.io/latticelog/
+repo_url: https://github.com/wehhew/latticelog
+repo_name: wehhew/latticelog
+
+docs_dir: _build/docs_src
+site_dir: _build/site
+
+theme:
+  name: material
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode / 切换暗色主题
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode / 切换亮色主题
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+extra:
+  alternate:
+    - name: English
+      link: /latticelog/
+      lang: en
+    - name: 简体中文
+      link: /latticelog/zh/
+      lang: zh
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      guess_lang: false
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+plugins:
+  - search:
+      lang:
+        - en
+        - zh
+
+nav:
+  - Home: index.md
+  - Guides (EN):
+      - 01. Getting Started: guides/01-getting-started.md
+      - 02. DSL & 10 Lattices: guides/02-dsl-and-lattices.md
+      - 03. E006 & Diagnostics: guides/03-e006-and-diagnostics.md
+      - 04. Provenance, JSON & FromRow: guides/04-provenance-json-rowview.md
+      - 05. Industrial Cookbook: guides/05-cookbook.md
+      - 06. Architecture & Budgets: guides/06-architecture-and-budgets.md
+  - Reference (EN):
+      - Package Guide (datalog): reference/datalog.md
+      - Standalone Lattices (lattice): reference/lattice.md
+      - Public ABI (.mbti): reference/api-mbti.md
+      - Contributing: contributing.md
+  - 中文首页: zh/index.md
+  - 中文指南:
+      - 01. 快速上手与核心直觉: zh/guides/01-getting-started.md
+      - 02. 语法与 10 种格选型: zh/guides/02-dsl-and-lattices.md
+      - 03. E006 循环检查与排错: zh/guides/03-e006-and-diagnostics.md
+      - 04. 溯源图、JSON 与 FromRow: zh/guides/04-provenance-json-rowview.md
+      - 05. 四大工业实战范例: zh/guides/05-cookbook.md
+      - 06. 内核架构、预算与恢复: zh/guides/06-architecture-and-budgets.md
+  - 中文参考:
+      - 中文包总览 (datalog): zh/reference/datalog.md
+      - 独立格包指南 (lattice): zh/reference/lattice.md
+      - 公开接口速查 (.mbti): zh/reference/api-mbti.md
+      - 参与贡献: zh/contributing.md

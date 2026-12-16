@@ -1,0 +1,291 @@
+# Explanations (`explain()`), JSON Bridge & Fast `FromRow` Reads
+
+This guide explains how data enters and leaves `wehhew/latticelog` across its three boundaries:
+
+1. **Step-by-step explanation graphs (`explain()`, formally a Why-Provenance DAG)** — ask the engine *"how did you compute this result?"* and get back a numbered JSON evidence graph tracing straight back to the original input facts and triggered rules.
+2. **Lossless JSON import and export (the RFC 8259 JSON Fact Bridge)** — load flat rows, pull only the fields you need out of nested JSON (`ShredSpec`), or load arbitrary JSON without a schema into 4 lossless tables (`load_json_str_doc`) without losing 64-bit integer precision or mixing up missing keys, `null`, `[]`, and `{}`.
+3. **Direct typed struct reads (`RowView` / `FromRow`)** — read query rows straight into MoonBit structs by column index without a JSON middleman (3.6×–6.4× faster than going through JSON, with native support for mixed `Int32`/`Int64` fields).
+
+---
+
+## 1. Step-by-Step Explanations (`explain()` / Why-Provenance DAG)
+
+When debugging a security policy or answering an audit question, you often need to know *why* a row was produced. Recording explanations is **opt-in** via `EngineConfig::new(enable_provenance=true)`:
+
+- **When off (the default)**: tables allocate zero `proofs` pages, the proof store (`ProofArena`) stays empty (`stats.proof_nodes() == 0`), and rule execution pays **zero** tracking overhead.
+- **When on**: convergence takes ~24%–53% longer (`B4-off` vs `B4-on`: 722 µs → 897 µs on `wasm-gc`), while exporting a cold 8-hop explanation with `explain()` takes just **5.85 µs** (`wasm-gc`) to **22.74 µs** (`native`).
+
+### Calling `explain()` & Error Handling
+
+```moonbit
+let eng = @latticelog.Engine::new(
+  config=@latticelog.EngineConfig::new(enable_provenance=true),
+)
+// For `lat` tables, pass ONLY the key columns (before `;`), never the lattice value.
+let proof : @json.Json? = eng.explain("Dist", [Str("s"), Str("t")])
+// For 0-key `rel` (`rel Alert().`) or 0-key `lat` (`lat Alert(; f: BoolOr).`), pass `[]`:
+let global_proof : @json.Json? = eng.explain("Alert", [])
+```
+
+| Condition | Result / Error | Code | Notes |
+| :--- | :--- | :---: | :--- |
+| Engine is locked after a runtime fault | `EngineAborted` | `E018` | Call `clear_derived()` or `reset()` to unlock first. |
+| `enable_provenance=false` | `ProvenanceDisabled` | `E019` | Includes a hint to set `enable_provenance=true`. |
+| Table name was never declared | `UnknownRelation` | `E005` | Includes a Levenshtein (`<= 2`) typo hint (`did you mean ...?`). |
+| Wrong number of key columns | `TypeMismatch` | `E004` | Must match `key_arity` (do not include the lattice value column). |
+| `NaN` or `±Infinity` in a key | `FloatNonFinite` | `E012` | Validated across all key slots without mutating `ValTable`. |
+| Key is not present in the live table | `Ok(None)` (`None`) | — | Pure read-only lookup; never adds unknown values to internal pools. |
+| Key is present in the live table | `Ok(Some(dag))` | — | Flat, deduplicated JSON explanation graph (`version: 1`). |
+
+### How the Numbered Evidence Graph Is Laid Out
+
+Instead of returning a deeply nested JSON tree that blows up in size when multiple rules share the same intermediate fact, `explain()` returns a **flat, numbered graph** (a DAG). Every reachable step gets a compact integer ID from `0` to `N - 1` inside `"nodes"`, and `"root"` points to the final step for the key you asked about.
+
+The walk is **purely iterative** (zero call-stack recursion — tested on 2,500-hop chains and 25-layer diamonds compressed from `2^25` tree paths down to 51 nodes):
+
+```json
+{
+  "version": 1,
+  "root": 4,
+  "nodes": {
+    "0": { "...": "..." },
+    "4": { "...": "..." }
+  }
+}
+```
+
+- **Parents always have higher IDs than their inputs (topological invariant)**: every child reference (`premises`, `negations`, `inputs`, `prev_node`, `trigger_node`) strictly satisfies `0 <= child < parent`. You can walk `0` to `root` in a single forward loop to render or verify the proof.
+- **Byte-identical output across cleanups**: identical derivations always export byte-identical JSON, even if background `ProofArena` Mark-and-Compact cleanups ran in between.
+- **Lossless value encoding**: every value inside `explain()` encodes `Int64` as a decimal string (`AsString`) and uses the unified `$` sentinels listed in Section 2 below.
+
+### All 5 Proof Node Schemas
+
+Every entry under `"nodes"` has one of five `"type"` values:
+
+| `type` | Exact JSON Fields | What It Means & Optional Fields |
+| :--- | :--- | :--- |
+| `EdbFact` | `type`, `rel`, `key`, `value?`, `epoch` | A base input fact (EDB) loaded by the caller. `value` is included **only** for `lat` tables. |
+| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head` (`{rel, key, value?}`), `premises`, `negations`, `aggregates` | One rule firing. `premises` is `[]` for rules with no positive body atoms; `head.value` appears only for `lat` heads. Each entry in `aggregates` is a compact O(1) summary—`{"op": "count"\|"sum"\|"min"\|"max", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`—so an aggregate over 100,000 rows never explodes the JSON. |
+| `LatticeJoin` | `type`, `rel`, `key`, `value`, `inputs` | Two or more derivations combined into one lattice value (`inputs.length() >= 2`). Nested joins for the same `(rel, key)` are iteratively flattened across **both** `prev_id` and `contrib_id` spines into a single flat `inputs` array. |
+| `Widened` | `type`, `rel`, `key`, `prev_node`, `trigger_node`, `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` | Recorded **only** when widening actually pushed the bound further (`widened_value != joined_value`). `trigger_value` is `trigger_node`'s derived value; `joined_value` is `join(prev_value, trigger_value)` before widening; `threshold_k` equals `EngineConfig::widen_delay`. |
+| `NegatedAbsence` | `type`, `rel`, `key_pattern`, `val_pattern?`, `stratum`, `epoch`, `reason`, `expected?`, `actual?` | Explains why a `not Atom(...)` check succeeded in an earlier completed stage (3 possible `reason` states, below). |
+
+**How winners, conflicts, and `not` checks are recorded**:
+
+- **Simple "better value wins" lattices** (`Min<Int>`, `Max<Int>`, `Min<Float>`, `Max<Float>`, `BoolOr`, `BoolAnd`, or any join where `merged == cand`): when a newer derivation strictly beats the old value, the engine replaces the witness pointer in O(1) and emits **0** `LatticeJoin` nodes.
+- **Conflicting constants (`Flat<T>`)**: the proof freezes on the first **2** conflicting inputs that pushed the value to `Top`; any later conflicting derivations are subsumed and omitted.
+- **The 3 `NegatedAbsence.reason` states**:
+  - `"absent_in_stratum"`: a negated `rel` tuple did not exist, or a negated `lat` check used a wildcard `_` in a key position (wildcards serialize as `"_"` in `key_pattern`).
+  - `"bottom_value"`: a negated `lat` check had all keys bound, and that key was absent (`Bottom`) in `stratum`.
+  - `"value_mismatch"`: a negated `lat` check had all keys bound, and the key was present with `actual != expected` (includes `val_pattern`, `expected`, and `actual`).
+
+> **`SetUnion` in `explain()` vs `query_json()`**: Both APIs use the exact same `encode_value_json` codec, so `Value::Set` always serializes as a **plain, canonically sorted JSON array** (there is no `{"$set": ...}` wrapper). The only two differences are: (1) `explain()` always writes `Int64` set elements as decimal strings (`AsString`, e.g. `["1", "2"]`) and groups multi-source unions under one flattened `LatticeJoin` node (`"inputs": [...]`), whereas (2) `query_json()` returns flat row objects and recursively applies your `int_encoding` / `col_encodings` (`AsString` or `AsNumber`) to elements inside `Set` and `Interval`.
+
+---
+
+## 2. Structured JSON Rows & Lossless `Int64`
+
+Standard JSON numbers are 64-bit floating-point values (IEEE-754 `Double`), which silently round integers outside `±(2^53 - 1)` (about `±9 × 10^15`). Whenever your data may hold snowflake IDs, nanosecond timestamps, or full 64-bit integers, prefer the **string loaders** (`load_json_str_rows`, `load_json_str_shred`, `load_json_str_doc`) over passing an already-parsed `@json.Json`:
+
+- **Exact RFC 8259 `Int64` parsing**: string loaders call `@json.parse(..., preserve_number_repr=true)` and parse the raw decimal or scientific notation directly into `Int64` via negative magnitude accumulation. Values such as `9007199254740993`, `-9223372036854775808` (`INT64_MIN`), `0e9999999999` (`0L`), and `1000000000000000000000e-18` (`1000L`) decode with zero precision loss.
+- **Strict error boundaries**: fractional numbers (`1.5`), `Int64` overflow (`9223372036854775808`), and pre-parsed `Json::Number(..., repr=None)` values outside `±(2^53 - 1)` raise `JsonPrecisionError` (`E014`). `NaN` and `±Infinity` (as numbers or strings) raise `FloatNonFinite` (`E012`). Unpaired UTF-16 surrogates (`\uD800`) raise `InvalidJson` (`E013`), and malformed syntax inside huge single-line payloads is trimmed to a bounded 160-unit excerpt so `format_diagnostic()` stays readable.
+- **Schema checking & round-trips**: `load_json_str_rows(rel, json_str, strict_keys=true)` rejects unexpected object keys with edit-distance hints (`did you mean ...?`). Base-10 integers written as JSON strings (`"-9223372036854775808"`) decode cleanly into `Int` / `Min<Int>` / `Max<Int>` columns — enabling lossless `query_json` → `load_json_rows` round-trips — while remaining `Value::Str` in `Any` columns.
+
+### `query_json` & `query_typed` with `col_encodings`
+
+`query_json` and `query_typed[T : @json.FromJson]` default to `int_encoding=AsString` (lossless `Int64`, matching MoonBit 1.0's `Int64::from_json`). When a MoonBit struct mixes `Int32` fields (which expect JSON numbers via `AsNumber`, range-checked within `±(2^53 - 1)`) and `Int64` fields (`AsString`), override individual columns with `col_encodings`:
+
+```moonbit
+#derive(Eq, @debug.Debug, @json.FromJson)
+struct AuditRowJson {
+  service_id : Int32
+  trace_id : Int64
+  name : String
+  latency_ms : Double
+}
+
+let encs : Map[String, @latticelog.JsonIntEncoding] = Map([])
+encs["service_id"] = AsNumber
+// `query_typed` encodes one row object at a time to halve peak Wasm32 memory.
+let rows : Array[AuditRowJson] = eng.query_typed(
+  "Audit",
+  int_encoding=AsString,
+  col_encodings=encs,
+)
+```
+
+Passing a column name that does not exist in `col_encodings` raises `DecodeError` (`E015`) with an edit-distance typo hint.
+
+### Unified Value & `$` Sentinel Codec Table
+
+This single encoding format is shared across `load_json[_str]_rows`, `load_json[_str]_shred`, `query_json`, `query_typed`, and `explain()`:
+
+| `Value` Variant | JSON Representation | Rules & Validation |
+| :--- | :--- | :--- |
+| `Int(i)` | `"9007199254740993"` (`AsString`) / `42` (`AsNumber`) | `AsNumber` raises `JsonPrecisionError` outside `±(2^53 - 1)`. |
+| `Float(d)` | `1.25` | Finite numbers only (`-0.0` canonicalized to `0.0`); `NaN`/`±Inf` → `FloatNonFinite`. |
+| `Bool(b)` | `true` / `false` | Strict JSON boolean. |
+| `Str(s)` | `"hello"` | UTF-16 string; unpaired surrogates rejected with `InvalidJson`. |
+| `Set(xs)` | `[elem0, elem1, ...]` | Plain canonically sorted JSON array (no `$set` sentinel); iterative decode caps nesting at depth 64; propagates `int_encoding`. |
+| `IntervalEmpty` | `{"$interval": "empty"}` | Exact 1-key sentinel object. |
+| `Interval(lo~, hi~)` | `{"$interval": {"lo": <int\|null>, "hi": <int\|null>}}` | Exact 1 outer key and exact `lo`/`hi` keys. **`null` is ONLY legal here** (`lo: null` = `-∞`, `hi: null` = `+∞`). |
+| `Top` | `{"$top": true}` | Exact 1-key sentinel object (`Flat<T>` or `Any` columns). |
+| `Custom(tag~, payload~)` | `{"$custom": <Int32>, "payload": "<lowercase-hex>"}` | Exact 2 keys; tag must fit `Int32`; payload must be even-length hex (encoded as canonical lowercase hex). |
+
+> **Why `null` is rejected everywhere else**: `latticelog` has no SQL `NULL` — a missing key already represents lattice `Bottom` ("no value yet"). Passing `null` into an ordinary table column raises `InvalidJson` (`E013`). To handle optional or nullable JSON fields cleanly, use `ShredRule(..., optional=true)` (Section 3) or the 4-table `load_json_str_doc` graph (Section 4).
+
+---
+
+## 3. Pulling Only Needed Fields from Nested JSON (`ShredSpec` / `ShredRule`)
+
+Real-world JSON payloads (SBOMs, Kubernetes manifests, cloud IAM policies) are deeply nested, and your rules usually care about only a handful of fields. **Schema-guided selective shredding** (`load_json_str_shred(json_str, spec)`) walks the JSON document once using a small set of extraction rules, pulls only the fields you ask for straight into narrow tables, and commits every emitted row atomically.
+
+The walk uses an explicit heap work stack instead of recursion (safe on Wasm32's small call stack, default `max_depth=256`).
+
+### `ShredStep` & `ShredExpr` Reference
+
+| `ShredStep` (`path=[...]`) | What It Does |
+| :--- | :--- |
+| `Field(key)` | Steps into the exact object key `key` (works safely even when keys contain `.`, `/`, `@`, `:`, or `-` — no escaping needed). |
+| `Index(i)` | Steps into 0-based array element `i` (`i < 0` is rejected upfront with `DecodeError`). |
+| `EachElem` | Loops over every element of a JSON array in index order. |
+| `EachElemIndexed(var_name)` | Loops over array elements and binds each 0-based `Int64` index to `var_name` for child rules. |
+| `EachEntry(var_name)` | Loops over object entries in deterministic `lexical_compare` key order, binding each key `Str` to `var_name`. |
+
+| `ShredExpr` (`cols` / `bind`) | Value It Extracts |
+| :--- | :--- |
+| `SelfVal` | The current JSON value reached by `path`. |
+| `Field(key)` | Immediate field `key` on the current JSON object. |
+| `Path(["a", "b"])` | Nested object-only key chain starting from the current object (no array fan-out). |
+| `Ctx(var_name)` | A variable captured by an enclosing `bind`, `EachElemIndexed`, or `EachEntry`. |
+| `Const(val)` | A constant `@latticelog.Value`. |
+
+### Upfront Validation & `optional=true` Safety
+
+Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically: `max_depth > 0`, `Index >= 0`, every `Ctx(...)` variable is in lexical scope, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`).
+
+Setting `optional=true` on a `ShredRule` skips that rule (or row) silently **only** when a key is missing, an array index is out of bounds, or the value is `null`. **Real type or precision errors still fail loudly** — for instance, `"NOT_INT"` in an `Int` column raises `InvalidJson` and rolls back the entire batch cleanly.
+
+```moonbit
+let spec = @latticelog.ShredSpec::new([
+  @latticelog.ShredRule::new(
+    path=[Field("components"), EachElemIndexed("idx")],
+    rel="Comp",
+    cols=[Field("bom-ref"), Field("name"), Ctx("idx")],
+    bind=[("cref", Field("bom-ref"))],
+    children=[
+      @latticelog.ShredRule::new(
+        path=[Field("props"), EachEntry("pk")],
+        rel="Prop",
+        cols=[Ctx("cref"), Ctx("pk"), SelfVal],
+        optional=true,
+      ),
+    ],
+  ),
+  @latticelog.ShredRule::new(
+    path=[Field("vulnerabilities"), EachElem],
+    bind=[("sev", Path(["rating", "sev"]))],
+    children=[
+      @latticelog.ShredRule::new(
+        path=[Field("affects"), Index(0)],
+        rel="Vuln",
+        cols=[Field("ref"), Ctx("sev")],
+      ),
+    ],
+  ),
+])
+let added : Int32 = eng.load_json_str_shred(sbom_json, spec)
+```
+
+---
+
+## 4. Loading Arbitrary JSON Without a Schema (`load_json_str_doc`)
+
+When you need to audit unpredictable or semi-structured JSON configs without defining tables upfront, call `eng.load_json_str_doc(json_str, prefix="cfg_", max_depth=256)`. It breaks **any** JSON document into **4 general-purpose, lossless tables** and returns a strictly increasing `root_id : Int64` (so you can load many documents into the same engine with zero ID collisions):
+
+| Auto-Declared Table | Columns | Populated For |
+| :--- | :--- | :--- |
+| `<prefix>j_node` | `(id: Int, kind: Str, len: Int)` | Every JSON value. `kind` ∈ `{"null","bool","int","float","str","array","object"}`; `len` = container size (`0` for scalars and `null`). |
+| `<prefix>j_val` | `(id: Int, val: Any)` | Scalar values only (`bool`, `int`, `float`, `str`); intentionally omitted for `null`, `array`, and `object`. |
+| `<prefix>j_prop` | `(obj_id: Int, key: Str, val_id: Int)` | Object entries (keys are visited in canonical `lexical_compare` order so node IDs are 100% identical across all 4 compilation targets). |
+| `<prefix>j_elem` | `(arr_id: Int, idx: Int, val_id: Int)` | Array elements (`0 <= idx < len`). |
+
+Missing tables are auto-declared **only after** the iterative document walk and all budget pre-checks succeed — so a `max_depth` or `max_facts` failure never leaks half-created tables. Existing compatible tables are reused; conflicting existing schemas raise `TypeMismatch`.
+
+### No Ambiguous Value Collapses (Anti-Collapse Guarantees)
+
+In loosely typed config audits, mixing up *"key missing"* vs `null` vs `[]` vs `{}` vs `0` vs `false` causes silent security holes. The 4-table layout keeps all eight completely distinct:
+
+| JSON Input | `<p>j_prop` Row? | `<p>j_node(cid, kind, len)` | `<p>j_val(cid, val)` |
+| :--- | :---: | :--- | :--- |
+| Missing key | No | — | — |
+| `"k": null` | Yes | `(cid, "null", 0)` | Absent |
+| `"k": []` | Yes | `(cid, "array", 0)` | Absent |
+| `"k": {}` | Yes | `(cid, "object", 0)` | Absent |
+| `"k": 0` | Yes | `(cid, "int", 0)` | `(cid, Int(0L))` |
+| `"k": 0.0` | Yes | `(cid, "float", 0)` | `(cid, Float(0.0))` |
+| `"k": "0"` | Yes | `(cid, "str", 0)` | `(cid, Str("0"))` |
+| `"k": false` | Yes | `(cid, "bool", 0)` | `(cid, Bool(false))` |
+
+---
+
+## 5. Direct Struct Reads Without JSON (`RowView` & `FromRow`)
+
+Converting query results to JSON and immediately parsing them back into MoonBit structs wastes both CPU and allocations. With `RowView` and `FromRow`, you read each row **straight into a MoonBit struct by column index** — zero JSON serialization, zero intermediate objects, and clean handling of mixed `Int32`/`Int64` fields:
+
+```moonbit
+#derive(Eq, @debug.Debug)
+struct AuditRowFast {
+  service_id : Int32
+  trace_id : Int64
+  name : String
+  latency_ms : Double
+}
+
+impl @latticelog.FromRow for AuditRowFast with fn from_row(rv) {
+  {
+    service_id: rv.get_int32(0),
+    trace_id: rv.get_int64(1),
+    name: rv.get_str(2),
+    latency_ms: rv.get_float(3),
+  }
+}
+
+let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
+```
+
+### `RowView` Methods & Snapshot Safety
+
+- **Column readers**: `len()`, `col_index(name) -> Int32?`, `get_int32(col)` (range-checked `[-2^31, 2^31 - 1]`), `get_int64(col)`, `get_float(col)`, `get_bool(col)`, `get_str(col)`, `is_top(col)` (for `Flat<T>`), `get_value(col)`, and `to_values()`. Out-of-bounds indices or type/range mismatches raise `DecodeError` (`E015`). For `lat` tables, `cols[key_arity]` is the lattice value column.
+- **Safe to keep after engine resets**: every `RowView` snapshots an immutable `FixedArray[ValId]` and holds a reference to its owning `ValTable`. Even if you collect `RowView` handles inside `query_rows(...)` and later call `eng.clear_derived()` or `eng.reset()` (which creates a fresh `ValTable` for the engine), those saved `RowView` handles remain 100% safe and readable.
+
+### Measured Speedup & Which Query API to Pick
+
+Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B5-typed`, `moon bench --release`):
+
+| Target | `query_typed_rows` (`RowView`) | `query_typed` (JSON) | Speedup |
+| :--- | ---: | ---: | ---: |
+| `wasm-gc` | **77.26 µs** | 326.33 µs | **4.2×** |
+| `js` | **134.02 µs** | 860.82 µs | **6.4×** |
+| `wasm` | **226.19 µs** | 1.17 ms | **5.2×** |
+| `native` | **315.35 µs** | 1.15 ms | **3.6×** |
+
+| What You Need | Recommended API |
+| :--- | :--- |
+| Typed MoonBit structs, maximum speed, mixed `Int32`/`Int64` | `query_typed_rows[T : FromRow]` |
+| Streaming over rows with zero intermediate array allocation | `query_rows(rel, rv => ...)` |
+| Existing `@json.FromJson` DTOs or external JSON schema compatibility | `query_typed` + `col_encodings` |
+| HTTP / RPC / UI JSON responses or lossless round-trip export | `query_json` (`AsString` default) |
+| Ad-hoc inspection or unit-test assertions (`Array[Array[Value]]`) | `query` |
+
+---
+
+### Guide Navigation
+
+- **01** · [Getting Started & 10-Minute Mental Model](01-getting-started.md)
+- **02** · [DSL Semantics & 10-Lattice Selection Handbook](02-dsl-and-lattices.md)
+- **03** · [E006 Monotonicity, Stratification & Diagnostics](03-e006-and-diagnostics.md)
+- **04** · [Explanations (`explain()`), JSON Bridge & Fast `FromRow` Reads](04-provenance-json-rowview.md) *(you are here)*
+- **05** · [Industrial Recipes Cookbook](05-cookbook.md)
+- **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md)
+- Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

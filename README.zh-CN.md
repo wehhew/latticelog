@@ -2,13 +2,27 @@
 
 [English](README.md) | **简体中文**
 
-> 纯 **MoonBit 1.0** 实现的现代 **Lattice Datalog** 推理引擎——零外部依赖、四端确定性（`wasm-gc` / `wasm` / `js` / `native`），内置 Flix/Ascent 风格统一提升格、域索引 **E006** 单调性分层检查、平坦 **Why-Provenance JSON DAG**、零 JSON 中转的 **`RowView`/`FromRow`** 与无损 **JSON 事实桥接**。
+> 纯 **MoonBit 1.0** 编写的 **Lattice Datalog（带自动合并值的规则推理引擎）**——零外部依赖、`wasm-gc` / `wasm` / `js` / `native` 四端结果完全一致。写几行声明式规则就能跑带环最短路径、权限/依赖传递分析、区间边界推导与 JSON 审计，编译期提前拦截会算错的循环逻辑（`E006`），还能用 `explain()` 一步步追查任意结果的推导证据链。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/zh/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
 
-完整的 `mooncakes.io` API 文档、DSL 语法速查、10 种格与 34 个内置函数表、`RowView` / 精确 `Int64` JSON 桥接指南及 Provenance DAG 示例请见 [`datalog/README.md`](datalog/README.md)。
+完整的中文包使用总览请见 [`docs/zh/datalog-reference.md`](docs/zh/datalog-reference.md)（英文原版见 [`datalog/README.md`](datalog/README.md)），独立复用格组件请见 [`docs/zh/lattice-reference.md`](docs/zh/lattice-reference.md)，在线双语网页版见 [GitHub Pages 文档站](https://wehhew.github.io/latticelog/zh/)。
+
+## 中文专题手册导航（`docs/zh/`）
+
+| 中文手册 | 你将学到什么（说人话版） | English |
+| :--- | :--- | :--- |
+| [01. 快速上手与 10 分钟心智模型](docs/zh/01-getting-started.md) | 普通表 `rel` vs 自动合并表 `lat`、为什么“没查到键 = 还没算到”、首个有环最短路例子与 CI 静态校验 | [EN](docs/01-getting-started.md) |
+| [02. 语法与 10 种格选型手册](docs/zh/02-dsl-and-lattices.md) | 9 种内置合并规则怎么选、自定义格与定律自检、`agg` 分组汇总、`let` 与 `Skip` 跳过规则避坑 | [EN](docs/02-dsl-and-lattices.md) |
+| [03. E006 循环安全检查与排错指南](docs/zh/03-e006-and-diagnostics.md) | `E001`–`E019` 全部错误码速查 + 6 个最常见 `^~~~` 报错反例与直接改法 | [EN](docs/03-e006-and-diagnostics.md) |
+| [04. 溯源证据图、JSON 导入与 `FromRow`](docs/zh/04-provenance-json-rowview.md) | 看懂 `explain()` 的 5 种证据节点、用 `ShredSpec` 从嵌套 JSON 挑字段、4 表无损拆任意 JSON、精确 `Int64` 与零 JSON 读取 | [EN](docs/04-provenance-json-rowview.md) |
+| [05. 四大工业实战范例（Cookbook）](docs/zh/05-cookbook.md) | 直接抄用的 4 个完整案例：企业 RBAC 权限、CycloneDX SBOM 漏洞与协议审计、微服务故障自动切路由、SSA 常量与循环区间 | [EN](docs/05-cookbook.md) |
+| [06. 内核架构、Wasm32 预算与故障恢复](docs/zh/06-architecture-and-budgets.md) | 一页看懂底层值编码/分页存储/增量循环/证据回收、6 项内存与防死循环上限怎么调，以及出错解锁重跑步骤 | [EN](docs/06-architecture-and-budgets.md) |
+| [中文包总览与速查手册](docs/zh/datalog-reference.md) | DSL 语法表、10 种格、34 个内置函数、四端基准与生态对比 | [EN](datalog/README.md) |
+| [独立格包指南（`lattice`）](docs/zh/lattice-reference.md) | 脱离规则引擎单独复用 9 种格、`Interval` 防溢出算术与定律自检 | [EN](datalog/lattice/README.md) |
 
 ---
 
@@ -98,7 +112,7 @@ moon -C datalog check --deny-warn
 moon check --package-path test --deny-warn
 moon -C datalog package --list
 
-# 四端全量测试（83 项：白盒 Oracle/VbC/双通路等价 + 黑盒 T01–T15 杀手场景）
+# 四端全量测试（94 项：白盒 Oracle/VbC/双通路等价 + 黑盒 T01–T15 杀手场景 + 11 项可执行文档测试）
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js

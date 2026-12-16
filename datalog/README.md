@@ -1,9 +1,24 @@
 # `wehhew/latticelog`
 
-A modern **Lattice Datalog** engine in pure **MoonBit 1.0** — zero external dependencies, deterministic across all 4 targets (`wasm-gc` / `wasm` / `js` / `native`), with Flix/Ascent-style lifted lattices, domain-indexed **E006** monotonicity stratification, flat **Why-Provenance JSON DAGs**, zero-JSON **`RowView`/`FromRow`**, and lossless **JSON Fact Bridge** (`ShredSpec` + 4-table `load_json_doc`).
+A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party dependencies and identical results across `wasm-gc`, `wasm`, `js`, and `native`. Declare rules over graphs, policies, or JSON data; let the engine merge shortest paths, growing sets, and value ranges automatically across cycles, catch unsafe recursive checks before running (`E006`), read rows straight into structs (`RowView`/`FromRow`), and explain any result step-by-step with `explain()`.
 
-- **`wehhew/latticelog`** — DSL parser, static type & E006 monotonicity checker, epoch-windowed semi-naive fixpoint engine, why-provenance arena with Mark-and-Compact GC, `RowView`/`FromRow`, and JSON bridge.
-- **`wehhew/latticelog/lattice`** — standalone reusable `Lattice` / `BoundedLattice` / `WideningLattice` traits, 9 uniformly lifted lattices, `UInt64`-saturating `Interval` arithmetic, and algebraic law checkers.
+- **`wehhew/latticelog`** — Datalog rule parser, static type & `E006` loop-safety checker, incremental fixpoint engine, `explain()` proof graphs, zero-JSON `RowView`/`FromRow`, and lossless JSON loaders.
+- **`wehhew/latticelog/lattice`** — standalone math lattices (`MinInt`, `MaxInt`, `SetUnion`, `Interval`, etc.) and law checkers you can reuse without the rule engine (see [`lattice/README.md`](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)).
+- **Bilingual Documentation Website**: [English](https://wehhew.github.io/latticelog/) | [简体中文](https://wehhew.github.io/latticelog/zh/)
+
+---
+
+## Documentation & User Guides
+
+| Guide | What You Will Learn |
+| :--- | :--- |
+| **[01. Getting Started & 10-Minute Mental Model](https://github.com/wehhew/latticelog/blob/main/docs/01-getting-started.md)** | `rel` vs `lat`, why absent key = `Bottom`, when to pick Lattice Datalog over SQL / manual graph loops, first program & CI `validate_program` |
+| **[02. DSL Semantics & 10-Lattice Selection Handbook](https://github.com/wehhew/latticelog/blob/main/docs/02-dsl-and-lattices.md)** | Choosing among all 9 built-in lattices, custom `LatticeOps` + `check_lattice_laws`, `agg` rules, acyclic `let`, Kleene 3VL `Skip` |
+| **[03. E006 Monotonicity & Diagnostics Troubleshooting](https://github.com/wehhew/latticelog/blob/main/docs/03-e006-and-diagnostics.md)** | Full `E001`–`E019` reference + 6 common `^~~~` error anti-patterns and exact stratum-splitting fixes |
+| **[04. Why-Provenance DAG, JSON Bridge & `FromRow`](https://github.com/wehhew/latticelog/blob/main/docs/04-provenance-json-rowview.md)** | All 5 `explain()` JSON node kinds, `ShredSpec` selective shredding, 4-table `load_json_doc`, exact `Int64` & `RowView` performance |
+| **[05. Industrial Recipes Cookbook](https://github.com/wehhew/latticelog/blob/main/docs/05-cookbook.md)** | 4 complete recipes: Enterprise RBAC, CycloneDX SBOM CVE & license audit, cyclic microservice failover, SSA `Flat<Int>` + `Interval` widening |
+| **[06. Architecture, Wasm32 Budgets & Recovery](https://github.com/wehhew/latticelog/blob/main/docs/06-architecture-and-budgets.md)** | `ValId`, SoA `Table`, `FlatHashIndex`, `EpochWindow`, `ProofArena` Mark-and-Compact GC, tuning all 6 budgets & `aborted` lock recovery |
+| **[`wehhew/latticelog/lattice` Standalone Guide](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)** | Reusing the mathematical lattices, saturating `Interval` arithmetic, and law verifiers without the Datalog engine |
 
 ---
 
