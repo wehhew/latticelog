@@ -359,6 +359,16 @@ pub impl[T : Eq] BoundedLattice for Flat[T] with fn top() {
 ///|
 /// Uniformly lifted integer interval lattice with Cousot-style widening:
 /// `Bottom < Empty < Range(lo~, hi~) <= Top = Range(lo=None, hi=None)`.
+///
+/// ```mbt check
+/// test {
+///   let i0 = @lattice.Interval::point(0L)
+///   let i1 = @lattice.Lattice::join(i0, i0.add(@lattice.Interval::point(1L)))
+///   let widened = @lattice.WideningLattice::widen(i0, i1)
+///   assert_eq(widened, @lattice.Interval::range(lo=Some(0L), hi=None))
+///   assert_true(widened.contains(999L))
+/// }
+/// ```
 #derive(Eq, @debug.Debug)
 pub enum Interval {
   Bottom
@@ -755,6 +765,16 @@ pub impl WideningLattice for Interval with fn widen(self, other) {
 
 ///|
 /// Uniformly lifted finite set-union lattice: `Bottom < Empty({}) < {x} < ...`.
+///
+/// ```mbt check
+/// test {
+///   let a = @lattice.ValSet::from_array(["MIT", "Apache-2.0"])
+///   let b = @lattice.ValSet::singleton("GPL-3.0-only")
+///   let merged = @lattice.Lattice::join(a, b)
+///   assert_eq(merged.len(), 3)
+///   assert_true(merged.contains("GPL-3.0-only"))
+/// }
+/// ```
 #derive(Eq, @debug.Debug)
 pub struct ValSet[T] {
   priv elems : Array[T]?

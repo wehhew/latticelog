@@ -24,6 +24,13 @@ pub(all) enum LawViolation {
 ///
 /// Returns `None` if all laws hold on `samples`, or `Some(violation)` with
 /// sample indices of the first failing witness.
+///
+/// ```mbt check
+/// test {
+///   let samples : Array[@lattice.MinInt] = [Bottom, Val(-5L), Val(0L), Val(42L)]
+///   assert_eq(@lattice.check_lattice_laws(samples), None)
+/// }
+/// ```
 pub fn[L : Lattice] check_lattice_laws(samples : ArrayView[L]) -> LawViolation? {
   let bot : L = Lattice::bottom()
   let n = samples.length()

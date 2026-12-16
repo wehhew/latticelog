@@ -8,7 +8,19 @@
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
 
-完整的 `mooncakes.io` API 文档、DSL 语法速查、10 种格与 34 个内置函数表、`RowView` / 精确 `Int64` JSON 桥接指南及 Provenance DAG 示例请见 [`datalog/README.md`](datalog/README.md)。
+完整的 `mooncakes.io` API 速查与 DSL 语法表请见 [`datalog/README.md`](datalog/README.md)，独立复用格组件请见 [`datalog/lattice/README.md`](datalog/lattice/README.md)。
+
+## 专题手册导航（`docs/`）
+
+| 手册 | 核心内容 |
+| :--- | :--- |
+| [01. 快速上手与 10 分钟心智模型](docs/01-getting-started.md) | `rel` 与 `lat` 区别、“缺键 = `Bottom`”模型、何时选 Lattice Datalog、首个程序与 `validate_program` CI 静态检查 |
+| [02. DSL 语义与 10 种格选型手册](docs/02-dsl-and-lattices.md) | 9 种内置统一提升格选型、自定义 `LatticeOps` 与定律自检、`agg` 聚合、无环 `let` 与 Kleene 三值 `Skip` 避坑 |
+| [03. E006 单调性、分层与诊断排错](docs/03-e006-and-diagnostics.md) | `E001`–`E019` 错误码速查 + 6 个高频 `^~~~` 报错反例与精确跨层拆解修复 |
+| [04. 溯源 DAG、JSON 桥接与 `FromRow`](docs/04-provenance-json-rowview.md) | `explain()` 5 类节点 JSON 协议、`ShredSpec` 选择性拆解、4 表无 Schema `load_json_doc`、无损 `Int64` 与零 JSON `RowView` 选型 |
+| [05. 四大工业实战范例（Cookbook）](docs/05-cookbook.md) | 企业 RBAC 权限审计、CycloneDX SBOM 漏洞与协议传染、微服务有环最短延迟与故障切换、SSA `Flat<Int>` + `Interval` 循环加宽 |
+| [06. 内核架构、Wasm32 预算与故障恢复](docs/06-architecture-and-budgets.md) | `ValId`、统一 SoA `Table`、`FlatHashIndex`、`EpochWindow`、`ProofArena` 压缩回收、6 项硬预算调优与 `aborted` 事务锁恢复 |
+| [`datalog/lattice/README.md`](datalog/lattice/README.md) | 独立子包 `wehhew/latticelog/lattice` 使用与定律验证指南 |
 
 ---
 
@@ -98,7 +110,7 @@ moon -C datalog check --deny-warn
 moon check --package-path test --deny-warn
 moon -C datalog package --list
 
-# 四端全量测试（83 项：白盒 Oracle/VbC/双通路等价 + 黑盒 T01–T15 杀手场景）
+# 四端全量测试（94 项：白盒 Oracle/VbC/双通路等价 + 黑盒 T01–T15 杀手场景 + 11 项可执行文档测试）
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
