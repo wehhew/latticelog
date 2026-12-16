@@ -139,29 +139,33 @@ test "T02: weighted cyclic SSSP with shortcut, fault retraction, and explain() t
 }
 
 ///|
-/// T03: DAG critical path (`Max<Int>`) + floating-point latency bounds (`Min<Float>` / `Max<Float>`).
+/// T03: DAG critical path (`Max<Int>`) + competing-path floating-point latency bounds (`Min<Float>` / `Max<Float>`).
 test "T03: DAG critical path Max<Int> and Min/Max<Float> bounds" {
   let eng = @latticelog.Engine::new()
   eng.load_program(
     (
+      #|rel Start(t: Str).
       #|rel Task(t: Str, dur: Int, lat_ms: Float).
       #|rel Dep(prev: Str, next: Str).
       #|lat Crit(t: Str; finish: Max<Int>).
       #|lat MinLat(t: Str; ms: Min<Float>).
       #|lat MaxLat(t: Str; ms: Max<Float>).
+      #|Start("parse").
       #|Task("parse", 3, 1.5). Task("typecheck", 5, 2.25).
       #|Task("opt", 4, 3.0). Task("codegen", 6, 4.5).
       #|Dep("parse", "typecheck"). Dep("parse", "opt").
       #|Dep("typecheck", "codegen"). Dep("opt", "codegen").
-      #|Crit(t; d) :- Task(t, d, _).
+      #|Crit(t; d) :- Start(t), Task(t, d, _).
       #|Crit(n; p + d) :- Crit(t; p), Dep(t, n), Task(n, d, _).
-      #|MinLat(t; ms) :- Task(t, _, ms).
+      #|MinLat(t; ms) :- Start(t), Task(t, _, ms).
       #|MinLat(n; p + ms) :- MinLat(t; p), Dep(t, n), Task(n, _, ms).
-      #|MaxLat(t; ms) :- Task(t, _, ms).
+      #|MaxLat(t; ms) :- Start(t), Task(t, _, ms).
       #|MaxLat(n; p + ms) :- MaxLat(t; p), Dep(t, n), Task(n, _, ms).
     ),
   )
   ignore(eng.run())
+  // Competing paths into "codegen": parse->typecheck->codegen (dur 14, lat 8.25)
+  // vs parse->opt->codegen (dur 13, lat 9.0) -> Max<Int>=14, Min<Float>=8.25, Max<Float>=9.0!
   assert_eq(eng.query("Crit"), [
     [Str("codegen"), Int(14L)],
     [Str("opt"), Int(7L)],
@@ -169,10 +173,10 @@ test "T03: DAG critical path Max<Int> and Min/Max<Float> bounds" {
     [Str("typecheck"), Int(8L)],
   ])
   assert_eq(eng.query("MinLat"), [
-    [Str("codegen"), Float(4.5)],
-    [Str("opt"), Float(3.0)],
+    [Str("codegen"), Float(8.25)],
+    [Str("opt"), Float(4.5)],
     [Str("parse"), Float(1.5)],
-    [Str("typecheck"), Float(2.25)],
+    [Str("typecheck"), Float(3.75)],
   ])
   assert_eq(eng.query("MaxLat"), [
     [Str("codegen"), Float(9.0)],
@@ -242,19 +246,25 @@ test "T05: loop-invariant Interval analysis with Cousot widening and Widened DAG
   eng.load_program(
     (
       #|lat Range(v: Str; r: Interval).
+      #|rel ContainsZero(v: Str).
       #|rel SafeNonNeg(v: Str).
       #|Range("i"; iv(0, 0)).
+      #|Range("neg"; iv(-5, -1)).
       #|Range("i"; iv_add(r, iv(1, 1))) :- Range("i"; r).
       #|Range("scaled"; iv_mul(r, iv(2, 2))) :- Range("i"; r).
-      #|SafeNonNeg(v) :- Range(v; r), iv_lo_le(r, 0).
+      #|ContainsZero(v) :- Range(v; r), iv_contains(r, 0).
+      #|SafeNonNeg(v) :- Range(v; r), iv_lo(r) >= 0.
     ),
   )
   let st = eng.run()
   assert_true(st.widening_applied() >= 1)
   assert_eq(eng.query("Range"), [
     [Str("i"), Interval(lo=Some(0L), hi=None)],
+    [Str("neg"), Interval(lo=Some(-5L), hi=Some(-1L))],
     [Str("scaled"), Interval(lo=Some(0L), hi=None)],
   ])
+  // Both monotone `iv_contains(r, 0)` and stratified `iv_lo(r) >= 0` exclude negative `[-5, -1]`!
+  assert_eq(eng.query("ContainsZero"), [[Str("i")], [Str("scaled")]])
   assert_eq(eng.query("SafeNonNeg"), [[Str("i")], [Str("scaled")]])
   match eng.explain("Range", [Str("i")]) {
     Some(dag) => {
@@ -268,7 +278,7 @@ test "T05: loop-invariant Interval analysis with Cousot widening and Widened DAG
 }
 
 ///|
-/// T06: Andersen inclusion-based pointer analysis (`SetUnion` + 3-way `Load`/`Store` join).
+/// T06: Andersen inclusion-based pointer analysis (`SetUnion` multi-element merge + 3-way `Load`/`Store`).
 test "T06: Andersen pointer analysis with SetUnion and 3-way Load/Store joins" {
   let eng = @latticelog.Engine::new()
   eng.load_program(
@@ -279,7 +289,7 @@ test "T06: Andersen pointer analysis with SetUnion and 3-way Load/Store joins" {
       #|rel Load(dst: Str, ptr: Str).
       #|rel Pts(v: Str, obj: Str).
       #|lat PtsSet(v: Str; objs: SetUnion).
-      #|AddrOf("p", "o1"). AddrOf("q", "o2"). AddrOf("x", "o3").
+      #|AddrOf("p", "o1"). AddrOf("p", "o4"). AddrOf("q", "o2"). AddrOf("x", "o3").
       #|Copy("r", "p").
       #|Store("r", "q").
       #|Load("y", "p").
@@ -296,9 +306,10 @@ test "T06: Andersen pointer analysis with SetUnion and 3-way Load/Store joins" {
   assert_eq(eng.query("PtsSet"), [
     [Str("o1"), Set([Str("o2")])],
     [Str("o2"), Set([Str("o3")])],
-    [Str("p"), Set([Str("o1")])],
+    [Str("o4"), Set([Str("o2")])],
+    [Str("p"), Set([Str("o1"), Str("o4")])],
     [Str("q"), Set([Str("o2")])],
-    [Str("r"), Set([Str("o1")])],
+    [Str("r"), Set([Str("o1"), Str("o4")])],
     [Str("x"), Set([Str("o3")])],
     [Str("y"), Set([Str("o2")])],
     [Str("z"), Set([Str("o3")])],
@@ -340,26 +351,45 @@ test "T07: taint reachability, BoolOr/BoolAnd, and 0-arity/0-key global alerts" 
 }
 
 ///|
-/// T08: Win-Move game + E006 monotonicity stratification polarity guard + `validate_program`.
-test "T08: Win-Move stratified negation and E006 monotonicity polarity guard" {
-  // Valid stratified program passes `validate_program`
+/// T08: Stratified Win-Move negation + unstratifiable E003 cycle + E006 monotonicity polarity guard.
+test "T08: Win-Move stratified negation, E003 cycle guard, and E006 monotonicity polarity" {
+  // Stratified Win-Move (terminal losing positions + 1-step winning moves) + cross-stratum Far
   let valid_src =
-    #|rel Move(u: Str, v: Str).
     #|rel Node(u: Str).
+    #|rel Move(u: Str, v: Str).
+    #|rel Terminal(u: Str).
+    #|rel ImmediateWin(u: Str).
     #|lat Dist(u: Str; d: Min<Int>).
     #|rel Far(u: Str).
     #|Node("a"). Node("b"). Node("c").
     #|Move("a", "b"). Move("b", "c").
+    #|Terminal(u) :- Node(u), not Move(u, _).
+    #|ImmediateWin(u) :- Move(u, v), Terminal(v).
     #|Dist("a"; 0).
     #|Dist(v; d + 1) :- Dist(u; d), Move(u, v).
     #|Far(u) :- Dist(u; d), d >= 2.
   let plan = @latticelog.validate_program(valid_src)
-  assert_true(plan.strata.length() >= 2)
+  assert_true(plan.strata.length() >= 3)
 
   let eng = @latticelog.Engine::new()
   eng.load_program(valid_src)
   ignore(eng.run())
+  assert_eq(eng.query("Terminal"), [[Str("c")]])
+  assert_eq(eng.query("ImmediateWin"), [[Str("b")]])
   assert_eq(eng.query("Far"), [[Str("c")]])
+
+  // Unstratifiable recursive Win-Move (`Win` negates itself in same SCC) MUST be rejected with E003!
+  let bad_e003 =
+    #|rel Move(u: Str, v: Str).
+    #|rel Win(u: Str).
+    #|Win(u) :- Move(u, v), not Win(v).
+  let err_e003 = try {
+    ignore(@latticelog.validate_program(bad_e003))
+    None
+  } catch {
+    e => Some((e.kind(), e.code()))
+  }
+  assert_eq(err_e003, Some((StratificationCycle, "E003")))
 
   // Non-monotone filter inside same recursive SCC MUST be rejected with E006!
   let bad_e006 =
@@ -367,13 +397,13 @@ test "T08: Win-Move stratified negation and E006 monotonicity polarity guard" {
     #|lat Dist(u: Str; d: Min<Int>).
     #|Dist("a"; 0).
     #|Dist(v; d + 1) :- Dist(u; d), Edge(u, v), d >= 2.
-  let err = try {
+  let err_e006 = try {
     ignore(@latticelog.validate_program(bad_e006))
     None
   } catch {
     e => Some((e.kind(), e.code()))
   }
-  assert_eq(err, Some((NonMonotoneLatticeRead, "E006")))
+  assert_eq(err_e006, Some((NonMonotoneLatticeRead, "E006")))
 }
 
 ///|

@@ -5,7 +5,7 @@
 ///
 /// Benchmarks:
 /// - B2a: 80-node cyclic transitive closure (160 edges -> 6,400 derived pairs)
-/// - B2b: Skewed Hub Andersen 3-way pointer analysis (500 objects + 500 ops)
+/// - B2b: Skewed Hub Andersen 3-way pointer analysis (502 AddrOf + 42 Copy/Load/Store ops)
 /// - B3a: 50-variable Interval widening loop convergence (`widen_delay=3`)
 /// - B3b: Non-widening true incremental vs cold `run()` (`Min<Int>` SSSP + upper-stratum skip)
 /// - B4 : Provenance overhead (`enable_provenance=false` vs `true` + cold `explain()` export)
@@ -334,7 +334,7 @@ test "B4-on: 40-node SSSP + SetUnion with enable_provenance=true" (b : @bench.T)
 }
 
 ///|
-test "B4-explain: cold explain() JSON Proof DAG export (20-hop SSSP)" (
+test "B4-explain: cold explain() JSON Proof DAG export (8-hop SSSP 0->20)" (
   b : @bench.T,
 ) {
   let eng = @latticelog.Engine::new(
