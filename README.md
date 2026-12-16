@@ -2,25 +2,72 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-> A modern **Lattice Datalog** engine in pure **MoonBit 1.0** — zero external dependencies, 4-target deterministic (`wasm-gc` / `wasm` / `js` / `native`), featuring Flix/Ascent-style lifted lattices, domain-indexed E006 monotonicity stratification, why-provenance DAGs, and zero-JSON `RowView` + JSON fact integration.
+> A modern **Lattice Datalog** engine in pure **MoonBit 1.0** — zero external dependencies, 4-target deterministic (`wasm-gc` / `wasm` / `js` / `native`), featuring Flix/Ascent-style lifted lattices, domain-indexed **E006** monotonicity stratification, flat **Why-Provenance JSON DAGs**, zero-JSON **`RowView`/`FromRow`**, and a lossless **JSON Fact Bridge**.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
 
+See [`datalog/README.md`](datalog/README.md) for the complete `mooncakes.io` API guide, DSL syntax table, 10-lattice & 34-builtin reference, `RowView` / JSON `Int64` guide, and Provenance DAG schema.
+
 ---
 
-## Current Status
+## Release 0.1.0 Milestone Status
 
 | Stage | Scope | Status |
 | :--- | :--- | :---: |
 | **Stage 1 (`datalog/lattice`)** | `Lattice` / `BoundedLattice` / `WideningLattice` traits, 9 uniformly lifted lattices (`MinInt`, `MaxInt`, `MinFloat`, `MaxFloat`, `BoolOr`, `BoolAnd`, `Flat[T]`, `Interval` with saturating arithmetic & Cousot widening, `ValSet[T]`), algebraic law verifier, 300U QuickCheck, `laws.mbtp` formal pilot (`proof-enabled`) | **Done** |
 | **Stage 2 (Runtime Substrate)** | Canonical 32-bit `ValId` (29-bit inline signed ints), hash-consed `ValTable` with CSR `Set` & parallel `Interval` pools, fixed-seed deterministic `UInt32` hash mixer, 4-target checked `Int64`/`Double` arithmetic, structured `DatalogError` diagnostics | **Done** |
-| **Stage 3 + 3.5 (DSL Frontend & E006 Checker)** | Zero-copy lexer & depth-guarded parser (`rel`/`lat`, `;` separation, 0-arity/0-key, `not`, `let` DAG, `agg`, `set[...]`), order-independent two-pass `ExprType` unification, domain-indexed `ValTone` two-pass E006 monotonicity stratification | **Done** |
-| **Stage 3.5+ (Clean-Room Oracle Suite)** | Zero-sharing Naive Jacobi `RefOracle`, textbook & SQLite CTE ground-truth calibration (incl. mutual SCC & non-associative Float sum), 100U VbC + `queryFuzz` metamorphic suite, 8 golden semantic snapshots | **Done** |
-| **Stage 4 (Execution Kernel)** | Epoch-tagged `RelTable`/`LatTable` semi-naive fixpoint, `FlatHashIndex` (Option B-ZeroGroup), Unified Round 1 widening, incremental `add_fact` & honest stratum `retract`, 100U `RefOracle` differential gate | Next |
-| **Stage 5 (Provenance, `RowView`, & JSON Bridge)** | Append-only `ProofNodeId` arena with subsumption replacement & Mark-and-Compact GC, `RowView`/`FromRow`, `ShredSpec` + `load_json_doc` | Planned |
-| **Stage 6 (Verification Moat & Benchmarks)** | T01–T15 canonical suite, `queryFuzz` metamorphic tests, B1–B5 `moon bench` | Planned |
+| **Stage 3 + 3.5 (DSL Frontend & E006 Checker)** | Zero-copy lexer & depth-guarded parser (`rel`/`lat`, `;` separation, 0-arity/0-key, `not`, `let` DAG, `agg`, `set[...]`), order-independent two-pass `ExprType` unification, domain-indexed `ValTone` two-pass E006 monotonicity stratification, 34 built-in functions | **Done** |
+| **Stage 3.5+ (Clean-Room Oracle Suite)** | Zero-sharing Naive Jacobi `RefOracle`, textbook & SQLite CTE ground-truth calibration, 100U VbC + `queryFuzz` metamorphic suite, 8 approved golden semantic snapshots | **Done** |
+| **Stage 4 (Execution Kernel)** | Unified SoA `Table` (`PagedU32`/`PagedI32`), `FlatHashIndex`, half-open `EpochWindow` semi-naive fixpoint, linear `PlanOp` executor, 128-bit exact `Int` sum & PK-ordered `Float` sum, incremental `add_fact` & stratum `retract`, `RowView`/`FromRow`, 6 Wasm32 hard budgets, 100U Oracle diff + M1–M14 mutation verification | **Done** |
+| **Stage 5 (Why-Provenance & JSON Bridge)** | Append-only `ProofArena` with reserve-before-read Mark-and-Compact GC & iterative flat JSON DAG `explain()`, RFC 8259 exact `Int64` codec, unified `$` sentinels, `load_json[_str]_rows`, `query_json`, `query_typed` (`col_encodings`), iterative `ShredSpec`, 4-table anti-collapse `load_json[_str]_doc`, 100U dual-path parity + 20-round leak gate + PM1–PM6/JM1–JM6 mutations | **Done** |
+| **Stage 6 (T01–T15, B1–B5, & 0.1.0 Release Polish)** | Unified `UnknownRelation` typo hints across all 10 runtime APIs, T01–T15 killer scenarios blackbox suite, B1–B5 4-target release benchmarks, `mooncakes.io` packaging & full documentation | **Done** |
+
+---
+
+## Quick Start
+
+```moonbit
+let eng = @latticelog.Engine::new(
+  config=@latticelog.EngineConfig::new(enable_provenance=true),
+)
+eng.load_program(
+  (
+    #|rel Link(u: Str, v: Str, cost: Int).
+    #|lat Dist(u: Str, v: Str; best: Min<Int>).
+    #|Link("s", "a", 5). Link("a", "t", 5). Link("s", "t", 20). Link("t", "s", 2).
+    #|Dist(u, v; c) :- Link(u, v, c).
+    #|Dist(u, w; d + c) :- Dist(u, v; d), Link(v, w, c).
+  ),
+)
+ignore(eng.run())
+let dists = eng.query("Dist")
+let dag = eng.explain("Dist", [Str("s"), Str("t")])
+```
+
+---
+
+## Measured Cross-Target Benchmarks (B1–B5) & Wasm Size
+
+Measured with `moon bench --release` on **Intel Core i5-12500H, Windows 11, `moonc v1.0.0-rc1+3c0520448`**:
+
+| Benchmark | Workload | `wasm-gc` | `js` | `wasm` | `native` |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **B1a / B1b** | 35-node cyclic SSSP: Semi-Naive `Engine` vs Naive `RefOracle` | **1.05 ms** vs 80.74 ms (**76.9×**) | **1.69 ms** vs 122.49 ms (**72.5×**) | **2.98 ms** vs 268.67 ms (**90.2×**) | **3.05 ms** vs 263.45 ms (**86.4×**) |
+| **B2a** | 80-node cyclic Transitive Closure (6,400 facts) | **1.93 ms** | 3.49 ms | 3.40 ms | 3.45 ms |
+| **B2b** | Skewed Hub Andersen 3-way pointer analysis (500 objs) | **42.92 ms** | 67.48 ms | 78.92 ms | 85.64 ms |
+| **B3a** | 50-var `Interval` widening convergence (`widen_delay=3`) | **134.12 µs** | 335.99 µs | 536.22 µs | 530.50 µs |
+| **B3b-1 / 2 / 3** | 50-node 2-stratum SSSP: cold / inc shortcut / upper-stratum skip | 1.04 ms / 837 µs / **34.4 µs** | 1.98 ms / 1.21 ms / **51.0 µs** | 2.31 ms / 1.47 ms / **58.9 µs** | 2.73 ms / 1.85 ms / **29.5 µs** |
+| **B4-off / on / explain** | 40-node SSSP + `SetUnion` (`prov=false` / `true` / 20-hop `explain`) | 722 µs / 897 µs / **5.85 µs** | 1.17 ms / 1.77 ms / **14.5 µs** | 1.52 ms / 2.09 ms / **22.7 µs** | 1.67 ms / 2.55 ms / **22.7 µs** |
+| **B5-shred** | 200-component CycloneDX SBOM `load_json_str_shred` + fixpoint | **349.67 µs** | 724.89 µs | 990.85 µs | 916.32 µs |
+| **B5-rowview / typed** | 1,000-row mixed `Int32`/`Int64`: `RowView` vs JSON `query_typed` | **77.3 µs** vs 326 µs (**4.2×**) | **134 µs** vs 861 µs (**6.4×**) | **226 µs** vs 1.17 ms (**5.2×**) | **315 µs** vs 1.15 ms (**3.6×**) |
+
+> **Note on widening & incrementality**: non-widening strata perform true semi-naive incremental propagation and skip unaffected lower strata (`B3b-3`). Widenable recursive strata (`Interval` or custom `widen`) force stratum recomputation on upstream edits so `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` remains exact.
+
+**Release Wasm binary size** (full engine + `validate_program` + `FromRow` + Why-Provenance + JSON Fact Bridge + `ShredSpec` + `load_json_doc`, 0 `BigInt`/`quickcheck` leakage):
+- `wasm-gc --release --strip`: **405.8 KB raw / 152.3 KB gzip**
+- `wasm --release --strip`: **480.1 KB raw / 202.0 KB gzip**
 
 ---
 
@@ -28,28 +75,24 @@
 
 ```text
 .
-├── moon.work                       # Multi-module MoonBit workspace (`./datalog`, `./test`)
-├── datalog/                        # `wehhew/latticelog` pure publishable module
-│   ├── moon.mod                    # Zero third-party deps (moonbitlang/core only)
-│   ├── lattice/                    # Pure `wehhew/latticelog/lattice` subpackage (0 test files)
-│   │   ├── trait.mbt               # Lattice, BoundedLattice, WideningLattice
-│   │   ├── builtins.mbt            # 9 lifted lattices + UInt64 saturating Interval ops
-│   │   ├── laws.mbt                # Algebraic semilattice & widening law checkers
-│   │   └── laws.mbtp               # Non-blocking `moon prove` lemma pilot
-│   ├── error.mbt                   # Read-only `DatalogError`, `Span`, caret diagnostics
-│   ├── arith.mbt                   # Fixed-seed hash mixer & checked 4-target arithmetic
-│   ├── value.mbt                   # 32-bit `ValId` + hash-consed `ValTable`
-│   ├── ast.mbt / lexer.mbt / parser.mbt
-│   ├── check.mbt                   # Order-independent type checker + two-pass E006
-│   ├── lib.mbt / extends.mbt       # Public entrypoints & explicit trait promotions
-│   ├── value_wbtest.mbt            # Whitebox (`priv`) ValTable & CheckedProgram tests
-│   └── oracle*_wbtest.mbt          # Clean-room RefOracle, ground truth, VbC/queryFuzz, & goldens
-├── test/                           # Dedicated MoonBit blackbox & regression suite (`wehhew/latticelog_test`)
-│   ├── lattice_test.mbt            # 300U QuickCheck law & monotonicity tests
-│   └── frontend_test.mbt           # Blackbox frontend & E006 regression tests
-├── tests/                          # Python unit tests (SQLite recursive CTE oracle & CI runner)
-├── scripts/check_repo_hygiene.py   # UTF-8/LF, artifact, and secret/path leak gate
-└── .github/workflows/ci.yml        # Linux & Windows 4-target CI + hygiene + manual prove pilot
+├── moon.work                         # Multi-module MoonBit workspace (`./datalog`, `./test`)
+├── datalog/                          # `wehhew/latticelog` publishable module (zero third-party deps)
+│   ├── moon.mod / moon.pkg / LICENSE / README.md
+│   ├── lattice/                      # Standalone `wehhew/latticelog/lattice` subpackage
+│   │   ├── trait.mbt / builtins.mbt / laws.mbt / laws.mbtp / extends.mbt
+│   ├── error.mbt / arith.mbt / value.mbt
+│   ├── ast.mbt / lexer.mbt / parser.mbt / check.mbt
+│   ├── table.mbt / index.mbt / plan.mbt / eval.mbt / engine.mbt
+│   ├── provenance.mbt / json_bridge.mbt / lib.mbt / extends.mbt
+│   ├── pkg.generated.mbti            # Frozen public ABI
+│   └── *_wbtest.mbt                  # Whitebox ValTable, RefOracle, VbC, Stage 4/5 parity, B1 bench
+├── test/                             # Blackbox public-API test & benchmark suite (`wehhew/latticelog_test`)
+│   ├── lattice_test.mbt / frontend_test.mbt / engine_test.mbt / stage5_test.mbt
+│   ├── scenarios_test.mbt            # T01–T15 canonical killer scenarios cookbook
+│   └── bench_test.mbt                # B2–B5 cross-target release benchmarks
+├── tests/                            # Python unit tests (SQLite recursive CTE oracle & CI runner)
+├── scripts/check_repo_hygiene.py     # UTF-8/LF, artifact, and secret/path leak gate
+└── .github/workflows/ci.yml          # Linux & Windows 4-target CI, --deny-warn, package check, hygiene
 ```
 
 ---
@@ -57,14 +100,23 @@
 ## Verification
 
 ```bash
-# Strict check on datalog/lattice (proof-enabled + 0 warnings)
+# Strict 0-warning check across all 3 packages + publish manifest dry-run
 moon check --package-path datalog/lattice --deny-warn
+moon -C datalog check --deny-warn
+moon check --package-path test --deny-warn
+moon -C datalog package --list
 
-# 4-target workspace test suite (datalog whitebox + test/ blackbox & regressions)
+# 4-target full test suite (83 tests: whitebox Oracle/VbC/parity + blackbox T01-T15)
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
 moon test --target native
+
+# 4-target release benchmarks (B1-B5)
+moon bench --release --target wasm-gc
+moon bench --release --target js
+moon bench --release --target wasm
+moon bench --release --target native
 
 # Python oracle & CI tests + repository hygiene gate
 python -m unittest tests/test_oracle_sqlite.py tests/test_cursor_grok_runner.py -v
