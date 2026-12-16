@@ -73,6 +73,22 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 
 ---
 
+## 与 MoonBit 生态现有 Datalog 包的定位对比
+
+截至 2026 年 12 月 `mooncakes.io` 生态现状，`wehhew/latticelog` 是 MoonBit 生态首个通用 **Lattice Datalog** 引擎（支持 Flix/Ascent 风格格计算、E006 单调性分层、Why-Provenance 溯源图与四端同源编译）：
+
+| 能力维度 | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
+| :--- | :--- | :--- | :--- |
+| **核心模型** | 通用 **Lattice Datalog**（9 种内置统一提升格 + 自定义 `LatticeOps` + Cousot 加宽） | 经典批处理 Datalog（纯集合，无格运算） | 字符串元组正 Datalog |
+| **语言与检查能力** | 运行期 DSL + `^~~~` 诊断、E006 单调性分层、分层 `not`、无环 `let`、`agg`（`count`/`sum`/`min`/`max`）、34 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、含 `moon prove` 辅助引理 | 编程 API 构图（不支持 DSL、`not`、算术、聚合或动态改规则） |
+| **增量与回撤策略** | 非加宽层半朴素增量 `add_fact`；`retract` 与可加宽递归层采用受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive）增量删除 |
+| **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（`explain()` + 压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `load_json_doc`） | 无 | 无 |
+| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`），零第三方依赖 | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
+
+> **边界说明**：在「纯正 Datalog 细粒度单事实删除」这一细分场景中，`icyaaaww/moondelta` 实现了专用的 DRed 算法；`latticelog` v0.1.0 为保证格加宽、分层否定与聚合语义的绝对等价，在 `retract` 与可加宽递归层采用了受影响分层传递闭包重算（带格 DRed 规划在 v0.2.0）。
+
+---
+
 ## 本地验证
 
 ```bash

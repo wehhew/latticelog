@@ -71,6 +71,22 @@ Measured with `moon bench --release` on **Intel Core i5-12500H, Windows 11, `moo
 
 ---
 
+## Comparison with Existing MoonBit Datalog Packages
+
+As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-purpose **Lattice Datalog** engine in MoonBit (supporting Flix/Ascent-style lifted lattices, E006 monotonicity stratification, Why-Provenance DAGs, and 4-target deterministic compilation):
+
+| Capability | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
+| :--- | :--- | :--- | :--- |
+| **Core model** | General **Lattice Datalog** (9 built-in lifted lattices + custom `LatticeOps` + Cousot widening) | Classic batch Datalog (sets only, no lattices) | Positive Datalog over string tuples |
+| **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`sum`/`min`/`max`), 34 builtins | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
+| **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata); affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
+| **Provenance & data bridge** | Flat JSON Why-Provenance DAG (`explain()` + Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `load_json_doc`) | None | None |
+| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
+
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` v0.1.0 deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening, stratified negation, and aggregation; lattice-aware DRed is planned for v0.2.0.
+
+---
+
 ## Workspace Layout
 
 ```text
