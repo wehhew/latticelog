@@ -109,10 +109,10 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 │   ├── moon.mod / moon.pkg / LICENSE / README.md
 │   ├── lattice/                      # Standalone `wehhew/latticelog/lattice` subpackage
 │   │   ├── README.md / trait.mbt / builtins.mbt / laws.mbt / laws.mbtp / extends.mbt
-│   ├── error.mbt / arith.mbt / value.mbt
-│   ├── ast.mbt / lexer.mbt / parser.mbt / check.mbt
-│   ├── table.mbt / index.mbt / plan.mbt / eval.mbt / engine.mbt
-│   ├── provenance.mbt / json_bridge.mbt / lib.mbt / extends.mbt
+│   ├── error.mbt / arith.mbt / config.mbt / value.mbt / value_ops.mbt / row_view.mbt
+│   ├── ast.mbt / lexer.mbt / parser.mbt / builtins.mbt / check_types.mbt / e006.mbt / check.mbt
+│   ├── table.mbt / index.mbt / plan.mbt / eval.mbt / engine.mbt / ingest.mbt / exec.mbt
+│   ├── provenance.mbt / json_codec.mbt / json_rows.mbt / json_shred.mbt / lib.mbt / extends.mbt
 │   ├── pkg.generated.mbti            # Frozen public ABI
 │   └── *_wbtest.mbt                  # Whitebox ValTable, RefOracle, VbC, Stage 4/5 parity, B1 bench
 ├── docs/                             # 6 topic guides (`01-getting-started.md` .. `06-architecture-and-budgets.md`)

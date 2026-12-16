@@ -90,6 +90,19 @@ fn next_paged_delta(cur_cap : Int32) -> Int32 {
 }
 
 ///|
+/// Computes exact canonical paged capacity for `target_len` (`0, 16, 64, 256, 1024, 2048, ...`).
+fn compute_paged_cap_for(target_len : Int32) -> Int32 {
+  if target_len <= 0 {
+    return 0
+  }
+  let mut cap = 0
+  while cap < target_len {
+    cap = cap + next_paged_delta(cap)
+  }
+  cap
+}
+
+///|
 /// Tiered Page-0 (`16 -> 64 -> 256 -> 1024`) + fixed 1024-slot (`4 KB`) `UInt32` column.
 priv struct PagedU32 {
   pages : Array[FixedArray[UInt32]]
@@ -133,6 +146,40 @@ fn PagedU32::grow_unchecked(
 ///|
 fn PagedU32::clear(self : PagedU32) -> Unit {
   self.pages.clear()
+}
+
+///|
+/// Shrinks pages to canonical `target_cap`, copying `0 ..< live_len` if Page-0 downshifts.
+fn PagedU32::shrink_to(
+  self : PagedU32,
+  target_cap : Int32,
+  live_len : Int32,
+) -> Unit {
+  if target_cap <= 0 {
+    self.pages.clear()
+    return
+  }
+  if self.pages.length() == 0 {
+    return
+  }
+  if target_cap < PAGE_SIZE {
+    while self.pages.length() > 1 {
+      ignore(self.pages.pop())
+    }
+    let old_p = self.pages.unsafe_get(0)
+    if old_p.length() != target_cap {
+      let next_p = FixedArray::make(target_cap, 0U)
+      for i = 0; i < live_len; i = i + 1 {
+        next_p.unsafe_set(i, old_p.unsafe_get(i))
+      }
+      self.pages.unsafe_set(0, next_p)
+    }
+  } else {
+    let keep_pages = target_cap >> PAGE_SHIFT
+    while self.pages.length() > keep_pages {
+      ignore(self.pages.pop())
+    }
+  }
 }
 
 ///|
@@ -180,6 +227,41 @@ fn PagedI32::grow_unchecked(
 ///|
 fn PagedI32::clear(self : PagedI32) -> Unit {
   self.pages.clear()
+}
+
+///|
+/// Shrinks pages to canonical `target_cap`, copying `0 ..< live_len` if Page-0 downshifts.
+fn PagedI32::shrink_to(
+  self : PagedI32,
+  target_cap : Int32,
+  live_len : Int32,
+  fill : Int32,
+) -> Unit {
+  if target_cap <= 0 {
+    self.pages.clear()
+    return
+  }
+  if self.pages.length() == 0 {
+    return
+  }
+  if target_cap < PAGE_SIZE {
+    while self.pages.length() > 1 {
+      ignore(self.pages.pop())
+    }
+    let old_p = self.pages.unsafe_get(0)
+    if old_p.length() != target_cap {
+      let next_p = FixedArray::make(target_cap, fill)
+      for i = 0; i < live_len; i = i + 1 {
+        next_p.unsafe_set(i, old_p.unsafe_get(i))
+      }
+      self.pages.unsafe_set(0, next_p)
+    }
+  } else {
+    let keep_pages = target_cap >> PAGE_SHIFT
+    while self.pages.length() > keep_pages {
+      ignore(self.pages.pop())
+    }
+  }
 }
 
 ///|
@@ -866,22 +948,24 @@ fn Table::remove_tid(
     }
     budget.refund(old_cap - target_cap)
   }
-  if self.len == 0 {
-    // Release empty SoA pages too for zero-drift arena accounting
-    if self.row_cap > 0 {
-      vt.refund_ext(self.row_cap * self.col_count_for_arena())
-      for c = 0; c < self.cols.length(); c = c + 1 {
-        self.cols.unsafe_get(c).clear()
-      }
-      self.epochs.clear()
-      if self.has_widen {
-        self.upgrades.clear()
-      }
-      if self.has_proofs {
-        self.proofs.clear()
-      }
-      self.row_cap = 0
+  // Step 5: Shrink SoA pages to exact canonical paged capacity (prevents arena_cells drift)
+  let target_row_cap = compute_paged_cap_for(self.len)
+  if target_row_cap < self.row_cap {
+    let freed_rows = self.row_cap - target_row_cap
+    for c = 0; c < self.cols.length(); c = c + 1 {
+      self.cols.unsafe_get(c).shrink_to(target_row_cap, self.len)
     }
+    self.epochs.shrink_to(target_row_cap, self.len, 0)
+    if self.has_widen {
+      self.upgrades.shrink_to(target_row_cap, self.len, 0)
+    }
+    if self.has_proofs {
+      self.proofs.shrink_to(target_row_cap, self.len, -1)
+    }
+    vt.refund_ext(freed_rows * self.col_count_for_arena())
+    self.row_cap = target_row_cap
+  }
+  if self.len == 0 {
     self.max_epoch = 0
   }
 }

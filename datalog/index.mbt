@@ -53,18 +53,6 @@ fn FlatHashIndex::clear_release(
 }
 
 ///|
-fn compute_paged_cap_for(target_len : Int32) -> Int32 {
-  if target_len <= 0 {
-    return 0
-  }
-  let mut cap = 0
-  while cap < target_len {
-    cap = cap + next_paged_delta(cap)
-  }
-  cap
-}
-
-///|
 fn FlatHashIndex::grow_next_tid_to(
   self : FlatHashIndex,
   target_len : Int32,
