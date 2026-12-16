@@ -5,6 +5,7 @@
 > A modern **Lattice Datalog** engine in pure **MoonBit 1.0** — zero external dependencies, 4-target deterministic (`wasm-gc` / `wasm` / `js` / `native`), featuring Flix/Ascent-style lifted lattices, domain-indexed **E006** monotonicity stratification, flat **Why-Provenance JSON DAGs**, zero-JSON **`RowView`/`FromRow`**, and a lossless **JSON Fact Bridge**.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
 

@@ -1,0 +1,76 @@
+site_name: latticelog
+site_description: >-
+  Modern Lattice Datalog engine in pure MoonBit 1.0 with semi-naive fixpoints,
+  E006 monotonicity stratification, why-provenance DAGs, and JSON/RowView integration.
+site_url: https://wehhew.github.io/latticelog/
+repo_url: https://github.com/wehhew/latticelog
+repo_name: wehhew/latticelog
+
+docs_dir: _build/docs_src
+site_dir: _build/site
+
+theme:
+  name: material
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      guess_lang: false
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+plugins:
+  - search
+
+nav:
+  - Home: index.md
+  - 简体中文: zh.md
+  - Guides:
+      - 01. Getting Started: guides/01-getting-started.md
+      - 02. DSL & 10 Lattices: guides/02-dsl-and-lattices.md
+      - 03. E006 & Diagnostics: guides/03-e006-and-diagnostics.md
+      - 04. Provenance, JSON & FromRow: guides/04-provenance-json-rowview.md
+      - 05. Industrial Cookbook: guides/05-cookbook.md
+      - 06. Architecture & Budgets: guides/06-architecture-and-budgets.md
+  - Reference:
+      - Package Guide (datalog): reference/datalog.md
+      - Standalone Lattices (lattice): reference/lattice.md
+      - Frozen Public ABI (.mbti): reference/api-mbti.md
+  - Contributing: contributing.md
