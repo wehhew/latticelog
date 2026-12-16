@@ -39,6 +39,8 @@ pub(all) enum ErrorKind {
   ResourceLimitExceeded
   /// Engine is locked after a runtime error; call `clear_derived()` or `reset()`.
   EngineAborted
+  /// `explain()` was called on an engine constructed without `enable_provenance=true`.
+  ProvenanceDisabled
 }
 
 ///|
@@ -134,6 +136,7 @@ fn default_code(kind : ErrorKind) -> String {
     InvalidLatticeResult => "E016"
     ResourceLimitExceeded => "E017"
     EngineAborted => "E018"
+    ProvenanceDisabled => "E019"
   }
 }
 
@@ -279,57 +282,56 @@ pub fn DatalogError::format_diagnostic(self : DatalogError) -> String {
               buf.write_string(lnum)
               buf.write_string(" | ")
               buf.write_string(line_text)
-              buf.write_char('\n')
-              buf.write_string(pad)
-              buf.write_string(" | ")
-              // Mirror tabs from source line and advance by Unicode codepoints
               let line_len = line_text.length()
               let target_col = if sp.column > 1 { sp.column - 1 } else { 0 }
-              let mut li = 0
-              let mut cp_seen = 0
-              while cp_seen < target_col && li < line_len {
-                if line_text.unsafe_get(li) == '\t' {
-                  buf.write_char('\t')
-                } else {
-                  buf.write_char(' ')
+              // Guard against huge column offsets on bounded JSON excerpts (avoid multi-MB space padding)
+              if sp.offset >= line_start &&
+                sp.offset <= line_end &&
+                target_col <= line_len + 1 {
+                buf.write_char('\n')
+                buf.write_string(pad)
+                buf.write_string(" | ")
+                let mut li = 0
+                let mut cp_seen = 0
+                while cp_seen < target_col && li < line_len {
+                  if line_text.unsafe_get(li) == '\t' {
+                    buf.write_char('\t')
+                  } else {
+                    buf.write_char(' ')
+                  }
+                  li += utf16_step(line_text, li, line_len)
+                  cp_seen += 1
                 }
-                li += utf16_step(line_text, li, line_len)
-                cp_seen += 1
-              }
-              while cp_seen < target_col {
-                buf.write_char(' ')
-                cp_seen += 1
-              }
-              // Clamp caret span to current line end and count Unicode codepoints
-              let span_start = if sp.offset < line_start {
-                line_start
-              } else if sp.offset > line_end {
-                line_end
-              } else {
-                sp.offset
-              }
-              let raw_end = sp.offset + sp.length
-              let span_end = if raw_end > line_end {
-                line_end
-              } else if raw_end < span_start {
-                span_start
-              } else {
-                raw_end
-              }
-              let mut caret_cps = 0
-              let mut si = span_start
-              while si < span_end {
-                si += utf16_step(src, si, span_end)
-                caret_cps += 1
-              }
-              buf.write_char('^')
-              let tildes = if caret_cps > 1 { caret_cps - 1 } else { 0 }
-              let capped = if tildes > 40 { 40 } else { tildes }
-              for _k = 0; _k < capped; _k = _k + 1 {
-                buf.write_char('~')
+                while cp_seen < target_col {
+                  buf.write_char(' ')
+                  cp_seen += 1
+                }
+                let raw_end = sp.offset + sp.length
+                let span_end = if raw_end > line_end {
+                  line_end
+                } else if raw_end < sp.offset {
+                  sp.offset
+                } else {
+                  raw_end
+                }
+                let mut caret_cps = 0
+                let mut si = sp.offset
+                while si < span_end {
+                  si += utf16_step(src, si, span_end)
+                  caret_cps += 1
+                }
+                buf.write_char('^')
+                let tildes = if caret_cps > 1 { caret_cps - 1 } else { 0 }
+                let capped = if tildes > 40 { 40 } else { tildes }
+                for _k = 0; _k < capped; _k = _k + 1 {
+                  buf.write_char('~')
+                }
               }
             }
-            None => ()
+            None => {
+              buf.write_string("\n  | ")
+              buf.write_string(src)
+            }
           }
         None => ()
       }

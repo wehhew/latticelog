@@ -459,3 +459,279 @@ test "Stage 3 diagnostics & Unicode surrogate pair escape" {
   )
   assert_eq(ok.fact_count, 1)
 }
+
+///|
+test "Issue #1 P0: `let d = <discrete>` unified with same-SCC lattice var rejected across all lattice families" {
+  // 1) Same-SCC Min<Int> discrete CheckLetEq
+  assert_eq(
+    expect_err(
+      "lat Dist(k: Str; d: Min<Int>). Dist(k; 0) :- Dist(k; d), let d = 10.",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // 2) Full tone-wipeout repro (Pass B / C / D bypass)
+  assert_eq(
+    expect_err(
+      (
+        #|rel Keys(x: Int).
+        #|lat Dist(k: Str; d: Min<Int>).
+        #|Dist(k; -d) :- Dist(k; d), Keys(d), not Keys(d), d >= 10, let d = 5.
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // 3) Cross-relation mutual recursion must label Strict E006 edge
+  assert_eq(
+    expect_err(
+      (
+        #|lat Dist(k: Str; d: Min<Int>).
+        #|rel Out(k: Str).
+        #|Out(k) :- Dist(k; d), let d = 5.
+        #|Dist(k; 1) :- Out(k).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // 4) All remaining lattice families: BoolOr, SetUnion, Flat<Int>, Interval
+  assert_eq(
+    expect_err(
+      "lat B(k: Str; b: BoolOr). B(k; true) :- B(k; b), let b = false.",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      "lat S(k: Str; s: SetUnion). S(k; set[\"x\"]) :- S(k; s), let s = set[].",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      "lat F(k: Str; f: Flat<Int>). F(k; flat(flat_unwrap(f))) :- F(k; f), let f = Top.",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      "lat Iv(k: Str; a: Interval). Iv(k; iv_point(iv_lo(a))) :- Iv(k; a), let a = iv(0, 10).",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // Positive control: cross-stratum CheckLetEq on lattice var (no back-edge) stays valid
+  let ok = @latticelog.validate_program(
+    (
+      #|lat Dist(k: Str; d: Min<Int>).
+      #|rel Out(k: Str).
+      #|Out(k) :- Dist(k; d), let d = 5.
+    ),
+  )
+  assert_true(find_stratum(ok, "Dist") < find_stratum(ok, "Out"))
+}
+
+///|
+test "Issue #1 P1 #2: `0 * <NonMono>` rejected as E006 while `0 * Mono` stays Mono" {
+  assert_eq(
+    expect_err(
+      "lat F(k: Str; f: Flat<Int>). F(k; 0 * flat_unwrap(f)) :- F(k; f).",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      "lat Iv(k: Str; a: Interval). Iv(k; iv_point(0 * iv_lo(a))) :- Iv(k; a).",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      "lat Dist(k: Str; d: Min<Int>). Dist(k; 0 * (1 / d)) :- Dist(k; d).",
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // `0 * d` must NOT degrade to Discrete and escape into key column
+  assert_eq(
+    expect_err("lat Dist(k: Int; d: Min<Int>). Dist(0 * d; d) :- Dist(k; d).").0,
+    NonMonotoneLatticeRead,
+  )
+  // `0 * (d + 1)` preserves Mono(MinInt) and stays legal in a Min<Int> head
+  let ok = @latticelog.validate_program(
+    "lat Dist(k: Str; d: Min<Int>). Dist(k; 0 * (d + 1)) :- Dist(k; d).",
+  )
+  assert_eq(ok.rule_count, 1)
+}
+
+///|
+test "Issue #1 P1 #3 & #4 + P2 #3: AggBind repeated-var unification, chained agg/let DAG, and Top symmetry" {
+  // P1 #3: Repeated inner variable type mismatches inside AggBind
+  assert_eq(
+    expect_err(
+      "rel E(a: Str, b: Int). rel Out(s: Int). Out(s) :- let s = agg sum(w) over E(w, w).",
+    ).0,
+    TypeMismatch,
+  )
+  assert_eq(
+    expect_err(
+      "rel E2(a: Int, b: Str). rel Out2(n: Int). Out2(n) :- let n = agg count() over E2(w, w).",
+    ).0,
+    TypeMismatch,
+  )
+  assert_eq(
+    expect_err(
+      "lat L(a: Int; v: Flat<Int>). rel Out3(n: Int). Out3(n) :- let n = agg count() over L(w; w).",
+    ).0,
+    TypeMismatch,
+  )
+  assert_eq(
+    expect_err(
+      "lat L2(a: Any; v: Flat<Int>). rel Out4(s: Int). Out4(s) :- let s = agg sum(w) over L2(w; w).",
+    ).0,
+    TypeMismatch,
+  )
+  let ok_rep = @latticelog.validate_program(
+    "rel E(a: Int, b: Int). rel Out(s: Int). Out(s) :- let s = agg sum(w) over E(w, w).",
+  )
+  assert_eq(ok_rep.rule_count, 1)
+
+  // P1 #4: Chained AggBind, agg -> let -> agg, reversed order, self-named sum, post-agg CheckLetEq
+  let ok_chain = @latticelog.validate_program(
+    (
+      #|rel A(x: Int).
+      #|rel E(a: Int, b: Int).
+      #|rel Out1(x: Int, m: Int).
+      #|rel Out2(x: Int, m: Int).
+      #|rel Out3(x: Int, m: Int).
+      #|rel Out4(x: Int, n: Int).
+      #|rel Out5(x: Int, y: Int).
+      #|Out1(x, m) :- A(x), let n = agg count() over E(x, _), let m = agg count() over E(n, _).
+      #|Out2(x, m) :- A(x), let n = agg count() over E(x, _), let y = n + 1, let m = agg count() over E(y, _).
+      #|Out3(x, m) :- A(x), let m = agg count() over E(y, _), let y = n + 1, let n = agg count() over E(x, _).
+      #|Out4(x, n) :- A(x), let n = agg sum(n) over E(x, n).
+      #|Out5(x, y) :- A(x), E(x, y), let n = agg count() over E(x, _), let y = n + 1.
+    ),
+  )
+  assert_eq(ok_chain.rule_count, 5)
+
+  // P1 #4: Cycles between agg and let / agg and agg rejected as E002
+  assert_eq(
+    expect_err(
+      (
+        #|rel A(x: Int).
+        #|rel E(a: Int, b: Int).
+        #|rel Out(x: Int, y: Int).
+        #|Out(x, y) :- A(x), let n = agg count() over E(y, _), let y = n + 1.
+      ),
+    ).0,
+    UnboundVariable,
+  )
+  assert_eq(
+    expect_err(
+      (
+        #|rel A(x: Int).
+        #|rel E(a: Int, b: Int).
+        #|rel Out(x: Int, m: Int).
+        #|Out(x, m) :- A(x), let n = agg count() over E(m, _), let m = agg count() over E(n, _).
+      ),
+    ).0,
+    UnboundVariable,
+  )
+
+  // P2 #3: Top equality symmetry (`x == Top` and `let t = Top, x == t` behave identically)
+  assert_eq(
+    expect_err(
+      "rel A(x: Int). rel B(x: Int). B(x) :- A(x), let t = Top, x == t.",
+    ).0,
+    TypeMismatch,
+  )
+  assert_eq(
+    expect_err(
+      "lat Dist(k: Str; d: Min<Int>). Dist(k; t) :- Dist(k; _), let t = Top.",
+    ).0,
+    TypeMismatch,
+  )
+  let ok_top = @latticelog.validate_program(
+    (
+      #|rel Raw(v: Any).
+      #|lat ConstI(k: Str; f: Flat<Int>).
+      #|rel Out(v: Any).
+      #|Out(v) :- Raw(v), v == Top.
+      #|Out(v) :- Raw(v), let t = Top, v == t.
+      #|ConstI("a"; t) :- Raw(_), let t = Top.
+    ),
+  )
+  assert_eq(ok_top.rule_count, 3)
+}
+
+///|
+test "Contract audit regressions: unused NonMono let, Kleene Skip E006, and canonical parser types" {
+  // 1. Unused NonMono `let` (`flat_unwrap` / `iv_lo`) inside same SCC MUST trigger E006!
+  assert_eq(
+    expect_err(
+      (
+        #|lat F(k: Str; c: Flat<Int>).
+        #|lat G(k: Str; ok: BoolOr).
+        #|G(k; true) :- F(k; c), let unused = flat_unwrap(c).
+        #|F(k; Top) :- G(k; b), b == true.
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      (
+        #|lat Iv(k: Str; a: Interval).
+        #|Iv(k; iv_add(a, iv(1, 1))) :- Iv(k; a), let unused = iv_lo(a).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // Cross-stratum unused `flat_unwrap` remains legal (marks edge Strict across strata)
+  let ok_cross_unused = @latticelog.validate_program(
+    (
+      #|lat F(k: Str; c: Flat<Int>).
+      #|rel Out(k: Str).
+      #|Out(k) :- F(k; c), let unused = flat_unwrap(c).
+    ),
+  )
+  assert_eq(ok_cross_unused.strata.length(), 2)
+
+  // 2. Kleene 3VL Skip-capable operands break lifted BoolOr `&&` and lifted BoolAnd `||`!
+  assert_eq(
+    expect_err(
+      (
+        #|lat F(k: Str; f: Flat<Int>).
+        #|lat B(k: Str; b: BoolOr).
+        #|B("y"; (flat_unwrap(f) == 0) && b) :- F("x"; f), B("x"; b).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  assert_eq(
+    expect_err(
+      (
+        #|lat F(k: Str; f: Flat<Int>).
+        #|lat BA(k: Str; b: BoolAnd).
+        #|BA("y"; (flat_unwrap(f) == 0) || b) :- F("x"; f), BA("x"; b).
+      ),
+    ).0,
+    NonMonotoneLatticeRead,
+  )
+  // Monotone counterparts (`Skip || BoolOr` and `Skip && BoolAnd`) remain legal!
+  let ok_kleene_mono = @latticelog.validate_program(
+    (
+      #|lat F(k: Str; f: Flat<Int>).
+      #|lat B(k: Str; b: BoolOr).
+      #|lat BA(k: Str; b: BoolAnd).
+      #|B("y"; (flat_unwrap(f) == 0) || b) :- F("x"; f), B("x"; b).
+      #|BA("y"; (flat_unwrap(f) == 0) && b) :- F("x"; f), BA("x"; b).
+    ),
+  )
+  assert_eq(ok_kleene_mono.rule_count, 2)
+
+  // 3. Canonical parser grammar: undocumented aliases rejected cleanly
+  assert_eq(expect_err("rel R(x: String).").0, Syntax)
+  assert_eq(expect_err("rel R(x: set).").0, Syntax)
+  assert_eq(expect_err("lat L(k: Str; v: Flat).").0, Syntax)
+  // Unaliased names (`MinInt`, `Set`) parse as Custom lattices (not hijacking user custom names)
+  assert_eq(expect_err("lat L(k: Str; v: MinInt).").0, UnknownLattice)
+  assert_eq(expect_err("lat L(k: Str; v: Set).").0, UnknownLattice)
+}

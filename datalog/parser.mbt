@@ -88,17 +88,13 @@ fn Parser::expect_ident(
 fn Parser::parse_col_type(self : Parser) -> ColType raise DatalogError {
   let tok = self.peek()
   match tok.kind {
-    KwSet => {
-      ignore(self.bump())
-      Set
-    }
     Ident(name) => {
       ignore(self.bump())
       match name {
         "Int" => Int
         "Float" => Float
         "Bool" => Bool
-        "Str" | "String" => Str
+        "Str" => Str
         "Set" => Set
         "Interval" => Interval
         "Any" => Any
@@ -156,22 +152,15 @@ fn Parser::parse_lattice_kind(self : Parser) -> LatticeKind raise DatalogError {
               )
           }
         }
-        "Flat" =>
-          if self.peek().kind == Lt {
-            ignore(self.bump())
-            let inner = self.parse_col_type()
-            ignore(self.expect(Gt, "`>` after `Flat<...>`"))
-            Flat(inner)
-          } else {
-            Flat(Any)
-          }
-        "MinInt" => MinInt
-        "MaxInt" => MaxInt
-        "MinFloat" => MinFloat
-        "MaxFloat" => MaxFloat
+        "Flat" => {
+          ignore(self.expect(Lt, "`<` after `Flat`"))
+          let inner = self.parse_col_type()
+          ignore(self.expect(Gt, "`>` after `Flat<...>`"))
+          Flat(inner)
+        }
         "BoolOr" => BoolOr
         "BoolAnd" => BoolAnd
-        "SetUnion" | "Set" => SetUnion
+        "SetUnion" => SetUnion
         "Interval" => Interval
         _ => Custom(name)
       }
@@ -804,12 +793,7 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
         )
       } else {
         let expr = self.parse_expr()
-        LetBind(
-          target~,
-          target_span~,
-          expr~,
-          span=merge_span(kw.span, expr.span()),
-        )
+        LetBind(target~, target_span~, expr~)
       }
     }
     Ident(_) if self.peek_at(1).kind == LParen && self.has_atom_only_syntax() =>

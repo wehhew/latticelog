@@ -17,6 +17,16 @@ fn MinInt::join_values(self : MinInt, other : MinInt) -> MinInt {
 }
 
 ///|
+#proof_pure
+fn MinInt::eq_values(self : MinInt, other : MinInt) -> Bool {
+  match (self, other) {
+    (Bottom, Bottom) => true
+    (Val(a), Val(b)) => a == b
+    _ => false
+  }
+}
+
+///|
 pub impl Lattice for MinInt with fn bottom() {
   Bottom
 }
@@ -50,6 +60,16 @@ fn MaxInt::join_values(self : MaxInt, other : MaxInt) -> MaxInt {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Val(a), Val(b)) => if a > b { Val(a) } else { Val(b) }
+  }
+}
+
+///|
+#proof_pure
+fn MaxInt::eq_values(self : MaxInt, other : MaxInt) -> Bool {
+  match (self, other) {
+    (Bottom, Bottom) => true
+    (Val(a), Val(b)) => a == b
+    _ => false
   }
 }
 
@@ -215,6 +235,16 @@ fn BoolOr::join_values(self : BoolOr, other : BoolOr) -> BoolOr {
 }
 
 ///|
+#proof_pure
+fn BoolOr::eq_values(self : BoolOr, other : BoolOr) -> Bool {
+  match (self, other) {
+    (Bottom, Bottom) => true
+    (Val(a), Val(b)) => a == b
+    _ => false
+  }
+}
+
+///|
 pub impl Lattice for BoolOr with fn bottom() {
   Bottom
 }
@@ -252,6 +282,16 @@ fn BoolAnd::join_values(self : BoolAnd, other : BoolAnd) -> BoolAnd {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
     (Val(a), Val(b)) => Val(a && b)
+  }
+}
+
+///|
+#proof_pure
+fn BoolAnd::eq_values(self : BoolAnd, other : BoolAnd) -> Bool {
+  match (self, other) {
+    (Bottom, Bottom) => true
+    (Val(a), Val(b)) => a == b
+    _ => false
   }
 }
 
@@ -422,7 +462,6 @@ pub fn Interval::contains(self : Interval, x : Int64) -> Bool {
 }
 
 ///|
-#proof_pure
 fn min_lo(a : Int64?, b : Int64?) -> Int64? {
   match (a, b) {
     (None, _) | (_, None) => None
@@ -431,7 +470,6 @@ fn min_lo(a : Int64?, b : Int64?) -> Int64? {
 }
 
 ///|
-#proof_pure
 fn max_hi(a : Int64?, b : Int64?) -> Int64? {
   match (a, b) {
     (None, _) | (_, None) => None
@@ -458,7 +496,6 @@ fn leq_hi(a : Int64?, b : Int64?) -> Bool {
 }
 
 ///|
-#proof_pure
 fn Interval::join_values(self : Interval, other : Interval) -> Interval {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
@@ -469,7 +506,6 @@ fn Interval::join_values(self : Interval, other : Interval) -> Interval {
 }
 
 ///|
-#proof_pure
 fn Interval::widen_values(self : Interval, other : Interval) -> Interval {
   match (self, other) {
     (Bottom, x) | (x, Bottom) => x
@@ -722,6 +758,12 @@ pub impl WideningLattice for Interval with fn widen(self, other) {
 #derive(Eq, @debug.Debug)
 pub struct ValSet[T] {
   priv elems : Array[T]?
+}
+
+///|
+/// Returns the `Bottom` element of `ValSet` (strictly below `ValSet::empty()`).
+pub fn[T] ValSet::bottom() -> ValSet[T] {
+  { elems: None, }
 }
 
 ///|

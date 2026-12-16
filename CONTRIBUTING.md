@@ -22,23 +22,25 @@ All changes must preserve these non-negotiable guarantees:
 1. **Zero external dependencies (Sans-IO)**: `datalog` and `datalog/lattice` depend only on `moonbitlang/core` and must stay pure across `wasm-gc`, `wasm`, `js`, and `native`.
 2. **Perceus-safe flat arenas**: Avoid cyclic reference graphs; use integer handles (`ValId`, row indices, proof node IDs).
 3. **4-target determinism**: Never rely on randomized `Hash::hash` seeds, shortlex `String::compare`, or unchecked trapping arithmetic (`/ 0`, `% 0`, `MIN_VALUE / -1`, `NaN`).
-4. **Public `.mbti` discipline**: Run `moon -C datalog info && moon -C datalog fmt` and inspect every diff in `pkg.generated.mbti`. Promote trait methods explicitly in `extends.mbt` (`+implicit_impl_as_method`).
-5. **File encoding & hygiene**: UTF-8 without BOM, Unix LF (`\n`) for all non-`.ps1` files, zero committed `_build/`, `*.wasm`, `.env`, secrets, or host paths.
+4. **Test separation & readability**: Never mix inline `test { ... }` blocks into production `.mbt` files. Place all blackbox, regression, ground-truth, and benchmark suites in the dedicated workspace module [`test/`](test/); keep `*_wbtest.mbt` in `datalog/` strictly for tests requiring package-private (`priv`) access (e.g., `ValTable` internals and the whitebox `RefOracle`).
+5. **Public `.mbti` discipline**: Run `moon -C datalog info && moon fmt` and inspect every diff in `pkg.generated.mbti`. Promote trait methods explicitly in `extends.mbt` (`+implicit_impl_as_method`).
+6. **File encoding & hygiene**: UTF-8 without BOM, Unix LF (`\n`) for all non-`.ps1` files, zero committed `_build/`, `*.wasm`, `.env`, secrets, or host paths.
 
 ## 3. Local Verification Gate
 
 Run all of the following before opening a PR against `dev`:
 
 ```bash
-moon -C datalog fmt
+moon fmt
 moon -C datalog info
 moon check --package-path datalog/lattice --deny-warn
 moon -C datalog check
-moon -C datalog test --target wasm-gc
-moon -C datalog test --target wasm
-moon -C datalog test --target js
-moon -C datalog test --target native
+moon test --target wasm-gc
+moon test --target wasm
+moon test --target js
+moon test --target native
 python scripts/check_repo_hygiene.py
+python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py -v
 ```
 
 ## 4. License

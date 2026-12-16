@@ -51,16 +51,17 @@ pub(all) struct PlanSummary {
 ///|
 /// Internal static expression type distinguishing `Flat(T)` and `Custom(name)`
 /// without expanding the public `ColType` surface.
-#derive(Eq, @debug.Debug)
+#derive(Eq)
 priv enum ExprType {
   Scalar(ColType)
   Flat(ColType)
+  TopLit
   Custom(String)
 }
 
 ///|
 /// Domain-indexed monotonicity tone of an expression wrt active same-SCC lattice vars.
-#derive(Eq, @debug.Debug)
+#derive(Eq)
 priv enum ValTone {
   /// Independent of active same-SCC lattice variables.
   Discrete
@@ -84,11 +85,12 @@ fn lattice_expr_type(lat : LatticeKind) -> ExprType {
 }
 
 ///|
-fn lattice_is_numeric_aggregatable(lat : LatticeKind) -> ColType? {
-  match lat {
-    MinInt | MaxInt => Some(Int)
-    MinFloat | MaxFloat => Some(Float)
-    _ => None
+fn expr_type_name(t : ExprType) -> String {
+  match t {
+    Scalar(c) => col_type_name(c)
+    Flat(c) => "Flat<\{col_type_name(c)}>"
+    TopLit => "Top"
+    Custom(n) => "Custom<\{n}>"
   }
 }
 
@@ -106,15 +108,6 @@ fn col_type_name(t : ColType) -> String {
 }
 
 ///|
-fn expr_type_name(t : ExprType) -> String {
-  match t {
-    Scalar(c) => col_type_name(c)
-    Flat(c) => "Flat<\{col_type_name(c)}>"
-    Custom(n) => "Custom<\{n}>"
-  }
-}
-
-///|
 fn unify_col_type(a : ColType, b : ColType) -> ColType? {
   if a == Any {
     Some(b)
@@ -128,6 +121,10 @@ fn unify_col_type(a : ColType, b : ColType) -> ColType? {
 ///|
 fn unify_expr_type(a : ExprType, b : ExprType) -> ExprType? {
   match (a, b) {
+    (TopLit, TopLit) => Some(TopLit)
+    (TopLit, Flat(c)) | (Flat(c), TopLit) => Some(Flat(c))
+    (TopLit, Scalar(Any)) | (Scalar(Any), TopLit) => Some(Flat(Any))
+    (TopLit, _) | (_, TopLit) => None
     (Scalar(Any), x) | (x, Scalar(Any)) => Some(x)
     (Scalar(c1), Scalar(c2)) =>
       match unify_col_type(c1, c2) {
@@ -239,7 +236,9 @@ priv struct DepEdge {
   to_rel : Int32
   kind : DepEdgeKind
   span : Span
+  source : String
   is_e006 : Bool
+  is_new : Bool
 }
 
 ///|
@@ -249,6 +248,8 @@ priv struct CheckedProgram {
   name_to_id : Map[String, Int32]
   facts : Array[FactStmt]
   rules : Array[RuleStmt]
+  /// Source text owning each rule in `rules` (for multi-round diagnostics).
+  rule_sources : Array[String]
   /// Typed empty-group result type per `(rule_idx, body_idx)` AggBind.
   agg_col_types : Map[(Int32, Int32), ColType]
   /// Explicit group-by variable names per `(rule_idx, body_idx)` AggBind.
@@ -263,8 +264,6 @@ priv struct CheckedProgram {
   strata_recursive : Array[Bool]
   /// Inter-stratum edges: `stratum_edges[from_stratum]` -> `(to_stratum, is_strict)`.
   stratum_edges : Array[Array[(Int32, Bool)]]
-  /// Source text for diagnostics.
-  source : String
 }
 
 ///|
@@ -461,24 +460,26 @@ fn expr_to_pattern(
 }
 
 ///|
-/// Disambiguates `Ident(args...)` body items against declared relations vs
-/// built-in/custom functions.
+/// Purely disambiguates `Ident(args...)` body items against declared relations
+/// vs built-in/custom functions, returning a new resolved body array without
+/// mutating the parsed AST.
 fn resolve_rule_body_calls(
   body : Array[BodyItem],
   schemas : Array[RelSchema],
   name_to_id : Map[String, Int32],
   env : CheckEnv,
   src : String,
-) -> Unit raise DatalogError {
-  for i = 0; i < body.length(); i = i + 1 {
-    match body[i] {
+) -> Array[BodyItem] raise DatalogError {
+  let out : Array[BodyItem] = Array(capacity=body.length())
+  for item in body {
+    match item {
       Filter(Call(name, args, sp)) =>
         if name_to_id.contains(name) {
           let pats : Array[Pattern] = Array(capacity=args.length())
           for a in args {
             pats.push(expr_to_pattern(a, name, src))
           }
-          body[i] = PosAtom({ rel: name, keys: pats, lat_val: None, span: sp, })
+          out.push(PosAtom({ rel: name, keys: pats, lat_val: None, span: sp, }))
         } else if lookup_builtin_arity(name) is None &&
           !env.custom_fns.contains(name) {
           let candidates : Array[String] = []
@@ -503,10 +504,13 @@ fn resolve_rule_body_calls(
             source=src,
             hint?,
           )
+        } else {
+          out.push(item)
         }
-      _ => ()
+      _ => out.push(item)
     }
   }
+  out
 }
 
 ///|
@@ -544,7 +548,7 @@ fn check_flat_numeric_arg(
   match t {
     Flat(Int) | Scalar(Int) => Int
     Flat(Float) | Scalar(Float) => Float
-    Flat(Any) | Scalar(Any) => Any
+    Flat(Any) | Scalar(Any) | TopLit => Any
     _ =>
       raise DatalogError::make(
         TypeMismatch,
@@ -569,7 +573,7 @@ fn check_expr_type(
     LitFloat(_) => Scalar(Float)
     LitBool(_) => Scalar(Bool)
     LitStr(_) => Scalar(Str)
-    LitTop(_) => Flat(Any)
+    LitTop(_) => TopLit
     LitIntervalEmpty(_) => Scalar(Interval)
     LitSet(elems, _) => {
       for e in elems {
@@ -692,10 +696,11 @@ fn check_expr_type(
           Scalar(Bool)
         }
         Eq | Ne => {
-          let ok = match (l, r, lt, rt) {
-            (LitTop(_), _, _, Flat(_)) | (_, LitTop(_), Flat(_), _) => true
-            (LitTop(_), _, _, _) | (_, LitTop(_), _, _) => false
-            (_, _, Flat(c1), Scalar(c2)) | (_, _, Scalar(c2), Flat(c1)) =>
+          let ok = match (lt, rt) {
+            (TopLit, Flat(_) | TopLit | Scalar(Any))
+            | (Flat(_) | Scalar(Any), TopLit) => true
+            (TopLit, _) | (_, TopLit) => false
+            (Flat(c1), Scalar(c2)) | (Scalar(c2), Flat(c1)) =>
               unify_col_type(c1, c2) is Some(_)
             _ => unify_expr_type(lt, rt) is Some(_)
           }
@@ -900,7 +905,7 @@ fn check_expr_type(
           Scalar(Int)
         }
         "is_top" => {
-          if !(arg_types[0] is Flat(_)) && arg_types[0] != Scalar(Any) {
+          if !(arg_types[0] is (Flat(_) | TopLit | Scalar(Any))) {
             raise DatalogError::make(
               TypeMismatch,
               "`is_top` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
@@ -912,8 +917,8 @@ fn check_expr_type(
         }
         "flat" =>
           match arg_types[0] {
-            Scalar(c) => Flat(c)
-            Flat(c) => Flat(c)
+            Scalar(c) | Flat(c) => Flat(c)
+            TopLit => Flat(Any)
             Custom(_) =>
               raise DatalogError::make(
                 TypeMismatch,
@@ -925,7 +930,7 @@ fn check_expr_type(
         "flat_unwrap" =>
           match arg_types[0] {
             Flat(c) => Scalar(c)
-            Scalar(Any) => Scalar(Any)
+            TopLit | Scalar(Any) => Scalar(Any)
             _ =>
               raise DatalogError::make(
                 TypeMismatch,
@@ -1073,7 +1078,7 @@ fn check_expr_type(
 ///|
 /// Checks a ground-fact or rule-head lattice value expression against `lat`,
 /// permitting implicit lifting from `Scalar(T)` into `Flat(T)` and restricting
-/// `LitTop` strictly to `Flat(_)`.
+/// `Top` (`TopLit`) strictly to `Flat(_)`.
 fn check_lattice_val_expr_type(
   lat : LatticeKind,
   expr : Expr,
@@ -1082,17 +1087,6 @@ fn check_lattice_val_expr_type(
   src : String,
   desc : String,
 ) -> Unit raise DatalogError {
-  if expr is LitTop(sp) {
-    if !(lat is Flat(_)) {
-      raise DatalogError::make(
-        TypeMismatch,
-        "`Top` literal is only valid for `Flat<T>` lattice columns in \{desc}",
-        span=sp,
-        source=src,
-      )
-    }
-    return
-  }
   let actual = check_expr_type(expr, var_types, env, src, desc)
   let expected = lattice_expr_type(lat)
   match (expected, actual) {
@@ -1120,15 +1114,6 @@ fn is_nonneg_numeric_literal(e : Expr) -> Bool {
 }
 
 ///|
-fn is_zero_numeric_literal(e : Expr) -> Bool {
-  match e {
-    LitInt(v, _) => v == 0L
-    LitFloat(d, _) => d == 0.0
-    _ => false
-  }
-}
-
-///|
 fn is_non_discrete(active_tone : Map[String, ValTone], vname : String) -> Bool {
   match active_tone.get(vname) {
     Some(Discrete) | None => false
@@ -1148,12 +1133,12 @@ fn lattice_kinds_compatible(a : LatticeKind, b : LatticeKind) -> Bool {
 fn combine_same_mono(a : ValTone, b : ValTone) -> ValTone {
   match (a, b) {
     (Discrete, x) | (x, Discrete) => x
-    (Mono(l1), Mono(l2)) =>
-      if lattice_kinds_compatible(l1, l2) {
-        Mono(l1)
-      } else {
-        NonMono
+    (Mono(Flat(c1)), Mono(Flat(c2))) =>
+      match unify_col_type(c1, c2) {
+        Some(u) => Mono(Flat(u))
+        None => NonMono
       }
+    (Mono(l1), Mono(l2)) => if l1 == l2 { Mono(l1) } else { NonMono }
     _ => NonMono
   }
 }
@@ -1162,6 +1147,32 @@ fn combine_same_mono(a : ValTone, b : ValTone) -> ValTone {
 fn is_ordered_num_lattice(l : LatticeKind) -> Bool {
   match l {
     MinInt | MaxInt | MinFloat | MaxFloat => true
+    _ => false
+  }
+}
+
+///|
+fn expr_can_skip(expr : Expr) -> Bool {
+  match expr {
+    Call("flat_unwrap" | "iv_lo" | "iv_hi", _, _) => true
+    Call(_, args, _) => {
+      for a in args {
+        if expr_can_skip(a) {
+          return true
+        }
+      }
+      false
+    }
+    Unary(_, inner, _) => expr_can_skip(inner)
+    Binary(_, l, r, _) => expr_can_skip(l) || expr_can_skip(r)
+    LitSet(elems, _) => {
+      for e in elems {
+        if expr_can_skip(e) {
+          return true
+        }
+      }
+      false
+    }
     _ => false
   }
 }
@@ -1201,8 +1212,8 @@ fn eval_expr_tone(
       let tl = eval_expr_tone(l, active_tone, env)
       let tr = eval_expr_tone(r, active_tone, env)
       match op {
-        Or | And =>
-          match (tl, tr) {
+        Or | And => {
+          let base = match (tl, tr) {
             (Discrete, Discrete) => Discrete
             (Discrete, Mono(BoolOr | BoolAnd)) => tr
             (Mono(BoolOr | BoolAnd), Discrete) => tl
@@ -1210,6 +1221,19 @@ fn eval_expr_tone(
             (Mono(BoolAnd), Mono(BoolAnd)) => Mono(BoolAnd)
             _ => NonMono
           }
+          // Kleene 3VL: `Skip && false = false > Bottom = Skip && true` is anti-monotone on lifted `BoolOr`;
+          // dually `Skip || true = true > Bottom = Skip || false` is anti-monotone on lifted `BoolAnd`.
+          let skip_hazard = match (op, base) {
+            (And, Mono(BoolOr)) | (Or, Mono(BoolAnd)) =>
+              expr_can_skip(l) || expr_can_skip(r)
+            _ => false
+          }
+          if skip_hazard {
+            NonMono
+          } else {
+            base
+          }
+        }
         Add =>
           match combine_same_mono(tl, tr) {
             Discrete => Discrete
@@ -1228,10 +1252,6 @@ fn eval_expr_tone(
           }
         Mul =>
           if tl == Discrete && tr == Discrete {
-            Discrete
-          } else if tl == Discrete && is_zero_numeric_literal(l) {
-            Discrete
-          } else if tr == Discrete && is_zero_numeric_literal(r) {
             Discrete
           } else if tl == Discrete && is_nonneg_numeric_literal(l) {
             match tr {
@@ -1472,20 +1492,28 @@ fn check_rule_monotonicity(
     }
   }
 
-  // Pass A: compute tone for all `let` bindings in topological DAG order
+  // Pass A: compute tone for all `let` bindings in unified topological DAG order
   for b_idx in let_order {
     match rule.body[b_idx] {
       LetBind(target~, expr~, ..) => {
-        let t = eval_expr_tone(expr, active_tone, env)
-        if active_lat_owner.contains(target) && t != Discrete {
+        if active_lat_owner.contains(target) {
           return Some(
             (
-              "E006: non-discrete `let \{target}` unified with lattice atom variable",
+              "E006: `let \{target}` unified with active same-stratum lattice variable",
               expr.span(),
             ),
           )
         }
-        active_tone[target] = t
+        let tone = eval_expr_tone(expr, active_tone, env)
+        if tone == NonMono {
+          return Some(
+            (
+              "E006: non-monotone `let \{target}` expression on same-stratum lattice variable",
+              expr.span(),
+            ),
+          )
+        }
+        active_tone[target] = tone
       }
       _ => ()
     }
@@ -1612,32 +1640,70 @@ fn check_rule_monotonicity(
 }
 
 ///|
-/// Topologically orders `LetBind` body indices so acyclic `let` DAGs resolve
-/// regardless of source order; rejects duplicate `let` targets, cycles, and
-/// self-referential `let`s.
-fn topo_sort_lets(
+/// Topologically orders `LetBind ∪ AggBind` body items as a single acyclic DAG.
+///
+/// Rejects duplicate `let` targets, `agg` shadowing any `PosAtom`/`let`/`agg`
+/// target, and any cycle across `let` and `agg` bindings. A `LetBind` targeting
+/// an already `PosAtom`-bound variable (`CheckLetEq`) does not own downstream
+/// dependency edges, preventing false cycles on post-agg `CheckLetEq`.
+fn topo_sort_binds(
   rule : RuleStmt,
   pos_vars : Map[String, Bool],
   src : String,
 ) -> Array[Int32] raise DatalogError {
-  let let_indices : Array[Int32] = []
-  let target_to_pos : Map[String, Int32] = Map([])
+  let bind_indices : Array[Int32] = []
+  let let_targets : Map[String, Bool] = Map([])
+  let agg_targets : Map[String, Bool] = Map([])
+  let dep_owner : Map[String, Int32] = Map([])
   for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
-    if rule.body[b_idx] is LetBind(target~, target_span~, ..) {
-      if target_to_pos.contains(target) {
-        raise DatalogError::make(
-          UnboundVariable,
-          "duplicate `let \{target}` binding in rule for `\{rule.head.rel}`",
-          span=target_span,
-          source=src,
-          hint="use distinct names for multiple `let` bindings",
-        )
+    match rule.body[b_idx] {
+      LetBind(target~, target_span~, ..) => {
+        if let_targets.contains(target) {
+          raise DatalogError::make(
+            UnboundVariable,
+            "duplicate `let \{target}` binding in rule for `\{rule.head.rel}`",
+            span=target_span,
+            source=src,
+            hint="use distinct names for multiple `let` bindings",
+          )
+        }
+        if agg_targets.contains(target) {
+          raise DatalogError::make(
+            UnboundVariable,
+            "`let \{target}` conflicts with aggregation binding `\{target}`",
+            span=target_span,
+            source=src,
+            hint="choose a fresh variable name",
+          )
+        }
+        let_targets[target] = true
+        let node = bind_indices.length()
+        bind_indices.push(b_idx)
+        if !pos_vars.contains(target) {
+          dep_owner[target] = node
+        }
       }
-      target_to_pos[target] = let_indices.length()
-      let_indices.push(b_idx)
+      AggBind(target~, target_span~, ..) => {
+        if pos_vars.contains(target) ||
+          let_targets.contains(target) ||
+          agg_targets.contains(target) {
+          raise DatalogError::make(
+            UnboundVariable,
+            "`let \{target} = agg ...` shadows an already-bound variable",
+            span=target_span,
+            source=src,
+            hint="choose a fresh variable name for the aggregation result",
+          )
+        }
+        agg_targets[target] = true
+        let node = bind_indices.length()
+        bind_indices.push(b_idx)
+        dep_owner[target] = node
+      }
+      _ => ()
     }
   }
-  let m = let_indices.length()
+  let m = bind_indices.length()
   if m == 0 {
     return []
   }
@@ -1646,14 +1712,14 @@ fn topo_sort_lets(
 
   fn visit(u : Int32) -> Unit raise DatalogError {
     state[u] = 1
-    let b_idx = let_indices[u]
+    let b_idx = bind_indices[u]
     match rule.body[b_idx] {
       LetBind(target~, expr~, ..) => {
         let deps : Array[(String, Span)] = []
         collect_expr_vars(expr, deps)
         for pair in deps {
           let (vname, vsp) = pair
-          if vname == target {
+          if vname == target && !pos_vars.contains(target) {
             raise DatalogError::make(
               UnboundVariable,
               "cyclic `let` dependency: `\{target}` references itself",
@@ -1661,26 +1727,48 @@ fn topo_sort_lets(
               source=src,
             )
           }
-          match target_to_pos.get(vname) {
+          match dep_owner.get(vname) {
             Some(dep_u) =>
               if state[dep_u] == 1 {
                 raise DatalogError::make(
                   UnboundVariable,
-                  "cyclic `let` dependency involving `\{vname}`",
+                  "cyclic dependency involving `\{vname}`",
                   span=vsp,
                   source=src,
-                  hint="break the cycle between `let` bindings",
+                  hint="break the cycle between `let` and `agg` bindings",
                 )
               } else if state[dep_u] == 0 {
                 visit(dep_u)
               }
-            None =>
-              if !pos_vars.contains(vname) {
-                // Deferred: might be an AggBind target checked in Pass 2 if ordered after,
-                // or genuine unbound var reported by Pass 2 check_expr_type.
-                ()
-              }
+            None => ()
           }
+        }
+      }
+      AggBind(target~, atom~, ..) => {
+        let check_pat = fn(p : Pattern) -> Unit raise DatalogError {
+          if p is Var(vname, vsp) && vname != target {
+            match dep_owner.get(vname) {
+              Some(dep_u) =>
+                if state[dep_u] == 1 {
+                  raise DatalogError::make(
+                    UnboundVariable,
+                    "cyclic dependency between `agg` and `let` involving `\{vname}`",
+                    span=vsp,
+                    source=src,
+                    hint="break the cycle between `agg` group-by variables and `let` bindings",
+                  )
+                } else if state[dep_u] == 0 {
+                  visit(dep_u)
+                }
+              None => ()
+            }
+          }
+        }
+        for kp in atom.keys {
+          check_pat(kp)
+        }
+        if atom.lat_val is Some(vp) {
+          check_pat(vp)
         }
       }
       _ => ()
@@ -1784,10 +1872,12 @@ fn check_unique_col_names(
 
 ///|
 /// Validates, order-independently type-checks, polarity-checks (two-pass E006),
-/// and stratifies a parsed `ProgramAst`.
+/// and stratifies a parsed `ProgramAst` together with any previously committed
+/// schemas and already-resolved rules (`existing_rules`).
 fn check_program(
   ast : ProgramAst,
   base_schemas : Array[RelSchema],
+  existing_rules : Array[(RuleStmt, String)],
   env : CheckEnv,
 ) -> CheckedProgram raise DatalogError {
   let schemas : Array[RelSchema] = []
@@ -1799,19 +1889,26 @@ fn check_program(
   }
 
   let facts : Array[FactStmt] = []
-  let rules : Array[RuleStmt] = []
+  let rules : Array[RuleStmt] = Array(capacity=existing_rules.length())
+  let rule_sources : Array[String] = Array(capacity=existing_rules.length())
+  let existing_rule_count = existing_rules.length()
+  for pair in existing_rules {
+    rules.push(pair.0)
+    rule_sources.push(pair.1)
+  }
 
-  // Step 1: Collect & validate declarations (forbid built-in name & duplicate col names)
+  // Step 1: Collect & validate declarations (forbid built-in/custom fn & duplicate col names)
   for stmt in ast.stmts {
     match stmt {
       Rel(d) => {
-        if lookup_builtin_arity(d.name) is Some(_) {
+        if lookup_builtin_arity(d.name) is Some(_) ||
+          env.custom_fns.contains(d.name) {
           raise DatalogError::make(
             DuplicateDeclaration,
-            "relation name `\{d.name}` conflicts with built-in function `\{d.name}`",
+            "relation name `\{d.name}` conflicts with registered function `\{d.name}`",
             span=d.span,
             source=ast.source,
-            hint="choose a relation name that does not shadow a built-in function",
+            hint="choose a relation name that does not shadow a built-in or custom function",
           )
         }
         if name_to_id.contains(d.name) {
@@ -1832,13 +1929,14 @@ fn check_program(
         name_to_id[d.name] = id
       }
       Lat(d) => {
-        if lookup_builtin_arity(d.name) is Some(_) {
+        if lookup_builtin_arity(d.name) is Some(_) ||
+          env.custom_fns.contains(d.name) {
           raise DatalogError::make(
             DuplicateDeclaration,
-            "lattice name `\{d.name}` conflicts with built-in function `\{d.name}`",
+            "lattice name `\{d.name}` conflicts with registered function `\{d.name}`",
             span=d.span,
             source=ast.source,
-            hint="choose a lattice name that does not shadow a built-in function",
+            hint="choose a lattice name that does not shadow a built-in or custom function",
           )
         }
         if name_to_id.contains(d.name) {
@@ -1896,7 +1994,10 @@ fn check_program(
         name_to_id[d.name] = id
       }
       Fact(f) => facts.push(f)
-      Rule(r) => rules.push(r)
+      Rule(r) => {
+        rules.push(r)
+        rule_sources.push(ast.source)
+      }
     }
   }
 
@@ -1952,21 +2053,41 @@ fn check_program(
     }
   }
 
-  // Step 3: Validate rules (order-independent two-pass type unification + E002 + Pass 1 edges)
+  // Step 3: Validate all rules (order-independent unification + unified Let/Agg DAG + Pass 1 edges)
   let dep_edges : Array[DepEdge] = []
   let rule_body_schemas : Array[Array[RelSchema?]] = []
-  let rule_let_orders : Array[Array[Int32]] = []
+  let rule_bind_orders : Array[Array[Int32]] = []
   let agg_col_types : Map[(Int32, Int32), ColType] = Map([])
   let agg_group_by : Map[(Int32, Int32), Array[String]] = Map([])
 
   for r_idx = 0; r_idx < rules.length(); r_idx = r_idx + 1 {
-    let rule = rules[r_idx]
+    let is_new_rule = r_idx >= existing_rule_count
+    let r_src = rule_sources[r_idx]
+    let rule = if is_new_rule {
+      let raw = rules[r_idx]
+      let resolved_body = resolve_rule_body_calls(
+        raw.body,
+        schemas,
+        name_to_id,
+        env,
+        r_src,
+      )
+      let resolved : RuleStmt = {
+        head: raw.head,
+        body: resolved_body,
+        span: raw.span,
+      }
+      rules[r_idx] = resolved
+      resolved
+    } else {
+      rules[r_idx]
+    }
     let head_sch = find_rel_schema(
       schemas,
       name_to_id,
       rule.head.rel,
       rule.head.span,
-      ast.source,
+      r_src,
       env,
       false,
     )
@@ -1975,10 +2096,8 @@ fn check_program(
       rule.head.keys.length(),
       rule.head.lat_val is Some(_),
       rule.head.span,
-      ast.source,
+      r_src,
     )
-
-    resolve_rule_body_calls(rule.body, schemas, name_to_id, env, ast.source)
 
     let var_types : Map[String, ExprType] = Map([])
     let pos_vars : Map[String, Bool] = Map([])
@@ -1992,7 +2111,7 @@ fn check_program(
           name_to_id,
           atom.rel,
           atom.span,
-          ast.source,
+          r_src,
           env,
           false,
         )
@@ -2001,7 +2120,7 @@ fn check_program(
           atom.keys.length(),
           atom.lat_val is Some(_),
           atom.span,
-          ast.source,
+          r_src,
         )
         b_schemas[b_idx] = Some(sch)
         for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
@@ -2016,13 +2135,13 @@ fn check_program(
                     prev,
                     col_ty,
                     vsp,
-                    ast.source,
+                    r_src,
                     "join variable `\{vname}` in \{desc}",
                   )
                 None => var_types[vname] = col_ty
               }
             }
-            pat => check_pattern_literal_type(pat, col_ty, ast.source, desc)
+            pat => check_pattern_literal_type(pat, col_ty, r_src, desc)
           }
         }
         match (sch.lattice, atom.lat_val) {
@@ -2038,13 +2157,13 @@ fn check_program(
                       prev,
                       l_ty,
                       vsp,
-                      ast.source,
+                      r_src,
                       "variable `\{vname}` in \{desc}",
                     )
                   None => var_types[vname] = l_ty
                 }
               }
-              _ => check_pattern_literal_type(pat, l_ty, ast.source, desc)
+              _ => check_pattern_literal_type(pat, l_ty, r_src, desc)
             }
           }
           _ => ()
@@ -2052,63 +2171,21 @@ fn check_program(
       }
     }
 
-    // Pass 1b: Acyclic `let` DAG topological resolution & type unification
-    // (Allows unifying a `let` target with a `PosAtom` variable for Stage 4 `CheckLetEq`!)
-    let let_order = topo_sort_lets(rule, pos_vars, ast.source)
-    rule_let_orders.push(let_order)
+    // Pass 1b: Unified topological DAG over `LetBind ∪ AggBind`
+    let bind_order = topo_sort_binds(rule, pos_vars, r_src)
+    rule_bind_orders.push(bind_order)
 
-    // Pre-collect AggBind targets so a `let` can reference an `agg` result, while
-    // forbidding `agg` target from shadowing any `PosAtom` or `let` or prior `agg`.
-    let let_targets : Map[String, Bool] = Map([])
-    for b_idx in let_order {
-      if rule.body[b_idx] is LetBind(target~, ..) {
-        let_targets[target] = true
-      }
-    }
+    let outer_groupable : Map[String, Bool] = Map([])
+    pos_vars.each(fn(k, _) { outer_groupable[k] = true })
 
-    // Split `let`s into pre-agg (not depending on any AggBind target) and post-agg
-    let agg_targets : Map[String, Bool] = Map([])
-    for item in rule.body {
-      if item is AggBind(target~, target_span~, ..) {
-        if pos_vars.contains(target) ||
-          let_targets.contains(target) ||
-          agg_targets.contains(target) {
-          raise DatalogError::make(
-            UnboundVariable,
-            "`let \{target} = agg ...` shadows an already-bound variable",
-            span=target_span,
-            source=ast.source,
-            hint="choose a fresh variable name for the aggregation result",
-          )
-        }
-        agg_targets[target] = true
-      }
-    }
-
-    let deferred_targets : Map[String, Bool] = Map([])
-    let let_is_deferred = fn(expr : Expr) -> Bool {
-      let vs : Array[(String, Span)] = []
-      collect_expr_vars(expr, vs)
-      for p in vs {
-        if agg_targets.contains(p.0) || deferred_targets.contains(p.0) {
-          return true
-        }
-      }
-      false
-    }
-
-    let post_agg_lets : Array[Int32] = []
-    for b_idx in let_order {
-      if rule.body[b_idx] is LetBind(target~, target_span~, expr~, ..) {
-        if let_is_deferred(expr) {
-          deferred_targets[target] = true
-          post_agg_lets.push(b_idx)
-        } else {
+    for b_idx in bind_order {
+      match rule.body[b_idx] {
+        LetBind(target~, target_span~, expr~) => {
           let rhs_ty = check_expr_type(
             expr,
             var_types,
             env,
-            ast.source,
+            r_src,
             "`let \{target}` expression",
           )
           match var_types.get(target) {
@@ -2117,165 +2194,135 @@ fn check_program(
                 prev,
                 rhs_ty,
                 target_span,
-                ast.source,
+                r_src,
                 "unified `let \{target}` binding",
               )
             None => var_types[target] = rhs_ty
           }
+          outer_groupable[target] = true
         }
-      }
-    }
+        AggBind(target~, op~, col~, col_span~, atom~, span~, ..) => {
+          let agg_sch = find_rel_schema(
+            schemas,
+            name_to_id,
+            atom.rel,
+            atom.span,
+            r_src,
+            env,
+            false,
+          )
+          check_atom_arity(
+            agg_sch,
+            atom.keys.length(),
+            atom.lat_val is Some(_),
+            atom.span,
+            r_src,
+          )
+          b_schemas[b_idx] = Some(agg_sch)
 
-    // Snapshot outer group-by-eligible variables (BOTH PosAtom vars AND pre-agg LetBind vars!)
-    let outer_groupable : Map[String, Bool] = Map([])
-    var_types.each(fn(k, _) { outer_groupable[k] = true })
+          let group_by : Array[String] = []
+          let group_seen : Map[String, Bool] = Map([])
+          let inner_types : Map[String, ExprType] = Map([])
 
-    // Pass 1c: Validate AggBinds & record explicit `agg_group_by`
-    for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
-      if rule.body[b_idx]
-        is AggBind(target~, op~, col~, col_span~, atom~, span~, ..) {
-        let agg_sch = find_rel_schema(
-          schemas,
-          name_to_id,
-          atom.rel,
-          atom.span,
-          ast.source,
-          env,
-          false,
-        )
-        check_atom_arity(
-          agg_sch,
-          atom.keys.length(),
-          atom.lat_val is Some(_),
-          atom.span,
-          ast.source,
-        )
-        b_schemas[b_idx] = Some(agg_sch)
-
-        let group_by : Array[String] = []
-        let group_seen : Map[String, Bool] = Map([])
-        let inner_vars : Map[String, (ColType, Bool)] = Map([])
-
-        for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
-          let cty = agg_sch.key_cols[ci].1
-          let col_et = Scalar(cty)
-          let desc = "`agg over \{atom.rel}` column `\{agg_sch.key_cols[ci].0}`"
-          match atom.keys[ci] {
-            Var(vname, vsp) => {
-              let num_ok = cty == Int || cty == Float || cty == Any
-              inner_vars[vname] = (cty, num_ok)
-              if outer_groupable.contains(vname) {
-                var_types[vname] = unify_expr_type_or_err(
-                  var_types[vname],
+          let check_agg_var = fn(
+            vname : String,
+            vsp : Span,
+            col_et : ExprType,
+            desc : String,
+          ) -> Unit raise DatalogError {
+            let mut merged = match inner_types.get(vname) {
+              Some(prev) =>
+                unify_expr_type_or_err(
+                  prev,
                   col_et,
                   vsp,
-                  ast.source,
-                  "group-by variable `\{vname}` in \{desc}",
+                  r_src,
+                  "repeated variable `\{vname}` in \{desc}",
                 )
-                if !group_seen.contains(vname) {
-                  group_seen[vname] = true
-                  group_by.push(vname)
-                }
+              None => col_et
+            }
+            if outer_groupable.contains(vname) {
+              merged = unify_expr_type_or_err(
+                var_types[vname],
+                merged,
+                vsp,
+                r_src,
+                "group-by variable `\{vname}` in \{desc}",
+              )
+              var_types[vname] = merged
+              if !group_seen.contains(vname) {
+                group_seen[vname] = true
+                group_by.push(vname)
               }
             }
-            pat => check_pattern_literal_type(pat, col_et, ast.source, desc)
+            inner_types[vname] = merged
           }
-        }
 
-        match (agg_sch.lattice, atom.lat_val) {
-          (Some((vcol, lat_kind)), Some(pat)) => {
-            let l_et = lattice_expr_type(lat_kind)
-            let desc = "`agg over \{atom.rel}` lattice column `\{vcol}`"
-            match pat {
-              Var(vname, vsp) => {
-                match lattice_is_numeric_aggregatable(lat_kind) {
-                  Some(nty) => inner_vars[vname] = (nty, true)
-                  None => inner_vars[vname] = (Any, false)
-                }
-                if outer_groupable.contains(vname) {
-                  var_types[vname] = unify_expr_type_or_err(
-                    var_types[vname],
-                    l_et,
-                    vsp,
-                    ast.source,
-                    "group-by variable `\{vname}` in \{desc}",
+          for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
+            let col_et = Scalar(agg_sch.key_cols[ci].1)
+            let desc = "`agg over \{atom.rel}` column `\{agg_sch.key_cols[ci].0}`"
+            match atom.keys[ci] {
+              Var(vname, vsp) => check_agg_var(vname, vsp, col_et, desc)
+              pat => check_pattern_literal_type(pat, col_et, r_src, desc)
+            }
+          }
+
+          match (agg_sch.lattice, atom.lat_val) {
+            (Some((vcol, lat_kind)), Some(pat)) => {
+              let l_et = lattice_expr_type(lat_kind)
+              let desc = "`agg over \{atom.rel}` lattice column `\{vcol}`"
+              match pat {
+                Var(vname, vsp) => check_agg_var(vname, vsp, l_et, desc)
+                _ => check_pattern_literal_type(pat, l_et, r_src, desc)
+              }
+            }
+            _ => ()
+          }
+
+          let res_ty : ColType = match op {
+            Count => Int
+            Sum | Min | Max => {
+              let col_name = col.unwrap()
+              let csp = col_span.unwrap()
+              match inner_types.get(col_name) {
+                None =>
+                  raise DatalogError::make(
+                    UnboundVariable,
+                    "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
+                    span=csp,
+                    source=r_src,
+                    hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
                   )
-                  if !group_seen.contains(vname) {
-                    group_seen[vname] = true
-                    group_by.push(vname)
-                  }
-                }
-              }
-              _ => check_pattern_literal_type(pat, l_et, ast.source, desc)
-            }
-          }
-          _ => ()
-        }
-
-        let res_ty : ColType = match op {
-          Count => Int
-          Sum | Min | Max => {
-            let col_name = col.unwrap()
-            let csp = col_span.unwrap()
-            match inner_vars.get(col_name) {
-              None =>
-                raise DatalogError::make(
-                  UnboundVariable,
-                  "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
-                  span=csp,
-                  source=ast.source,
-                  hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
-                )
-              Some((cty, num_ok)) => {
-                if !num_ok {
+                Some(Scalar(Int)) => Int
+                Some(Scalar(Float)) => Float
+                Some(Scalar(Any)) => Any
+                Some(other) =>
                   raise DatalogError::make(
                     TypeMismatch,
-                    "cannot apply numeric aggregation to non-numeric column `\{col_name}`",
+                    "cannot apply numeric aggregation to non-numeric column `\{col_name}` of type `\{expr_type_name(other)}`",
                     span=csp,
-                    source=ast.source,
+                    source=r_src,
                     hint="`sum`/`min`/`max` only support `Int`, `Float`, `Min<T>`, or `Max<T>` columns",
                   )
-                }
-                cty
               }
             }
           }
-        }
-        agg_col_types[(r_idx, b_idx)] = res_ty
-        agg_group_by[(r_idx, b_idx)] = group_by
-        var_types[target] = Scalar(res_ty)
+          agg_col_types[(r_idx, b_idx)] = res_ty
+          agg_group_by[(r_idx, b_idx)] = group_by
+          var_types[target] = Scalar(res_ty)
+          outer_groupable[target] = true
 
-        dep_edges.push({
-          from_rel: agg_sch.id,
-          to_rel: head_sch.id,
-          kind: Strict("aggregation over `\{agg_sch.name}`"),
-          span,
-          is_e006: false,
-        })
-      }
-    }
-
-    // Finish post-agg `let` bindings now that `agg` targets are in `var_types`
-    for b_idx in post_agg_lets {
-      if rule.body[b_idx] is LetBind(target~, target_span~, expr~, ..) {
-        let rhs_ty = check_expr_type(
-          expr,
-          var_types,
-          env,
-          ast.source,
-          "`let \{target}` expression",
-        )
-        match var_types.get(target) {
-          Some(prev) =>
-            var_types[target] = unify_expr_type_or_err(
-              prev,
-              rhs_ty,
-              target_span,
-              ast.source,
-              "unified `let \{target}` binding",
-            )
-          None => var_types[target] = rhs_ty
+          dep_edges.push({
+            from_rel: agg_sch.id,
+            to_rel: head_sch.id,
+            kind: Strict("aggregation over `\{agg_sch.name}`"),
+            span,
+            source: r_src,
+            is_e006: false,
+            is_new: is_new_rule,
+          })
         }
+        _ => ()
       }
     }
 
@@ -2288,7 +2335,7 @@ fn check_program(
             name_to_id,
             atom.rel,
             atom.span,
-            ast.source,
+            r_src,
             env,
             true,
           )
@@ -2297,7 +2344,7 @@ fn check_program(
             atom.keys.length(),
             atom.lat_val is Some(_),
             atom.span,
-            ast.source,
+            r_src,
           )
           b_schemas[b_idx] = Some(neg_sch)
           for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
@@ -2307,19 +2354,17 @@ fn check_program(
               Var(vname, vsp) =>
                 match var_types.get(vname) {
                   Some(vt) =>
-                    ignore(
-                      unify_expr_type_or_err(col_et, vt, vsp, ast.source, desc),
-                    )
+                    ignore(unify_expr_type_or_err(col_et, vt, vsp, r_src, desc))
                   None =>
                     raise DatalogError::make(
                       UnboundVariable,
                       "variable `\{vname}` in negated atom `not \{atom.rel}` is not positively bound",
                       span=vsp,
-                      source=ast.source,
+                      source=r_src,
                       hint="bind `\{vname}` in a positive body atom or use `_`",
                     )
                 }
-              pat => check_pattern_literal_type(pat, col_et, ast.source, desc)
+              pat => check_pattern_literal_type(pat, col_et, r_src, desc)
             }
           }
           match (neg_sch.lattice, atom.lat_val) {
@@ -2330,19 +2375,17 @@ fn check_program(
                 Var(vname, vsp) =>
                   match var_types.get(vname) {
                     Some(vt) =>
-                      ignore(
-                        unify_expr_type_or_err(l_et, vt, vsp, ast.source, desc),
-                      )
+                      ignore(unify_expr_type_or_err(l_et, vt, vsp, r_src, desc))
                     None =>
                       raise DatalogError::make(
                         UnboundVariable,
                         "variable `\{vname}` in negated atom `not \{atom.rel}` is not positively bound",
                         span=vsp,
-                        source=ast.source,
+                        source=r_src,
                         hint="use `_` to test key absence (`not \{atom.rel}(...; _)`) or bind `\{vname}` positively",
                       )
                   }
-                _ => check_pattern_literal_type(pat, l_et, ast.source, desc)
+                _ => check_pattern_literal_type(pat, l_et, r_src, desc)
               }
             }
             _ => ()
@@ -2352,17 +2395,19 @@ fn check_program(
             to_rel: head_sch.id,
             kind: Strict("negation `not \{neg_sch.name}`"),
             span: nsp,
+            source: r_src,
             is_e006: false,
+            is_new: is_new_rule,
           })
         }
         Filter(e) => {
-          let ft = check_expr_type(e, var_types, env, ast.source, "rule filter")
+          let ft = check_expr_type(e, var_types, env, r_src, "rule filter")
           ignore(
             unify_expr_type_or_err(
               Scalar(Bool),
               ft,
               e.span(),
-              ast.source,
+              r_src,
               "rule filter",
             ),
           )
@@ -2378,7 +2423,7 @@ fn check_program(
         ke,
         var_types,
         env,
-        ast.source,
+        r_src,
         "head `\{rule.head.rel}`",
       )
       ignore(
@@ -2386,7 +2431,7 @@ fn check_program(
           Scalar(head_sch.key_cols[ci].1),
           actual,
           ke.span(),
-          ast.source,
+          r_src,
           "head `\{rule.head.rel}` column `\{head_sch.key_cols[ci].0}`",
         ),
       )
@@ -2398,7 +2443,7 @@ fn check_program(
           ve,
           var_types,
           env,
-          ast.source,
+          r_src,
           "head `\{rule.head.rel}` lattice column `\{vname}`",
         )
       _ => ()
@@ -2415,14 +2460,16 @@ fn check_program(
               to_rel: head_sch.id,
               kind: Monotone,
               span: atom.span,
+              source: r_src,
               is_e006: false,
+              is_new: is_new_rule,
             })
           Some(_) => {
             let single : Map[Int32, Bool] = Map([])
             single[b_idx] = true
             match
               check_rule_monotonicity(
-                rule, head_sch, b_schemas, let_order, single, env,
+                rule, head_sch, b_schemas, bind_order, single, env,
               ) {
               None =>
                 dep_edges.push({
@@ -2430,7 +2477,9 @@ fn check_program(
                   to_rel: head_sch.id,
                   kind: Monotone,
                   span: atom.span,
+                  source: r_src,
                   is_e006: false,
+                  is_new: is_new_rule,
                 })
               Some((reason, err_sp)) =>
                 dep_edges.push({
@@ -2438,7 +2487,9 @@ fn check_program(
                   to_rel: head_sch.id,
                   kind: Strict(reason),
                   span: err_sp,
+                  source: r_src,
                   is_e006: true,
+                  is_new: is_new_rule,
                 })
             }
           }
@@ -2463,32 +2514,40 @@ fn check_program(
     }
   }
 
-  for e in dep_edges {
+  let check_strict_edge = fn(e : DepEdge) -> Unit raise DatalogError {
     if rel_stratum[e.from_rel] == rel_stratum[e.to_rel] {
-      match e.kind {
-        Strict(reason) => {
-          let from_name = schemas[e.from_rel].name
-          let to_name = schemas[e.to_rel].name
-          if e.is_e006 {
-            raise DatalogError::make(
-              NonMonotoneLatticeRead,
-              "\{reason} (cycle between `\{from_name}` and `\{to_name}`)",
-              span=e.span,
-              source=ast.source,
-              hint="move the non-monotone read of `\{from_name}` into a separate relation in a strictly higher stratum",
-            )
-          } else {
-            raise DatalogError::make(
-              StratificationCycle,
-              "unstratifiable cycle through \{reason}: `\{from_name}` -> `\{to_name}` -> `\{from_name}`",
-              span=e.span,
-              source=ast.source,
-              hint="break the cycle so negation or aggregation only reads relations from strictly lower strata",
-            )
-          }
+      if e.kind is Strict(reason) {
+        let from_name = schemas[e.from_rel].name
+        let to_name = schemas[e.to_rel].name
+        if e.is_e006 {
+          raise DatalogError::make(
+            NonMonotoneLatticeRead,
+            "\{reason} (cycle between `\{from_name}` and `\{to_name}`)",
+            span=e.span,
+            source=e.source,
+            hint="move the non-monotone read of `\{from_name}` into a separate relation in a strictly higher stratum",
+          )
+        } else {
+          raise DatalogError::make(
+            StratificationCycle,
+            "unstratifiable cycle through \{reason}: `\{from_name}` -> `\{to_name}` -> `\{from_name}`",
+            span=e.span,
+            source=e.source,
+            hint="break the cycle so negation or aggregation only reads relations from strictly lower strata",
+          )
         }
-        Monotone => ()
       }
+    }
+  }
+  // Prefer blaming newly-added edges when a multi-round load closes an illegal cycle
+  for e in dep_edges {
+    if e.is_new {
+      check_strict_edge(e)
+    }
+  }
+  for e in dep_edges {
+    if !e.is_new {
+      check_strict_edge(e)
     }
   }
 
@@ -2514,7 +2573,7 @@ fn check_program(
           rule,
           head_sch,
           b_schemas,
-          rule_let_orders[r_idx],
+          rule_bind_orders[r_idx],
           active_in_scc,
           env,
         ) {
@@ -2523,7 +2582,7 @@ fn check_program(
             NonMonotoneLatticeRead,
             reason,
             span=err_sp,
-            source=ast.source,
+            source=rule_sources[r_idx],
             hint="separate conflicting lattice reads across strata or avoid non-monotone operations inside recursive cycles",
           )
         None => ()
@@ -2577,6 +2636,7 @@ fn check_program(
     name_to_id,
     facts,
     rules,
+    rule_sources,
     agg_col_types,
     agg_group_by,
     rel_stratum,
@@ -2584,7 +2644,6 @@ fn check_program(
     strata_rules,
     strata_recursive,
     stratum_edges,
-    source: ast.source,
   }
 }
 

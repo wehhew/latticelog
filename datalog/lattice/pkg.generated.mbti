@@ -125,6 +125,7 @@ pub impl Lattice for MinInt
 pub struct ValSet[T] {
   // private fields
 }
+pub fn[T] ValSet::bottom() -> Self[T]
 pub fn[T : Compare] ValSet::contains(Self[T], T) -> Bool
 pub fn[T] ValSet::elements(Self[T]) -> ArrayView[T]?
 pub fn[T] ValSet::empty() -> Self[T]

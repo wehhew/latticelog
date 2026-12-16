@@ -19,7 +19,7 @@ test "ValId 29-bit inline int packing & overflow boundaries" {
     assert_eq(vt.as_int(id), Some(x))
     assert_eq(vt.materialize(id), Int(x))
     // Canonical uniqueness
-    assert_eq(vt.intern_int(x), id)
+    assert_true(vt.intern_int(x) == id)
   }
   // Verify inline vs big tag boundary
   assert_eq(vt.intern_int(268_435_455L).tag(), TAG_INLINE_INT)
@@ -34,13 +34,13 @@ test "ValTable hash-consing: Str, Float (-0.0/NaN), CSR Set, Interval, Custom" {
   // Zero-alloc StringView interning matches String interning
   let s1 = vt.intern_str("hello")
   let s2 = vt.intern_str_view("xxhelloyy".clamped_view(start=2, end=7))
-  assert_eq(s1, s2)
+  assert_true(s1 == s2)
   assert_eq(vt.as_str(s1), Some("hello"))
 
   // Float canonicalization & NaN/Inf rejection
   let f0 = vt.intern_float(-0.0)
   let f1 = vt.intern_float(0.0)
-  assert_eq(f0, f1)
+  assert_true(f0 == f1)
   let nan_err = try {
     ignore(vt.intern_float(0.0 / 0.0))
     None
@@ -55,31 +55,31 @@ test "ValTable hash-consing: Str, Float (-0.0/NaN), CSR Set, Interval, Custom" {
   let c = vt.intern_str("c")
   let set1 = vt.intern_set([b, a, b])
   let set2 = vt.intern_set([a, b])
-  assert_eq(set1, set2)
+  assert_true(set1 == set2)
   assert_eq(vt.set_len(set1), 2)
   assert_true(vt.set_contains(set1, a))
   assert_false(vt.set_contains(set1, c))
   let set3 = vt.intern_set([b, c])
   let u = vt.set_union(set1, set3)
   assert_eq(vt.set_len(u), 3)
-  assert_eq(vt.set_union(u, set1), u) // subsumption fast-path
-  assert_eq(vt.set_intersect(set1, set3), vt.intern_set([b]))
-  assert_eq(vt.set_diff(u, set3), vt.intern_set([a]))
+  assert_true(vt.set_union(u, set1) == u) // subsumption fast-path
+  assert_true(vt.set_intersect(set1, set3) == vt.intern_set([b]))
+  assert_true(vt.set_diff(u, set3) == vt.intern_set([a]))
 
   // Interval normalization (lo > hi -> VAL_INTERVAL_EMPTY) & Cousot widen
   let emp = vt.intern_interval(Some(10L), Some(5L))
-  assert_eq(emp, val_interval_empty)
+  assert_true(emp == val_interval_empty)
   let iv1 = vt.intern_interval(Some(8L), Some(10L))
   let iv2 = vt.intern_interval(Some(7L), Some(10L))
   let w = vt.interval_widen(iv1, iv2)
   assert_eq(vt.materialize(w), Interval(lo=None, hi=Some(10L)))
-  assert_eq(vt.interval_join(emp, iv1), iv1)
+  assert_true(vt.interval_join(emp, iv1) == iv1)
 
   // Custom hash-consing
   let c1 = vt.intern_custom(1, b"abc")
   let c2 = vt.intern_custom(1, b"abc")
   let c3 = vt.intern_custom(2, b"abc")
-  assert_eq(c1, c2)
+  assert_true(c1 == c2)
   assert_true(c1 != c3)
 }
 
@@ -139,8 +139,8 @@ test "semantic_compare uses lexical string order (not shortlex)" {
   let vt = new_val_table()
   let z = vt.intern_str("z")
   let aa = vt.intern_str("aa")
-  assert_true(vt.semantic_compare(aa, z) < 0)
-  assert_true(vt.semantic_compare(z, aa) > 0)
+  assert_true(vt.semantic_compare_memo(aa, z, Map([])) < 0)
+  assert_true(vt.semantic_compare_memo(z, aa, Map([])) > 0)
 }
 
 ///|
@@ -190,7 +190,7 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
   let ast = parse_program(
     "rel Input(x: Str). rel Good(x: Str). Good(x) :- Input(x), is_valid(x).",
   )
-  let checked = check_program(ast, [], env)
+  let checked = check_program(ast, [], [], env)
   assert_eq(checked.rules.length(), 1)
   assert_true(checked.rules[0].body[0] is PosAtom(_))
   assert_true(checked.rules[0].body[1] is Filter(Call("is_valid", _, _)))
@@ -200,7 +200,7 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
     let ast2 = parse_program(
       "lat Dist(a: Str; c: Min<Int>). Dist(a; is_valid(d)) :- Dist(a; d).",
     )
-    ignore(check_program(ast2, [], env))
+    ignore(check_program(ast2, [], [], env))
     None
   } catch {
     e => Some(e.kind())
@@ -209,20 +209,22 @@ test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surro
 
   // UTF-16 surrogate pair escape decodes to exact Unicode scalar U+1F600
   let toks = tokenize("\"\\uD83D\\uDE00\"")
-  assert_eq(toks[0].kind, StrLit("😀"))
+  assert_true(toks[0].kind == StrLit("😀"))
 }
 
 ///|
 test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64, atomic budget, nested Set, diagnostics" {
   // 1. Pre-interned val_interval_top & unified Interval arithmetic matches @lattice.Interval
   let vt = new_val_table()
-  assert_eq(vt.intern_interval(None, None), val_interval_top)
+  assert_true(vt.intern_interval(None, None) == val_interval_top)
   assert_false(vt.interval_is_bounded(val_interval_top))
   assert_true(ValTable::interval_not_empty(val_interval_top))
   assert_true(ValTable::interval_is_empty(val_interval_empty))
   let iv_zero = vt.intern_interval(Some(0L), Some(0L))
-  assert_eq(vt.interval_mul(iv_zero, val_interval_top), iv_zero)
-  assert_eq(vt.interval_mul(val_interval_empty, iv_zero), val_interval_empty)
+  assert_true(vt.interval_mul(iv_zero, val_interval_top) == iv_zero)
+  assert_true(
+    vt.interval_mul(val_interval_empty, iv_zero) == val_interval_empty,
+  )
   let iv_min = vt.intern_interval(
     Some(@int64.MIN_VALUE),
     Some(@int64.MIN_VALUE),
@@ -283,7 +285,7 @@ test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64,
   let s_b = vt.intern_set([vt.intern_str("c")])
   let outer1 = vt.intern_set([s_b, s_a])
   let outer2 = vt.intern_set([s_a, s_b])
-  assert_eq(vt.semantic_compare(outer1, outer2), 0)
+  assert_eq(vt.semantic_compare_memo(outer1, outer2, Map([])), 0)
 
   // 6. format_diagnostic tab/non-BMP/multiline alignment & EngineAborted wording
   let src = "\t😀 bad\nline2"
@@ -302,6 +304,157 @@ test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64,
   let ast = parse_program(
     "rel N(x: Int). rel E(a: Int, b: Int). rel O(x: Int, n: Int). O(x, n) :- N(x), let y = x + 1, let n = agg count() over E(y, _).",
   )
-  let checked = check_program(ast, [], empty_check_env())
+  let checked = check_program(ast, [], [], empty_check_env())
   assert_eq(checked.agg_group_by[(0, 2)], ["y"])
+}
+
+///|
+test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_same_mono symmetry, multi-round check_program" {
+  // 1. P1 #4 exact `agg_group_by` verification for `agg1 -> agg2` and `agg1 -> let -> agg2`
+  let chain_ast = parse_program(
+    (
+      #|rel A(x: Int).
+      #|rel E(a: Int, b: Int).
+      #|rel O1(x: Int, m: Int).
+      #|rel O2(x: Int, m: Int).
+      #|O1(x, m) :- A(x), let n = agg count() over E(x, _), let m = agg count() over E(n, _).
+      #|O2(x, m) :- A(x), let n = agg count() over E(x, _), let y = n + 1, let m = agg count() over E(y, _).
+    ),
+  )
+  let chain_checked = check_program(chain_ast, [], [], empty_check_env())
+  assert_eq(chain_checked.agg_group_by[(0, 1)], ["x"])
+  assert_eq(chain_checked.agg_group_by[(0, 2)], ["n"])
+  assert_eq(chain_checked.agg_group_by[(1, 1)], ["x"])
+  assert_eq(chain_checked.agg_group_by[(1, 3)], ["y"])
+
+  // 2. P2 #1: relation/lattice name colliding with custom registered fn -> DuplicateDeclaration
+  let env = empty_check_env()
+  env.custom_fns["my_fn"] = (1, false)
+  let err_rel_fn = try {
+    ignore(check_program(parse_program("rel my_fn(x: Int)."), [], [], env))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_rel_fn, Some(DuplicateDeclaration))
+  let err_lat_fn = try {
+    ignore(
+      check_program(parse_program("lat my_fn(x: Int; v: BoolOr)."), [], [], env),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_lat_fn, Some(DuplicateDeclaration))
+
+  // 3. P2 #2: combine_same_mono is commutative on Flat(Any) vs Flat(Int)
+  let fa = Mono(Flat(Any))
+  let fi = Mono(Flat(Int))
+  assert_true(combine_same_mono(fa, fi) == Mono(Flat(Int)))
+  assert_true(combine_same_mono(fi, fa) == Mono(Flat(Int)))
+
+  // 4. P2 #5: multi-round check_program catches cross-round E003 & E006 cycles and keeps AST pure
+  let src1 =
+    #|rel In(x: Int).
+    #|rel A(x: Int).
+    #|rel B(x: Int).
+    #|B(x) :- A(x).
+  let p1_ast = parse_program(src1)
+  let c1 = check_program(p1_ast, [], [], empty_check_env())
+  // Pure AST: `resolve_rule_body_calls` did not mutate `p1_ast` in place
+  let existing1 : Array[(RuleStmt, String)] = []
+  for i = 0; i < c1.rules.length(); i = i + 1 {
+    existing1.push((c1.rules[i], c1.rule_sources[i]))
+  }
+  let src2_e003 = "A(x) :- In(x), not B(x)."
+  let err_e003 = try {
+    ignore(
+      check_program(
+        parse_program(src2_e003),
+        c1.schemas,
+        existing1,
+        empty_check_env(),
+      ),
+    )
+    None
+  } catch {
+    e => Some((e.kind(), e.source()))
+  }
+  assert_eq(err_e003, Some((StratificationCycle, Some(src2_e003))))
+
+  // Cross-round E006 merge: L (Min<Int>) and H (Max<Int>) merged into one SCC by round 2
+  let src_l1 =
+    #|lat L(x: Str; c: Min<Int>).
+    #|lat H(x: Str; c: Max<Int>).
+    #|L(x; v) :- H(x; v).
+  let cl1 = check_program(parse_program(src_l1), [], [], empty_check_env())
+  let existing_l1 : Array[(RuleStmt, String)] = [
+    (cl1.rules[0], cl1.rule_sources[0]),
+  ]
+  let src_l2 = "H(x; v) :- L(x; v)."
+  let err_cross_e006 = try {
+    ignore(
+      check_program(
+        parse_program(src_l2),
+        cl1.schemas,
+        existing_l1,
+        empty_check_env(),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_cross_e006, Some(NonMonotoneLatticeRead))
+}
+
+///|
+test "Contract audit whitebox: concat_str zero-alloc cache hit, IntervalEmpty format, & strict inter-stratum edge" {
+  // 1. ValTable::concat_str cache hit near max_string_bytes MUST succeed with 0 extra bytes!
+  let vt = new_val_table(max_arena_cells=100, max_string_bytes=20)
+  let sa = vt.intern_str("ab") // 4 bytes
+  let sb = vt.intern_str("cd") // 4 bytes -> 8
+  let sab = vt.intern_str("abcd") // 8 bytes -> 16 (remaining = 4 < 8!)
+  let hit = vt.concat_str(sa, sb)
+  assert_true(hit == sab)
+  assert_eq(vt.string_bytes, 16)
+  // Cache miss exceeding max_string_bytes still fails cleanly before allocation
+  let miss_err = try {
+    ignore(vt.concat_str(sb, sa)) // "cdab" not interned; 16 + 8 > 20
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(miss_err, Some(ResourceLimitExceeded))
+  assert_eq(vt.string_bytes, 16)
+  // Cache miss exceeding max_arena_cells also fails atomically without leaking string_bytes
+  let vt_cells = new_val_table(max_arena_cells=6, max_string_bytes=1000)
+  let ca = vt_cells.intern_str("a") // cells: 4 -> 5
+  let cb = vt_cells.intern_str("b") // cells: 5 -> 6 (at limit!)
+  let before_b = vt_cells.string_bytes
+  let cell_err = try {
+    ignore(vt_cells.concat_str(ca, cb)) // would need cell 7 > 6
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(cell_err, Some(ResourceLimitExceeded))
+  assert_eq(vt_cells.string_bytes, before_b)
+
+  // 2. format_val aligns with DSL keyword `IntervalEmpty`
+  assert_eq(vt.format_val(val_interval_empty), "IntervalEmpty")
+
+  // 3. Cross-stratum unused `flat_unwrap(c)` MUST mark inter-stratum edge `is_strict == true`
+  let checked = check_program(
+    parse_program(
+      "lat F(k: Str; c: Flat<Int>). rel Out(k: Str). Out(k) :- F(k; c), let unused = flat_unwrap(c).",
+    ),
+    [],
+    [],
+    empty_check_env(),
+  )
+  let s_f = checked.rel_stratum[checked.name_to_id["F"]]
+  let s_out = checked.rel_stratum[checked.name_to_id["Out"]]
+  assert_true(s_f != s_out)
+  assert_eq(checked.stratum_edges[s_f], [(s_out, true)])
 }
