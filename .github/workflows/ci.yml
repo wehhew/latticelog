@@ -100,10 +100,40 @@ jobs:
       - name: Run repository hygiene checks
         run: python scripts/check_repo_hygiene.py
 
-      - name: Install PyYAML & test Python suites (grok runner + SQLite CTE oracle + docs staging)
+      - name: Install PyYAML & test Python suites (grok runner + SQLite CTE oracle + docs staging + CI self-audit)
         run: |
           python -m pip install --quiet pyyaml
-          python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py tests/test_prepare_docs_site.py -v
+          python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py tests/test_prepare_docs_site.py tests/test_ci_self_audit.py -v
+
+  self-audit-dogfood:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Strict check & JS tests on tools/ci_audit
+        run: |
+          moon -C tools/ci_audit check --deny-warn
+          moon -C tools/ci_audit test --target js
+
+      - name: Build tools/ci_audit JS ESM & run repository self-audit
+        run: |
+          moon -C tools/ci_audit build --target js
+          python scripts/ci_self_audit.py
+          python -m unittest tests/test_ci_self_audit.py -v
 
   # Manual-only until upstream MoonBit RC1 `moonc-prove` fixes `unbound type symbol 'array'`
   # when exporting `ValSet[T]` (`Array[T]?`) into WhyML.
