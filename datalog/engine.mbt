@@ -588,6 +588,30 @@ fn Engine::ensure_not_aborted(self : Engine) -> Unit raise DatalogError {
 }
 
 ///|
+fn Engine::resolve_rel_id(
+  self : Engine,
+  rel : String,
+  context~ : String = "",
+) -> Int32 raise DatalogError {
+  match self.name_to_id.get(rel) {
+    Some(id) => id
+    None => {
+      let names = Array::makei(self.schemas.length(), i => self.schemas[i].name)
+      let hint = match suggest_closest(rel, names) {
+        Some(sug) => Some("did you mean `\{sug}`?")
+        None => None
+      }
+      let msg = if context.length() > 0 {
+        "unknown relation `\{rel}` \{context}"
+      } else {
+        "unknown relation `\{rel}`"
+      }
+      raise DatalogError::make(UnknownRelation, msg, hint?)
+    }
+  }
+}
+
+///|
 fn Engine::next_epoch(self : Engine) -> Int32 {
   self.global_epoch = self.global_epoch + 1
   self.global_epoch
@@ -1530,11 +1554,7 @@ pub fn Engine::add_fact(
   tuple : ArrayView[Value],
 ) -> Bool raise DatalogError {
   self.ensure_not_aborted()
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let sch = self.schemas[rid]
   let tbl = self.tables[rid]
   let expected_len = tbl.cols.length()
@@ -1994,11 +2014,7 @@ pub fn Engine::retract(
   rel : String,
   tuple : ArrayView[Value],
 ) -> Bool raise DatalogError {
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let tbl = self.tables[rid]
   if tuple.length() != tbl.cols.length() {
     raise DatalogError::type_mismatch(
@@ -2043,11 +2059,7 @@ pub fn Engine::retract_key(
   rel : String,
   key : ArrayView[Value],
 ) -> Bool raise DatalogError {
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let tbl = self.tables[rid]
   if key.length() != tbl.key_arity {
     raise DatalogError::type_mismatch(
@@ -3071,11 +3083,7 @@ pub fn Engine::query(
   rel : String,
 ) -> Array[Array[Value]] raise DatalogError {
   self.ensure_not_aborted()
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Array[Value]] = Array(capacity=tids.length())
@@ -3097,11 +3105,7 @@ pub fn Engine::query_rows(
   f : (RowView) -> Unit raise DatalogError,
 ) -> Unit raise DatalogError {
   self.ensure_not_aborted()
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let col_names = self.col_names_for(rid)
@@ -3142,11 +3146,7 @@ pub fn Engine::explain(
       hint="Construct the engine with `EngineConfig::new(enable_provenance=true)` to enable `explain()`.",
     )
   }
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let tbl = self.tables[rid]
   if key.length() != tbl.key_arity {
     raise DatalogError::type_mismatch(

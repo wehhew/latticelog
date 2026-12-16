@@ -29,9 +29,11 @@ jobs:
       - name: Strict check on datalog/lattice
         run: moon check --package-path datalog/lattice --deny-warn
 
-      - name: Check & 4-target test workspace (datalog + test)
+      - name: Strict check & 4-target test workspace (datalog + test)
         run: |
-          moon -C datalog check
+          moon -C datalog check --deny-warn
+          moon check --package-path test --deny-warn
+          moon -C datalog package --list
           moon test --target wasm-gc
           moon test --target wasm
           moon test --target js
@@ -74,9 +76,11 @@ jobs:
       - name: Strict check on datalog/lattice
         run: moon check --package-path datalog/lattice --deny-warn
 
-      - name: Check & 4-target test workspace (datalog + test)
+      - name: Strict check & 4-target test workspace (datalog + test)
         run: |
-          moon -C datalog check
+          moon -C datalog check --deny-warn
+          moon check --package-path test --deny-warn
+          moon -C datalog package --list
           moon test --target wasm-gc
           moon test --target wasm
           moon test --target js

@@ -2,39 +2,97 @@
 
 [English](README.md) | **简体中文**
 
-> 纯 **MoonBit 1.0** 实现的现代 **Lattice Datalog** 推理引擎——零外部依赖、四端确定性（`wasm-gc` / `wasm` / `js` / `native`），内置 Flix/Ascent 风格统一提升格、域索引 E006 单调性分层检查、Why-Provenance 推导 DAG 与零 JSON 中转的 `RowView` / JSON 事实桥接。
+> 纯 **MoonBit 1.0** 实现的现代 **Lattice Datalog** 推理引擎——零外部依赖、四端确定性（`wasm-gc` / `wasm` / `js` / `native`），内置 Flix/Ascent 风格统一提升格、域索引 **E006** 单调性分层检查、平坦 **Why-Provenance JSON DAG**、零 JSON 中转的 **`RowView`/`FromRow`** 与无损 **JSON 事实桥接**。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
 
+完整的 `mooncakes.io` API 文档、DSL 语法速查、10 种格与 34 个内置函数表、`RowView` / 精确 `Int64` JSON 桥接指南及 Provenance DAG 示例请见 [`datalog/README.md`](datalog/README.md)。
+
 ---
 
-## 当前工程进度
+## 0.1.0 里程碑进度
 
 | 阶段 | 核心内容 | 状态 |
 | :--- | :--- | :---: |
-| **Stage 1 (`datalog/lattice`)** | `Lattice` / `BoundedLattice` / `WideningLattice` 三大 Trait、9 种统一提升格（`MinInt`/`MaxInt`/`MinFloat`/`MaxFloat`/`BoolOr`/`BoolAnd`/`Flat[T]`/`Interval`（含饱和算术与 Cousot 加宽）/`ValSet[T]`）、代数公理检验器、300U QuickCheck、`proof-enabled` `laws.mbtp` 形式化引理试点 | **已完成** |
+| **Stage 1 (`datalog/lattice`)** | `Lattice` / `BoundedLattice` / `WideningLattice` 三大 Trait、9 种统一提升格（`MinInt`/`MaxInt`/`MinFloat`/`MaxFloat`/`BoolOr`/`BoolAnd`/`Flat[T]`/`Interval`（`UInt64` 外扩饱和算术与 Cousot 加宽）/`ValSet[T]`）、代数公理检验器、300U QuickCheck、`proof-enabled` `laws.mbtp` 形式化引理试点 | **已完成** |
 | **Stage 2（运行时底座）** | 规范唯一 32-bit `ValId`（29-bit 有符号内联整数优先）、全池 Hash-Consing `ValTable`（CSR 扁平 `Set` + 并行 `Interval` + 原子预算守卫）、固定种子 `UInt32` 哈希混合器、四端受检 `Int64`/`Double` 算术、结构化 `DatalogError` 诊断 | **已完成** |
-| **Stage 3 + 3.5（DSL 前端与 E006 检查器）** | 零拷贝词法与深度受限语法解析（`rel`/`lat`、`;` 分隔、0-arity/0-key、`not`、无环 `let` DAG、`agg`、`set[...]`）、顺序无关两遍 `ExprType` 类型统一、域索引 `ValTone` 两阶段 E006 单调性分层检查 | **已完成** |
-| **Stage 3.5+（洁净室预言机套件）** | 零共享 Naive Jacobi `RefOracle`、教科书与 SQLite CTE 真值校准（含互递归 SCC 与非结合律浮点求和）、100U VbC + `queryFuzz` 蜕变测试、8 组黄金语义快照 | **已完成** |
-| **Stage 4（执行内核）** | Epoch 标签化 `RelTable`/`LatTable` 半朴素不动点、`FlatHashIndex`（Option B-ZeroGroup）、Unified Round 1 加宽、增量追加与诚实按层回撤、100U `RefOracle` 差分门禁 | 下一阶段 |
-| **Stage 5（Provenance、`RowView` 与 JSON 桥接）** | 只追加 `ProofNodeId` Arena（普遍吸收替换 + Mark-and-Compact GC）、`RowView`/`FromRow`、`ShredSpec` + `load_json_doc` | 规划中 |
-| **Stage 6（验证护城河与基准）** | T01–T15 杀手级回归套件、`queryFuzz` 蜕变测试、B1–B5 `moon bench` | 规划中 |
+| **Stage 3 + 3.5（DSL 前端与 E006 检查器）** | 零拷贝词法与深度受限语法解析（`rel`/`lat`、`;` 分隔、0-arity/0-key、`not`、无环 `let` DAG、`agg`、`set[...]`）、顺序无关两遍 `ExprType` 类型统一、域索引 `ValTone` 两阶段 E006 单调性分层检查、34 个内置函数 | **已完成** |
+| **Stage 3.5+（洁净室预言机套件）** | 零共享 Naive Jacobi `RefOracle`、教科书与 SQLite CTE 真值校准、100U VbC + `queryFuzz` 蜕变测试、8 组签收黄金语义快照 | **已完成** |
+| **Stage 4（执行内核）** | 统一列式 SoA `Table`（`PagedU32`/`PagedI32`）、`FlatHashIndex`、半开区间 `EpochWindow` 半朴素不动点、线性 `PlanOp` 执行器、128-bit 精确 `Int` 求和与逻辑主键序 `Float` 求和、增量 `add_fact` & 按层回撤、`RowView`/`FromRow`、6 项 Wasm32 硬预算、100U Oracle 差分与 M1–M14 定向突变验毒 | **已完成** |
+| **Stage 5（Why-Provenance 与 JSON 桥接）** | 只追加 `ProofArena`（先预留后读 Mark-and-Compact GC）与迭代平坦 JSON DAG `explain()`、RFC 8259 精确 `Int64` 解析、统一 `$` 哨兵编解码、`load_json[_str]_rows`/`query_json`/`query_typed`（`col_encodings`）、迭代 `ShredSpec`、4 表防坍塌 `load_json[_str]_doc`、100U 双通路等价 + 20 轮零泄漏门禁 + PM1–PM6/JM1–JM6 突变验毒 | **已完成** |
+| **Stage 6（T01–T15、B1–B5 与 0.1.0 发布收口）** | 全 10 处运行期 API 统一 `UnknownRelation` 拼写 `hint`、T01–T15 工业杀手场景黑盒套件、B1–B5 四端 Release 基准实测、`mooncakes.io` 打包干跑与文档收口 | **已完成** |
+
+---
+
+## 快速开始
+
+```moonbit
+let eng = @latticelog.Engine::new(
+  config=@latticelog.EngineConfig::new(enable_provenance=true),
+)
+eng.load_program(
+  (
+    #|rel Link(u: Str, v: Str, cost: Int).
+    #|lat Dist(u: Str, v: Str; best: Min<Int>).
+    #|Link("s", "a", 5). Link("a", "t", 5). Link("s", "t", 20). Link("t", "s", 2).
+    #|Dist(u, v; c) :- Link(u, v, c).
+    #|Dist(u, w; d + c) :- Dist(u, v; d), Link(v, w, c).
+  ),
+)
+ignore(eng.run())
+let dists = eng.query("Dist")
+let dag = eng.explain("Dist", [Str("s"), Str("t")])
+```
+
+> **无过程宏运行期 DSL 工程取舍**：`latticelog` 采用运行期 DSL 编译，天然支持策略热加载与精准 `^~~~` 源码诊断；对静态内嵌规则，推荐在单测中调用 `@latticelog.validate_program(POLICY_DSL)`，在 CI 阶段提前拦截语法、类型（`E004`）、分层（`E003`）与非单调格读（`E006`）错误。
+
+---
+
+## 四端实测性能基准（B1–B5）与 Wasm 体积
+
+实测环境：**Intel Core i5-12500H，Windows 11，`moonc v1.0.0-rc1+3c0520448`，`moon bench --release`**：
+
+| 基准项 | 测试负载 | `wasm-gc` | `js` | `wasm` | `native` |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **B1a / B1b** | 35 节点有环加权 SSSP（105 边 / 1,225 对）：半朴素 `Engine` vs 朴素 `RefOracle` | **1.05 ms** vs 80.74 ms（**76.9×**） | **1.69 ms** vs 122.49 ms（**72.5×**） | **2.98 ms** vs 268.67 ms（**90.2×**） | **3.05 ms** vs 263.45 ms（**86.4×**） |
+| **B2a** | 80 节点有环图传递闭包（160 边 -> 6,400 元组） | **1.93 ms** | 3.49 ms | 3.40 ms | 3.45 ms |
+| **B2b** | 倾斜 Hub Andersen 3 路指针分析（500 对象） | **42.92 ms** | 67.48 ms | 78.92 ms | 85.64 ms |
+| **B3a** | 50 变量 `Interval` 循环加宽收敛（`widen_delay=3`） | **134.12 µs** | 335.99 µs | 536.22 µs | 530.50 µs |
+| **B3b-1 / 2 / 3** | 50 节点双层 `Min<Int>` SSSP：冷启动 / 单捷径增量 / 上层加事实跳过低层 | 1.04 ms / 837 µs / **34.4 µs** | 1.98 ms / 1.21 ms / **51.0 µs** | 2.31 ms / 1.47 ms / **58.9 µs** | 2.73 ms / 1.85 ms / **29.5 µs** |
+| **B4-off / on / explain** | 40 节点 SSSP + `SetUnion`（关闭 / 开启溯源 / 8 跳 `explain()`） | 722 µs / 897 µs / **5.85 µs** | 1.17 ms / 1.77 ms / **14.5 µs** | 1.52 ms / 2.09 ms / **22.7 µs** | 1.67 ms / 2.55 ms / **22.7 µs** |
+| **B5-shred** | 200 组件 CycloneDX SBOM `load_json_str_shred` + 漏洞传播 | **349.67 µs** | 724.89 µs | 990.85 µs | 916.32 µs |
+| **B5-rowview / typed** | 1,000 行混合 `Int32`/`Int64`：`RowView/FromRow` vs JSON `query_typed` | **77.3 µs** vs 326 µs（**4.2×**） | **134 µs** vs 861 µs（**6.4×**） | **226 µs** vs 1.17 ms（**5.2×**） | **315 µs** vs 1.15 ms（**3.6×**） |
+
+> **增量与加宽等价性说明**：非加宽层在 `add_fact` 后执行真正的半朴素增量收敛，并跳过未受影响低层（`B3b-3` 加速 30×–92×）。由于 Cousot 加宽跨轮不满足结合律，含可加宽格（`Interval` 或带 `widen` 的自定义格）的递归层在上游变更时会自动触发整层及下游传递重算，以保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` 严格等价。
+
+**Release Wasm 产物体积**（完整调用引擎 + `validate_program` + `FromRow` + Why-Provenance + JSON 桥接 + `ShredSpec` + `load_json_doc`，0 `BigInt`/`quickcheck` 泄露）：
+- `wasm-gc --release --strip`：**405.8 KB raw / 152.3 KB gzip**
+- `wasm --release --strip`：**480.1 KB raw / 202.0 KB gzip**
 
 ---
 
 ## 本地验证
 
 ```bash
-# datalog/lattice 零警告严格检查（含 proof-enabled 与 laws.mbtp）
+# 全三包零警告严格检查 + mooncakes.io 打包清单干跑
 moon check --package-path datalog/lattice --deny-warn
+moon -C datalog check --deny-warn
+moon check --package-path test --deny-warn
+moon -C datalog package --list
 
-# 四端全量测试（涵盖 datalog 白盒单测与 test/ 黑盒及回归套件）
+# 四端全量测试（83 项：白盒 Oracle/VbC/双通路等价 + 黑盒 T01–T15 杀手场景）
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
 moon test --target native
+
+# 四端 Release 性能基准复现（B1–B5）
+moon bench --release --target wasm-gc
+moon bench --release --target js
+moon bench --release --target wasm
+moon bench --release --target native
 
 # Python 异构真值与 CI 单测 + 仓库卫生门禁（UTF-8/LF、禁止产物、密钥与本机路径泄露扫描）
 python -m unittest tests/test_oracle_sqlite.py tests/test_cursor_grok_runner.py -v
