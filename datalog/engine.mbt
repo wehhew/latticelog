@@ -111,6 +111,7 @@ pub struct RunStats {
   priv index_entries : Int32
   priv arena_cells : Int32
   priv string_bytes : Int32
+  priv proof_nodes : Int32
 }
 
 ///|
@@ -153,6 +154,12 @@ pub fn RunStats::arena_cells(self : RunStats) -> Int32 {
 /// Current total UTF-16 bytes of interned strings.
 pub fn RunStats::string_bytes(self : RunStats) -> Int32 {
   self.string_bytes
+}
+
+///|
+/// Current live provenance proof nodes stored in `ProofArena` (`0` when disabled).
+pub fn RunStats::proof_nodes(self : RunStats) -> Int32 {
+  self.proof_nodes
 }
 
 ///|
@@ -364,6 +371,7 @@ priv struct StagedTable {
   total_cols : Int32
   lat_kind : LatticeKind?
   rows : Array[FixedArray[ValId]]
+  proofs : Array[Int32]
   mut slots : FixedArray[Int32]
   mut mask : Int32
 }
@@ -376,6 +384,7 @@ fn new_staged_table(tbl : Table) -> StagedTable {
     total_cols: tbl.cols.length(),
     lat_kind: tbl.lat_kind,
     rows: [],
+    proofs: [],
     slots: [],
     mask: -1,
   }
@@ -384,6 +393,7 @@ fn new_staged_table(tbl : Table) -> StagedTable {
 ///|
 fn StagedTable::clear(self : StagedTable) -> Unit {
   self.rows.clear()
+  self.proofs.clear()
   self.slots = []
   self.mask = -1
 }
@@ -437,13 +447,38 @@ fn StagedTable::find_key(self : StagedTable, row : FixedArray[ValId]) -> Int32 {
 }
 
 ///|
-fn StagedTable::insert_new(self : StagedTable, row : FixedArray[ValId]) -> Unit {
+fn StagedTable::check_can_insert(
+  self : StagedTable,
+  max_index_entries : Int32,
+) -> Unit raise DatalogError {
+  if self.key_arity == 0 || self.slots.length() == 0 {
+    return
+  }
+  let next_len = self.rows.length() + 1
+  let cap = self.slots.length()
+  if next_len >= cap - (cap >> 2) && cap >= MAX_SLOT_CAP {
+    raise DatalogError::resource_limit("max_index_entries", max_index_entries)
+  }
+}
+
+///|
+fn StagedTable::insert_new(
+  self : StagedTable,
+  row : FixedArray[ValId],
+  proof_id : Int32,
+  has_proofs : Bool,
+  max_index_entries : Int32,
+) -> Unit raise DatalogError {
+  self.check_can_insert(max_index_entries)
   let cp = FixedArray::make(self.total_cols, val_bottom)
   for c = 0; c < self.total_cols; c = c + 1 {
     cp.unsafe_set(c, row.unsafe_get(c))
   }
   let idx = self.rows.length()
   self.rows.push(cp)
+  if has_proofs {
+    self.proofs.push(proof_id)
+  }
   if self.key_arity == 0 {
     return
   }
@@ -454,8 +489,7 @@ fn StagedTable::insert_new(self : StagedTable, row : FixedArray[ValId]) -> Unit 
   }
   let cap = self.slots.length()
   if next_len >= cap - (cap >> 2) {
-    let new_cap = if cap < MAX_SLOT_CAP { cap * 2 } else { cap }
-    self.rebuild_slots(new_cap)
+    self.rebuild_slots(cap * 2)
     return
   }
   let h = hash_valids_fixed(cp, self.key_arity)
@@ -474,16 +508,18 @@ priv struct EvalCtx {
   rule : CompiledRule
   agg_caches : Array[LazyGroupCache]
   staged_by_rel : Array[StagedTable?]
+  staged_list : Array[StagedTable]
   matched_tids : FixedArray[Int32]
   agg_counts : FixedArray[Int32]
   row_buf : FixedArray[ValId]
+  enable_provenance : Bool
   mut staged_novel : Int32
 }
 
 ///|
 /// Production Lattice Datalog execution engine supporting stratified negation,
 /// Soufflé-style aggregates, monotone lattice recursion, delayed widening,
-/// incremental `add_fact` / `retract`, and Wasm32 hard resource budgets.
+/// incremental `add_fact` / `retract`, why-provenance, JSON bridge, and Wasm32 budgets.
 pub struct Engine {
   priv config : EngineConfig
   priv mut vt : ValTable
@@ -502,7 +538,8 @@ pub struct Engine {
   priv mut stratum_has_widen : Array[Bool]
   priv mut global_epoch : Int32
   priv mut total_facts : Int32
-  priv mut proof_nodes_used : Int32
+  priv proofs : ProofArena
+  priv mut next_json_node_id : Int64
   priv mut aborted : Bool
   priv mut pre_run_snap : ValTableSnapshot
   priv mut last_iterations : Int32
@@ -533,7 +570,8 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
     stratum_has_widen: [],
     global_epoch: 0,
     total_facts: 0,
-    proof_nodes_used: 0,
+    proofs: new_proof_arena(config.max_proof_nodes),
+    next_json_node_id: 0L,
     aborted: false,
     pre_run_snap: snap,
     last_iterations: 0,
@@ -556,18 +594,168 @@ fn Engine::next_epoch(self : Engine) -> Int32 {
 }
 
 ///|
-fn Engine::charge_proof_node(self : Engine) -> Unit raise DatalogError {
+/// Releases a table's rows/pages/indexes and accounts for invalidated proof roots.
+fn Engine::clear_table_release(self : Engine, rid : Int32) -> Unit {
+  let tbl = self.tables[rid]
+  let old_len = tbl.clear_release(self.vt, self.idx_budget)
+  self.total_facts -= old_len
+  if tbl.has_proofs && old_len > 0 {
+    self.proofs.dead_hint += old_len
+  }
+}
+
+///|
+fn Engine::compact_proofs(
+  self : Engine,
+  extra_staged : Array[StagedTable]?,
+) -> Unit {
   if !self.config.enable_provenance {
     return
   }
-  let next = self.proof_nodes_used + 1
-  if next > self.config.max_proof_nodes || next < self.proof_nodes_used {
+  compact_proof_arena(self.proofs, self.tables, extra_staged)
+}
+
+///|
+/// Reserve-before-read guard: guarantees at least `need` slots exist in `self.proofs`
+/// BEFORE callers read any `Table.proofs` / `StagedTable.proofs` IDs, compacting
+/// on demand so subsequent `alloc_unchecked` calls never dangle local `ProofNodeId`s.
+fn Engine::ensure_proof_capacity(
+  self : Engine,
+  need : Int32,
+  extra_staged : Array[StagedTable]?,
+) -> Unit raise DatalogError {
+  if !self.config.enable_provenance || need <= 0 {
+    return
+  }
+  if self.proofs.has_room(need) {
+    return
+  }
+  self.compact_proofs(extra_staged)
+  if !self.proofs.has_room(need) {
     raise DatalogError::resource_limit(
       "max_proof_nodes",
       self.config.max_proof_nodes,
     )
   }
-  self.proof_nodes_used = next
+}
+
+///|
+fn snap_key_slice(row : ArrayView[ValId], klen : Int32) -> FixedArray[ValId] {
+  FixedArray::makei(klen, i => row[i])
+}
+
+///|
+fn snap_key_fixed(row : FixedArray[ValId], klen : Int32) -> FixedArray[ValId] {
+  FixedArray::makei(klen, i => row.unsafe_get(i))
+}
+
+///|
+fn Engine::alloc_edb_proof_unchecked(
+  self : Engine,
+  rid : Int32,
+  row : ArrayView[ValId],
+  klen : Int32,
+  is_lat : Bool,
+  ep : Int32,
+) -> Int32 {
+  let key = snap_key_slice(row, klen)
+  let val : ValId? = if is_lat { Some(row[klen]) } else { None }
+  self.proofs.alloc_unchecked(EdbFact(rel_id=rid, key~, val~, epoch=ep))
+}
+
+///|
+/// Allocates `NegatedAbsence` nodes + `RuleDerivation` node via infallible `alloc_unchecked`.
+/// Caller MUST have invoked `ensure_proof_capacity(rule.neg_specs.length() + 1 + extra, ...)` first!
+fn Engine::alloc_rule_derivation_unchecked(
+  self : Engine,
+  head_rel_id : Int32,
+  row : FixedArray[ValId],
+  regs : FixedArray[ValId],
+  ctx : EvalCtx,
+) -> Int32 {
+  let rule = ctx.rule
+  let tbl = self.tables[head_rel_id]
+  let klen = tbl.key_arity
+  let head_key = snap_key_fixed(row, klen)
+  let head_val : ValId? = if tbl.lat_kind is Some(_) {
+    Some(row.unsafe_get(klen))
+  } else {
+    None
+  }
+  let premises = FixedArray::makei(rule.pos_count, i => {
+    let ptbl = self.tables[rule.pos_rel_ids.unsafe_get(i)]
+    ptbl.proofs.get(ctx.matched_tids.unsafe_get(i))
+  })
+  let negations = FixedArray::makei(rule.neg_specs.length(), i => {
+    let ns = rule.neg_specs.unsafe_get(i)
+    let ntbl = self.tables[ns.rel_id]
+    let key_pattern = FixedArray::makei(ns.key_pat_regs.length(), c => {
+      let r = ns.key_pat_regs.unsafe_get(c)
+      if r >= 0 {
+        Some(regs.unsafe_get(r))
+      } else {
+        None
+      }
+    })
+    let val_pattern : ValId? = if ns.val_pat_reg >= 0 {
+      Some(regs.unsafe_get(ns.val_pat_reg))
+    } else {
+      None
+    }
+    let reason : NegReason = if !ns.is_lat || !ns.all_keys_bound {
+      AbsentInStratum
+    } else {
+      let tid = ntbl.pk_lookup_regs(regs, ns.key_pat_regs)
+      if tid < 0 {
+        BottomValue
+      } else {
+        let actual = ntbl.cols.unsafe_get(ntbl.key_arity).get(tid)
+        let expected = match val_pattern {
+          Some(v) => v
+          None =>
+            abort(
+              "internal invariant violated: NegAtom matched lat row without val pattern",
+            )
+        }
+        ValueMismatch(expected~, actual~)
+      }
+    }
+    let neg_ep = self.strata[ns.stratum].last_seen_epoch
+    self.proofs.alloc_unchecked(
+      NegatedAbsence(
+        rel_id=ns.rel_id,
+        key_pattern~,
+        val_pattern~,
+        stratum=ns.stratum,
+        epoch=neg_ep,
+        reason~,
+      ),
+    )
+  })
+  let aggregates = FixedArray::makei(rule.agg_specs.length(), i => {
+    let aspec = rule.agg_specs.unsafe_get(i)
+    let group_key = FixedArray::makei(aspec.group_regs.length(), j => {
+      regs.unsafe_get(aspec.group_regs.unsafe_get(j))
+    })
+    {
+      op: aspec.op,
+      rel_id: aspec.rel_id,
+      group_key,
+      matched_count: ctx.agg_counts.unsafe_get(aspec.agg_idx),
+      result: regs.unsafe_get(aspec.dst_reg),
+    }
+  })
+  self.proofs.alloc_unchecked(
+    RuleDerivation(
+      rule_id=rule.rule_id,
+      head_rel_id~,
+      head_key~,
+      head_val~,
+      premises~,
+      negations~,
+      aggregates~,
+    ),
+  )
 }
 
 ///|
@@ -661,6 +849,7 @@ pub fn Engine::stats(self : Engine) -> RunStats {
     index_entries: self.idx_budget.used_entries,
     arena_cells: self.vt.total_arena_cells(),
     string_bytes: self.vt.string_bytes,
+    proof_nodes: self.proofs.len(),
   }
 }
 
@@ -826,7 +1015,9 @@ pub fn Engine::load_program(
 
   // Pre-flight exact budget calculation + eager lattice joins (catch errors BEFORE commit)
   let per_rel_added_edb = Array::make(new_rel_count, 0)
+  let per_rel_added_edb_rows = Array::make(new_rel_count, 0)
   let per_rel_added_pks = Array::make(new_rel_count, 0)
+  let mut pre_proof_needed = 0
   let batch_edb_seen : Array[StagedTable] = Array::makei(new_rel_count, rid => {
     let sch = checked.schemas[rid]
     let w = sch.key_cols.length() + (if sch.lattice is Some(_) { 1 } else { 0 })
@@ -836,6 +1027,7 @@ pub fn Engine::load_program(
       total_cols: w,
       lat_kind: None,
       rows: [],
+      proofs: [],
       slots: [],
       mask: -1,
     }
@@ -854,6 +1046,7 @@ pub fn Engine::load_program(
       total_cols: w,
       lat_kind: lk,
       rows: [],
+      proofs: [],
       slots: [],
       mask: -1,
     }
@@ -881,7 +1074,13 @@ pub fn Engine::load_program(
       !in_existing_edb &&
       batch_edb_seen[rid].find_key(row_fixed) < 0 {
       per_rel_added_edb[rid] += if row.length() > 0 { row.length() } else { 1 }
-      batch_edb_seen[rid].insert_new(row_fixed)
+      per_rel_added_edb_rows[rid] += 1
+      batch_edb_seen[rid].insert_new(
+        row_fixed,
+        -1,
+        false,
+        self.idx_budget.max_entries,
+      )
     }
 
     let is_pure_rel_after = is_pure_after && sch.lattice is None
@@ -907,8 +1106,16 @@ pub fn Engine::load_program(
       match sch.lattice {
         None =>
           if existing_tid < 0 && sidx < 0 {
-            batch_pk_seen[rid].insert_new(row_fixed)
+            batch_pk_seen[rid].insert_new(
+              row_fixed,
+              -1,
+              false,
+              self.idx_budget.max_entries,
+            )
             per_rel_added_pks[rid] += 1
+            if self.config.enable_provenance {
+              pre_proof_needed += 1
+            }
           }
         Some((_, lk)) => {
           let cand = row[klen]
@@ -921,19 +1128,42 @@ pub fn Engine::load_program(
               self.vt,
               self.custom_lattices,
             )
-            batch_pk_seen[rid].rows[sidx].unsafe_set(klen, merged)
+            if merged != prev {
+              batch_pk_seen[rid].rows[sidx].unsafe_set(klen, merged)
+              if self.config.enable_provenance {
+                pre_proof_needed += if merged == cand { 1 } else { 2 }
+              }
+            }
           } else {
             let init_v = if existing_tid >= 0 {
               let old_v = self.tables[rid].cols
                 .unsafe_get(klen)
                 .get(existing_tid)
-              lattice_join_vid(lk, old_v, cand, self.vt, self.custom_lattices)
+              let merged = lattice_join_vid(
+                lk,
+                old_v,
+                cand,
+                self.vt,
+                self.custom_lattices,
+              )
+              if merged != old_v && self.config.enable_provenance {
+                pre_proof_needed += if merged == cand { 1 } else { 2 }
+              }
+              merged
             } else {
               per_rel_added_pks[rid] += 1
+              if self.config.enable_provenance {
+                pre_proof_needed += 1
+              }
               cand
             }
             row_fixed.unsafe_set(klen, init_v)
-            batch_pk_seen[rid].insert_new(row_fixed)
+            batch_pk_seen[rid].insert_new(
+              row_fixed,
+              -1,
+              false,
+              self.idx_budget.max_entries,
+            )
           }
         }
       }
@@ -946,6 +1176,7 @@ pub fn Engine::load_program(
   let mut freed_ext = 0
   let mut freed_idx = 0
   let mut freed_facts = 0
+  let max_edb_fit = MAX_SLOT_CAP - (MAX_SLOT_CAP >> 2) - 1
   for rid = 0; rid < old_rel_count; rid = rid + 1 {
     let tbl = self.tables[rid]
     if topology_changed {
@@ -957,13 +1188,36 @@ pub fn Engine::load_program(
       if tbl.is_pure_edb && tbl.lat_kind is None {
         let ec = if tbl.cols.length() > 0 { tbl.cols.length() } else { 1 }
         pre_ext_needed += tbl.len * ec
+        if tbl.cols.length() > 0 &&
+          tbl.len + per_rel_added_edb_rows[rid] > max_edb_fit {
+          raise DatalogError::resource_limit(
+            "max_arena_cells",
+            self.vt.max_arena_cells,
+          )
+        }
       }
       freed_ext += tbl.row_cap * tbl.col_count_for_arena()
       freed_idx += tbl.pk_slots.length()
       freed_facts += tbl.len
     }
+    if per_rel_added_edb_rows[rid] > 0 {
+      if tbl.edb is Some(edb) {
+        edb.check_can_insert(per_rel_added_edb_rows[rid], self.vt)
+      }
+    }
   }
   for rid = 0; rid < new_rel_count; rid = rid + 1 {
+    if rid >= old_rel_count && per_rel_added_edb_rows[rid] > 0 {
+      let sch = checked.schemas[rid]
+      let w = sch.key_cols.length() +
+        (if sch.lattice is Some(_) { 1 } else { 0 })
+      if w > 0 && per_rel_added_edb_rows[rid] > max_edb_fit {
+        raise DatalogError::resource_limit(
+          "max_arena_cells",
+          self.vt.max_arena_cells,
+        )
+      }
+    }
     pre_ext_needed += per_rel_added_edb[rid]
     let add_pks = per_rel_added_pks[rid]
     if add_pks > 0 {
@@ -983,7 +1237,8 @@ pub fn Engine::load_program(
       let arena_cols = klen +
         (if lat_k is Some(_) { 1 } else { 0 }) +
         1 +
-        (if self.lattice_has_widen(lat_k) { 1 } else { 0 })
+        (if self.lattice_has_widen(lat_k) { 1 } else { 0 }) +
+        (if self.config.enable_provenance { 1 } else { 0 })
       if target_cap > cur_cap {
         pre_ext_needed += (target_cap - cur_cap) * arena_cols
       }
@@ -1003,6 +1258,26 @@ pub fn Engine::load_program(
   }
   if self.total_facts - freed_facts + pre_net_facts > self.config.max_facts {
     raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+  }
+  if self.config.enable_provenance &&
+    pre_proof_needed > 0 &&
+    !self.proofs.has_room(pre_proof_needed) {
+    let skip_rel = Array::make(old_rel_count, false)
+    if rules_added {
+      for rid = 0; rid < old_rel_count; rid = rid + 1 {
+        if has_rule_head[rid] {
+          skip_rel[rid] = true
+        }
+      }
+    }
+    let surviving = count_surviving_proofs(self.proofs, self.tables, skip_rel)
+    let total_after = surviving + pre_proof_needed
+    if total_after < surviving || total_after > self.config.max_proof_nodes {
+      raise DatalogError::resource_limit(
+        "max_proof_nodes",
+        self.config.max_proof_nodes,
+      )
+    }
   }
 
   // Phase 4: Infallible commit (all validations, joins, and budget checks already passed!)
@@ -1050,8 +1325,7 @@ pub fn Engine::load_program(
         if has_rule_head[rid] {
           let tbl = self.tables[rid]
           tbl.is_pure_edb = false
-          let old_len = tbl.clear_release(self.vt, self.idx_budget)
-          self.total_facts -= old_len
+          self.clear_table_release(rid)
         }
       }
       for pair in promoted_snaps {
@@ -1078,6 +1352,7 @@ pub fn Engine::load_program(
         sch.key_cols.length(),
         lat_k,
         self.lattice_has_widen(lat_k),
+        self.config.enable_provenance,
         !has_rule_head[rid],
       )
       self.tables.push(tbl)
@@ -1142,6 +1417,13 @@ pub fn Engine::load_program(
     self.stratum_has_widen = next_has_widen
   }
 
+  // Realize reclaimed proof slots from cleared rule-headed tables BEFORE inserting new facts (infallible Phase 4)
+  if self.config.enable_provenance &&
+    pre_proof_needed > 0 &&
+    !self.proofs.has_room(pre_proof_needed) {
+    self.compact_proofs(None)
+  }
+
   // Insert evaluated ground facts into `edb` and (when live & not needs_recompute) live `Table`
   if eval_facts.length() > 0 {
     let cp = self.compiled.unwrap()
@@ -1160,26 +1442,72 @@ pub fn Engine::load_program(
         match tbl.lat_kind {
           None =>
             if tbl.pk_lookup_vals(row) < 0 {
-              ignore(tbl.insert_new_row(row, ep, self.vt, self.idx_budget))
+              let pid = if tbl.has_proofs {
+                self.alloc_edb_proof_unchecked(
+                  rid,
+                  row,
+                  tbl.key_arity,
+                  false,
+                  ep,
+                )
+              } else {
+                -1
+              }
+              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
               self.total_facts += 1
               edb_novel = true
             }
           Some(lk) => {
             let existing_tid = tbl.pk_lookup_vals(row)
             if existing_tid < 0 {
-              ignore(tbl.insert_new_row(row, ep, self.vt, self.idx_budget))
+              let pid = if tbl.has_proofs {
+                self.alloc_edb_proof_unchecked(
+                  rid,
+                  row,
+                  tbl.key_arity,
+                  true,
+                  ep,
+                )
+              } else {
+                -1
+              }
+              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
               self.total_facts += 1
             } else {
-              let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+              let klen = tbl.key_arity
+              let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
+              let cand = row[klen]
               let merged = lattice_join_vid(
                 lk,
                 old_v,
-                row[tbl.key_arity],
+                cand,
                 self.vt,
                 self.custom_lattices,
               )
               if merged != old_v {
-                tbl.overwrite_lat_val(existing_tid, merged, ep, 0)
+                let new_pid = if tbl.has_proofs {
+                  let old_pid = tbl.proofs.get(existing_tid)
+                  let edb_pid = self.alloc_edb_proof_unchecked(
+                    rid, row, klen, true, ep,
+                  )
+                  if merged == cand {
+                    self.proofs.dead_hint += 1
+                    edb_pid
+                  } else {
+                    self.proofs.alloc_unchecked(
+                      LatticeJoin(
+                        rel_id=rid,
+                        key=snap_key_slice(row, klen),
+                        val=merged,
+                        prev_id=old_pid,
+                        contrib_id=edb_pid,
+                      ),
+                    )
+                  }
+                } else {
+                  -1
+                }
+                tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
               }
             }
           }
@@ -1265,11 +1593,13 @@ pub fn Engine::add_fact(
   }
 
   // Atomic budget pre-checks BEFORE any mutation
-  let mut need_ext = match tbl.edb {
-    Some(edb) => edb.entry_cells()
-    None => 0
+  let mut need_ext = 0
+  if tbl.edb is Some(edb) {
+    edb.check_can_insert(1, self.vt)
+    need_ext = edb.entry_cells()
   }
   let mut need_idx = 0
+  let mut need_proofs = 0
   if need_new_live_row {
     if self.total_facts + 1 > self.config.max_facts {
       raise DatalogError::resource_limit("max_facts", self.config.max_facts)
@@ -1283,12 +1613,24 @@ pub fn Engine::add_fact(
         need_idx = req_cap - tbl.pk_slots.length()
       }
     }
+    if tbl.has_proofs {
+      need_proofs = 1
+    }
+  } else if pre_joined is Some(merged) && tbl.has_proofs {
+    let existing_tid = tbl.pk_lookup_vals(row)
+    let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+    if merged != old_v {
+      need_proofs = if merged == row[tbl.key_arity] { 1 } else { 2 }
+    }
   }
   if need_ext > 0 {
     self.vt.check_ext_budget(need_ext)
   }
   if need_idx > 0 {
     self.idx_budget.check_delta(need_idx)
+  }
+  if need_proofs > 0 {
+    self.ensure_proof_capacity(need_proofs, None)
   }
 
   // Infallible commit
@@ -1298,18 +1640,327 @@ pub fn Engine::add_fact(
   if will_live {
     let ep = self.next_epoch()
     if need_new_live_row {
-      ignore(tbl.insert_new_row(row, ep, self.vt, self.idx_budget))
+      let pid = if tbl.has_proofs {
+        self.alloc_edb_proof_unchecked(
+          rid,
+          row,
+          tbl.key_arity,
+          tbl.lat_kind is Some(_),
+          ep,
+        )
+      } else {
+        -1
+      }
+      ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
       self.total_facts += 1
     } else if pre_joined is Some(merged) {
       let existing_tid = tbl.pk_lookup_vals(row)
-      let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+      let klen = tbl.key_arity
+      let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
       if merged != old_v {
-        tbl.overwrite_lat_val(existing_tid, merged, ep, 0)
+        let new_pid = if tbl.has_proofs {
+          let old_pid = tbl.proofs.get(existing_tid)
+          let edb_pid = self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
+          if merged == row[klen] {
+            self.proofs.dead_hint += 1
+            edb_pid
+          } else {
+            self.proofs.alloc_unchecked(
+              LatticeJoin(
+                rel_id=rid,
+                key=snap_key_slice(row, klen),
+                val=merged,
+                prev_id=old_pid,
+                contrib_id=edb_pid,
+              ),
+            )
+          }
+        } else {
+          -1
+        }
+        tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
       }
     }
   }
   self.propagate_dirty_from_add(s)
   true
+}
+
+///|
+/// Atomically commits a pre-interned multi-relation EDB batch (used by JSON loaders).
+///
+/// Pre-checks all budgets (`max_facts`, `max_arena_cells`, `max_index_entries`,
+/// `max_proof_nodes`, `EdbStore` `MAX_SLOT_CAP`) and executes custom lattice joins
+/// BEFORE mutating any table, returning the count of newly added EDB rows.
+fn Engine::commit_fact_batch(
+  self : Engine,
+  batch : Array[(Int32, Array[ValId])],
+) -> Int32 raise DatalogError {
+  if batch.length() == 0 {
+    return 0
+  }
+  let cp = self.compiled.unwrap()
+  let touched_rids : Array[Int32] = []
+  let rid_to_slot : Map[Int32, Int32] = Map([])
+  let edb_seen : Array[StagedTable] = []
+  let pk_seen : Array[StagedTable] = []
+  let add_edb_cells : Array[Int32] = []
+  let add_edb_rows : Array[Int32] = []
+  let add_pks : Array[Int32] = []
+
+  let get_slot = fn(rid : Int32) -> Int32 {
+    match rid_to_slot.get(rid) {
+      Some(slot) => slot
+      None => {
+        let slot = touched_rids.length()
+        rid_to_slot[rid] = slot
+        touched_rids.push(rid)
+        let tbl = self.tables[rid]
+        let w = tbl.cols.length()
+        edb_seen.push({
+          rel_id: rid,
+          key_arity: w,
+          total_cols: w,
+          lat_kind: None,
+          rows: [],
+          proofs: [],
+          slots: [],
+          mask: -1,
+        })
+        pk_seen.push(new_staged_table(tbl))
+        add_edb_cells.push(0)
+        add_edb_rows.push(0)
+        add_pks.push(0)
+        slot
+      }
+    }
+  }
+
+  let mut pre_proof_needed = 0
+  let mut added_count = 0
+  for pair in batch {
+    let (rid, row) = pair
+    let slot = get_slot(rid)
+    let tbl = self.tables[rid]
+    let klen = tbl.key_arity
+    let row_fixed = FixedArray::makei(row.length(), i => row[i])
+    let s = cp.checked.rel_stratum[rid]
+
+    let in_existing_edb = match tbl.edb {
+      Some(edb) => edb.contains(row)
+      None => tbl.pk_lookup_vals(row) >= 0
+    }
+    if !in_existing_edb && edb_seen[slot].find_key(row_fixed) < 0 {
+      edb_seen[slot].insert_new(
+        row_fixed,
+        -1,
+        false,
+        self.idx_budget.max_entries,
+      )
+      added_count += 1
+      if tbl.edb is Some(edb) {
+        add_edb_cells[slot] += edb.entry_cells()
+        add_edb_rows[slot] += 1
+      }
+    }
+
+    let will_live = tbl.edb is None ||
+      (!self.strata[s].needs_recompute && !self.stratum_has_widen[s])
+    if will_live {
+      let existing_tid = tbl.pk_lookup_vals(row)
+      let sidx = pk_seen[slot].find_key(row_fixed)
+      match tbl.lat_kind {
+        None =>
+          if existing_tid < 0 && sidx < 0 {
+            pk_seen[slot].insert_new(
+              row_fixed,
+              -1,
+              false,
+              self.idx_budget.max_entries,
+            )
+            add_pks[slot] += 1
+            if tbl.has_proofs {
+              pre_proof_needed += 1
+            }
+          }
+        Some(lk) => {
+          let cand = row[klen]
+          if sidx >= 0 {
+            let prev = pk_seen[slot].rows[sidx].unsafe_get(klen)
+            let merged = lattice_join_vid(
+              lk,
+              prev,
+              cand,
+              self.vt,
+              self.custom_lattices,
+            )
+            if merged != prev {
+              pk_seen[slot].rows[sidx].unsafe_set(klen, merged)
+              if tbl.has_proofs {
+                pre_proof_needed += if merged == cand { 1 } else { 2 }
+              }
+            }
+          } else {
+            let init_v = if existing_tid >= 0 {
+              let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
+              let merged = lattice_join_vid(
+                lk,
+                old_v,
+                cand,
+                self.vt,
+                self.custom_lattices,
+              )
+              if merged != old_v && tbl.has_proofs {
+                pre_proof_needed += if merged == cand { 1 } else { 2 }
+              }
+              merged
+            } else {
+              add_pks[slot] += 1
+              if tbl.has_proofs {
+                pre_proof_needed += 1
+              }
+              cand
+            }
+            row_fixed.unsafe_set(klen, init_v)
+            pk_seen[slot].insert_new(
+              row_fixed,
+              -1,
+              false,
+              self.idx_budget.max_entries,
+            )
+          }
+        }
+      }
+    }
+  }
+  if added_count == 0 {
+    return 0
+  }
+
+  // Atomic budget pre-checks BEFORE any table mutation
+  let mut pre_ext = 0
+  let mut pre_idx = 0
+  let mut pre_facts = 0
+  for slot = 0; slot < touched_rids.length(); slot = slot + 1 {
+    let rid = touched_rids[slot]
+    let tbl = self.tables[rid]
+    if add_edb_rows[slot] > 0 {
+      if tbl.edb is Some(edb) {
+        edb.check_can_insert(add_edb_rows[slot], self.vt)
+      }
+      pre_ext += add_edb_cells[slot]
+    }
+    let ap = add_pks[slot]
+    if ap > 0 {
+      pre_facts += ap
+      let target_len = tbl.len + ap
+      let target_cap = compute_paged_cap_for(target_len)
+      if target_cap > tbl.row_cap {
+        pre_ext += (target_cap - tbl.row_cap) * tbl.col_count_for_arena()
+      }
+      if tbl.key_arity > 0 {
+        let target_pk = needed_pow2_cap(target_len, self.idx_budget)
+        if target_pk > tbl.pk_slots.length() {
+          pre_idx += target_pk - tbl.pk_slots.length()
+        }
+      }
+    }
+  }
+  if self.total_facts + pre_facts > self.config.max_facts {
+    raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+  }
+  if pre_ext > 0 {
+    self.vt.check_ext_budget(pre_ext)
+  }
+  if pre_idx > 0 {
+    self.idx_budget.check_delta(pre_idx)
+  }
+  if pre_proof_needed > 0 {
+    self.ensure_proof_capacity(pre_proof_needed, None)
+  }
+
+  // Infallible commit
+  let ep = self.next_epoch()
+  let dirty_strata : Map[Int32, Bool] = Map([])
+  for pair in batch {
+    let (rid, row) = pair
+    let tbl = self.tables[rid]
+    let s = cp.checked.rel_stratum[rid]
+    let mut edb_novel = false
+    match tbl.edb {
+      Some(edb) => edb_novel = edb.insert(row, self.vt)
+      None => ()
+    }
+    if tbl.edb is None ||
+      (!self.strata[s].needs_recompute && !self.stratum_has_widen[s]) {
+      match tbl.lat_kind {
+        None =>
+          if tbl.pk_lookup_vals(row) < 0 {
+            let pid = if tbl.has_proofs {
+              self.alloc_edb_proof_unchecked(rid, row, tbl.key_arity, false, ep)
+            } else {
+              -1
+            }
+            ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
+            self.total_facts += 1
+            edb_novel = true
+          }
+        Some(lk) => {
+          let existing_tid = tbl.pk_lookup_vals(row)
+          let klen = tbl.key_arity
+          if existing_tid < 0 {
+            let pid = if tbl.has_proofs {
+              self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
+            } else {
+              -1
+            }
+            ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
+            self.total_facts += 1
+          } else {
+            let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
+            let cand = row[klen]
+            let merged = lattice_join_vid(
+              lk,
+              old_v,
+              cand,
+              self.vt,
+              self.custom_lattices,
+            )
+            if merged != old_v {
+              let new_pid = if tbl.has_proofs {
+                let old_pid = tbl.proofs.get(existing_tid)
+                let edb_pid = self.alloc_edb_proof_unchecked(
+                  rid, row, klen, true, ep,
+                )
+                if merged == cand {
+                  self.proofs.dead_hint += 1
+                  edb_pid
+                } else {
+                  self.proofs.alloc_unchecked(
+                    LatticeJoin(
+                      rel_id=rid,
+                      key=snap_key_slice(row, klen),
+                      val=merged,
+                      prev_id=old_pid,
+                      contrib_id=edb_pid,
+                    ),
+                  )
+                }
+              } else {
+                -1
+              }
+              tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
+            }
+          }
+        }
+      }
+    }
+    if edb_novel {
+      dirty_strata[s] = true
+    }
+  }
+  dirty_strata.each((s, _) => self.propagate_dirty_from_add(s))
+  added_count
 }
 
 ///|
@@ -1374,6 +2025,9 @@ pub fn Engine::retract(
       }
       tbl.remove_tid(tid, self.vt, self.idx_budget)
       self.total_facts -= 1
+      if tbl.has_proofs {
+        self.proofs.dead_hint += 1
+      }
       self.mark_recompute_closure(s)
       true
     }
@@ -1420,6 +2074,9 @@ pub fn Engine::retract_key(
       }
       tbl.remove_tid(tid, self.vt, self.idx_budget)
       self.total_facts -= 1
+      if tbl.has_proofs {
+        self.proofs.dead_hint += 1
+      }
       self.mark_recompute_closure(s)
       true
     }
@@ -1428,11 +2085,13 @@ pub fn Engine::retract_key(
 
 ///|
 /// Clears all derived state, lattice live tables, and ALL secondary `FlatHashIndex`es
-/// while keeping EDB facts and compiled rules intact, unlocking `aborted` if set.
+/// while keeping EDB facts, pure-EDB `EdbFact` proofs, and compiled rules intact,
+/// unlocking `aborted` if set.
 ///
 /// Infallible (`-> Unit`): re-seeding is deferred to the next `run()`.
 pub fn Engine::clear_derived(self : Engine) -> Unit {
-  for tbl in self.tables {
+  for rid = 0; rid < self.tables.length(); rid = rid + 1 {
+    let tbl = self.tables[rid]
     if tbl.is_pure_edb && tbl.lat_kind is None {
       for idx in tbl.indexes {
         idx.clear_release(self.idx_budget)
@@ -1440,8 +2099,7 @@ pub fn Engine::clear_derived(self : Engine) -> Unit {
       tbl.delta_tids.clear()
       tbl.delta_epoch = -1
     } else {
-      let old_len = tbl.clear_release(self.vt, self.idx_budget)
-      self.total_facts -= old_len
+      self.clear_table_release(rid)
     }
   }
   for st in self.strata {
@@ -1452,18 +2110,21 @@ pub fn Engine::clear_derived(self : Engine) -> Unit {
       c.clear()
     }
   }
+  // Compact ProofArena BEFORE rolling back ValTable so only pre-run pure-EDB proofs survive
+  if self.config.enable_provenance {
+    self.compact_proofs(None)
+  }
   if self.aborted {
     self.vt.rollback_to(self.pre_run_snap)
     self.aborted = false
   }
-  self.proof_nodes_used = 0
   self.last_iterations = 0
   self.last_widening = 0
   self.last_strata_evaluated = 0
 }
 
 ///|
-/// Completely resets schemas, rules, tables, and allocates a fresh `ValTable`.
+/// Completely resets schemas, rules, tables, proof arena, and allocates a fresh `ValTable`.
 ///
 /// Preserves `EngineConfig` and registered custom lattices/functions; any previously
 /// escaped `RowView` instances retain their old `ValTable` reference safely.
@@ -1484,7 +2145,8 @@ pub fn Engine::reset(self : Engine) -> Unit {
   self.stratum_has_widen = []
   self.global_epoch = 0
   self.total_facts = 0
-  self.proof_nodes_used = 0
+  self.proofs.clear()
+  self.next_json_node_id = 0L
   self.aborted = false
   self.last_iterations = 0
   self.last_widening = 0
@@ -1530,13 +2192,14 @@ fn Engine::emit_head(
       }
     _ => ()
   }
-  self.stage_merge(head_rel_id, ctx)
+  self.stage_merge(head_rel_id, regs, ctx)
 }
 
 ///|
 fn Engine::stage_merge(
   self : Engine,
   head_rel_id : Int32,
+  regs : FixedArray[ValId],
   ctx : EvalCtx,
 ) -> Unit raise DatalogError {
   let tbl = self.tables[head_rel_id]
@@ -1554,21 +2217,34 @@ fn Engine::stage_merge(
       if self.total_facts + ctx.staged_novel + 1 > self.config.max_facts {
         raise DatalogError::resource_limit("max_facts", self.config.max_facts)
       }
-      self.charge_proof_node()
+      staged.check_can_insert(self.idx_budget.max_entries)
+      let pid = if ctx.enable_provenance {
+        let need = ctx.rule.neg_specs.length() + 1
+        self.ensure_proof_capacity(need, Some(ctx.staged_list))
+        self.alloc_rule_derivation_unchecked(head_rel_id, row, regs, ctx)
+      } else {
+        -1
+      }
       ctx.staged_novel += 1
-      staged.insert_new(row)
+      staged.insert_new(
+        row,
+        pid,
+        ctx.enable_provenance,
+        self.idx_budget.max_entries,
+      )
     }
     Some(lk) => {
-      let cand = row.unsafe_get(tbl.key_arity)
+      let klen = tbl.key_arity
+      let cand = row.unsafe_get(klen)
       if existing_tid >= 0 {
-        let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+        let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
         if lattice_leq_vid(lk, cand, old_v, self.vt, self.custom_lattices) {
           return
         }
       }
       let sidx = staged.find_key(row)
       if sidx >= 0 {
-        let prev = staged.rows[sidx].unsafe_get(tbl.key_arity)
+        let prev = staged.rows[sidx].unsafe_get(klen)
         let merged = lattice_join_vid(
           lk,
           prev,
@@ -1576,10 +2252,35 @@ fn Engine::stage_merge(
           self.vt,
           self.custom_lattices,
         )
-        if merged != prev {
-          self.charge_proof_node()
-          staged.rows[sidx].unsafe_set(tbl.key_arity, merged)
+        if merged == prev {
+          return
         }
+        if ctx.enable_provenance {
+          let need = ctx.rule.neg_specs.length() +
+            1 +
+            (if merged == cand { 0 } else { 1 })
+          self.ensure_proof_capacity(need, Some(ctx.staged_list))
+          let prev_pid = staged.proofs[sidx]
+          let deriv_pid = self.alloc_rule_derivation_unchecked(
+            head_rel_id, row, regs, ctx,
+          )
+          if merged == cand {
+            self.proofs.dead_hint += 1
+            staged.proofs[sidx] = deriv_pid
+          } else {
+            let join_pid = self.proofs.alloc_unchecked(
+              LatticeJoin(
+                rel_id=head_rel_id,
+                key=snap_key_fixed(row, klen),
+                val=merged,
+                prev_id=prev_pid,
+                contrib_id=deriv_pid,
+              ),
+            )
+            staged.proofs[sidx] = join_pid
+          }
+        }
+        staged.rows[sidx].unsafe_set(klen, merged)
       } else {
         if existing_tid < 0 {
           if self.total_facts + ctx.staged_novel + 1 > self.config.max_facts {
@@ -1588,10 +2289,24 @@ fn Engine::stage_merge(
               self.config.max_facts,
             )
           }
+        }
+        staged.check_can_insert(self.idx_budget.max_entries)
+        let deriv_pid = if ctx.enable_provenance {
+          let need = ctx.rule.neg_specs.length() + 1
+          self.ensure_proof_capacity(need, Some(ctx.staged_list))
+          self.alloc_rule_derivation_unchecked(head_rel_id, row, regs, ctx)
+        } else {
+          -1
+        }
+        if existing_tid < 0 {
           ctx.staged_novel += 1
         }
-        self.charge_proof_node()
-        staged.insert_new(row)
+        staged.insert_new(
+          row,
+          deriv_pid,
+          ctx.enable_provenance,
+          self.idx_budget.max_entries,
+        )
       }
     }
   }
@@ -1772,6 +2487,7 @@ fn Engine::exec_ops(
           intra_eq,
           regs,
           self.vt,
+          self.idx_budget.max_entries,
         )
         ctx.agg_counts.unsafe_set(agg_idx, cnt)
         match outcome {
@@ -1828,8 +2544,7 @@ fn Engine::clear_and_reseed_stratum(
     if tbl.is_pure_edb && tbl.lat_kind is None {
       continue
     }
-    let old_len = tbl.clear_release(self.vt, self.idx_budget)
-    self.total_facts -= old_len
+    self.clear_table_release(rid)
   }
   let mut seeded_any = false
   let mut ep = 0
@@ -1853,11 +2568,23 @@ fn Engine::clear_and_reseed_stratum(
                   self.config.max_facts,
                 )
               }
-              self.charge_proof_node()
-              ignore(tbl.insert_new_row(row, ep, self.vt, self.idx_budget))
+              let pid = if tbl.has_proofs {
+                self.ensure_proof_capacity(1, None)
+                self.alloc_edb_proof_unchecked(
+                  rid,
+                  row,
+                  tbl.key_arity,
+                  false,
+                  ep,
+                )
+              } else {
+                -1
+              }
+              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
               self.total_facts += 1
             }
           Some(lk) => {
+            let klen = tbl.key_arity
             let existing_tid = tbl.pk_lookup_vals(row)
             if existing_tid < 0 {
               if self.total_facts + 1 > self.config.max_facts {
@@ -1866,21 +2593,50 @@ fn Engine::clear_and_reseed_stratum(
                   self.config.max_facts,
                 )
               }
-              self.charge_proof_node()
-              ignore(tbl.insert_new_row(row, ep, self.vt, self.idx_budget))
+              let pid = if tbl.has_proofs {
+                self.ensure_proof_capacity(1, None)
+                self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
+              } else {
+                -1
+              }
+              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
               self.total_facts += 1
             } else {
-              let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+              let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
+              let cand = row.unsafe_get(klen)
               let merged = lattice_join_vid(
                 lk,
                 old_v,
-                row.unsafe_get(tbl.key_arity),
+                cand,
                 self.vt,
                 self.custom_lattices,
               )
               if merged != old_v {
-                self.charge_proof_node()
-                tbl.overwrite_lat_val(existing_tid, merged, ep, 0)
+                let new_pid = if tbl.has_proofs {
+                  let need = if merged == cand { 1 } else { 2 }
+                  self.ensure_proof_capacity(need, None)
+                  let old_pid = tbl.proofs.get(existing_tid)
+                  let edb_pid = self.alloc_edb_proof_unchecked(
+                    rid, row, klen, true, ep,
+                  )
+                  if merged == cand {
+                    self.proofs.dead_hint += 1
+                    edb_pid
+                  } else {
+                    self.proofs.alloc_unchecked(
+                      LatticeJoin(
+                        rel_id=rid,
+                        key=snap_key_fixed(row, klen),
+                        val=merged,
+                        prev_id=old_pid,
+                        contrib_id=edb_pid,
+                      ),
+                    )
+                  }
+                } else {
+                  -1
+                }
+                tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
               }
             }
           }
@@ -1925,11 +2681,20 @@ fn Engine::commit_staged_round(
     let tbl = self.tables[st.rel_id]
     match st.lat_kind {
       None =>
-        for row in st.rows {
+        for ri = 0; ri < st.rows.length(); ri = ri + 1 {
+          let row = st.rows[ri]
           if tbl.pk_lookup_vals(row) < 0 {
+            let pid = if tbl.has_proofs {
+              let p = st.proofs[ri]
+              st.proofs[ri] = -1
+              p
+            } else {
+              -1
+            }
             let tid = tbl.insert_new_row(
               row,
               round_ep,
+              pid,
               self.vt,
               self.idx_budget,
             )
@@ -1937,16 +2702,29 @@ fn Engine::commit_staged_round(
             tbl.delta_tids.push(tid)
             tbl.delta_epoch = round_ep
             changed = true
+          } else if tbl.has_proofs {
+            st.proofs[ri] = -1
+            self.proofs.dead_hint += 1
           }
         }
-      Some(lk) =>
-        for row in st.rows {
-          let cand = row.unsafe_get(tbl.key_arity)
+      Some(lk) => {
+        let klen = tbl.key_arity
+        for ri = 0; ri < st.rows.length(); ri = ri + 1 {
+          let row = st.rows[ri]
+          let cand = row.unsafe_get(klen)
           let existing_tid = tbl.pk_lookup_vals(row)
           if existing_tid < 0 {
+            let pid = if tbl.has_proofs {
+              let p = st.proofs[ri]
+              st.proofs[ri] = -1
+              p
+            } else {
+              -1
+            }
             let tid = tbl.insert_new_row(
               row,
               round_ep,
+              pid,
               self.vt,
               self.idx_budget,
             )
@@ -1955,7 +2733,7 @@ fn Engine::commit_staged_round(
             tbl.delta_epoch = round_ep
             changed = true
           } else {
-            let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+            let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
             let joined = lattice_join_vid(
               lk,
               old_v,
@@ -1989,15 +2767,65 @@ fn Engine::commit_staged_round(
               } else {
                 joined
               }
-              tbl.overwrite_lat_val(existing_tid, final_v, round_ep, next_up)
+              let new_pid = if tbl.has_proofs {
+                let was_widened = final_v != joined
+                let need = if was_widened || joined != cand { 1 } else { 0 }
+                self.ensure_proof_capacity(need, Some(staged_list))
+                let old_pid = tbl.proofs.get(existing_tid)
+                let cand_pid = st.proofs[ri]
+                st.proofs[ri] = -1
+                if was_widened {
+                  self.proofs.alloc_unchecked(
+                    Widened(
+                      rel_id=tbl.id,
+                      key=snap_key_fixed(row, klen),
+                      prev_id=old_pid,
+                      trigger_id=cand_pid,
+                      prev_val=old_v,
+                      trigger_val=cand,
+                      joined_val=joined,
+                      widened_val=final_v,
+                      upgrades_count=next_up,
+                      threshold_k=self.config.widen_delay,
+                    ),
+                  )
+                } else if joined == cand {
+                  self.proofs.dead_hint += 1
+                  cand_pid
+                } else {
+                  self.proofs.alloc_unchecked(
+                    LatticeJoin(
+                      rel_id=tbl.id,
+                      key=snap_key_fixed(row, klen),
+                      val=joined,
+                      prev_id=old_pid,
+                      contrib_id=cand_pid,
+                    ),
+                  )
+                }
+              } else {
+                -1
+              }
+              tbl.overwrite_lat_val(
+                existing_tid, final_v, round_ep, next_up, new_pid,
+              )
               tbl.delta_tids.push(existing_tid)
               tbl.delta_epoch = round_ep
               changed = true
+            } else if tbl.has_proofs {
+              st.proofs[ri] = -1
+              self.proofs.dead_hint += 1
             }
           }
         }
+      }
     }
     st.clear()
+  }
+  if self.config.enable_provenance &&
+    self.proofs.len() >= self.proofs.next_gc_at &&
+    self.proofs.dead_hint > self.proofs.len() / 2 {
+    self.compact_proofs(None)
   }
   (changed, round_ep)
 }
@@ -2007,16 +2835,18 @@ fn Engine::run_stratum(
   self : Engine,
   cp : CompiledProgram,
   s : Int32,
-) -> Unit raise DatalogError {
+) -> Bool raise DatalogError {
   // Re-seed BEFORE the 0-rule skip so 0-rule pure-EDB `lat` retracts re-seed properly!
+  let mut did_recompute = false
   if self.strata[s].needs_recompute {
     self.clear_and_reseed_stratum(cp, s)
+    did_recompute = true
   }
   let rule_ids = cp.checked.strata_rules[s]
   if rule_ids.length() == 0 {
     self.strata[s].initialized = true
     self.strata[s].last_seen_epoch = self.global_epoch
-    return
+    return did_recompute
   }
 
   // Unified Round 1 window: `(0, seen]` / `(seen, frozen_limit]` / `(0, frozen_limit]`
@@ -2048,7 +2878,7 @@ fn Engine::run_stratum(
     }
     if !any_active {
       self.strata[s].last_seen_epoch = self.global_epoch
-      return
+      return did_recompute
     }
   }
 
@@ -2117,9 +2947,11 @@ fn Engine::run_stratum(
         rule,
         agg_caches,
         staged_by_rel,
+        staged_list,
         matched_tids: FixedArray::make(rule.pos_count, -1),
         agg_counts: FixedArray::make(rule.agg_count, 0),
         row_buf: FixedArray::make(head_width, val_bottom),
+        enable_provenance: self.config.enable_provenance,
         staged_novel: staged_novel_round,
       }
       if rule.pos_count == 0 {
@@ -2167,6 +2999,7 @@ fn Engine::run_stratum(
   }
   self.strata[s].initialized = true
   self.strata[s].last_seen_epoch = self.global_epoch
+  did_recompute
 }
 
 ///|
@@ -2184,8 +3017,23 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
     Some(cp) => {
       self.pre_run_snap = self.vt.snapshot()
       self.aborted = true
+      let mut any_recomputed = false
       for s = 0; s < cp.checked.strata_rels.length(); s = s + 1 {
-        self.run_stratum(cp, s)
+        if self.run_stratum(cp, s) {
+          any_recomputed = true
+        }
+      }
+      if self.config.enable_provenance &&
+        self.proofs.dead_hint > 0 &&
+        (
+          any_recomputed ||
+          self.proofs.len() <= 4096 ||
+          (
+            self.proofs.len() >= self.proofs.next_gc_at &&
+            self.proofs.dead_hint > self.proofs.len() / 2
+          )
+        ) {
+        self.compact_proofs(None)
       }
       self.aborted = false
       self.stats()
@@ -2273,4 +3121,57 @@ pub fn[T : FromRow] Engine::query_typed_rows(
   let out : Array[T] = []
   self.query_rows(rel, rv => out.push(T::from_row(rv)))
   out
+}
+
+///|
+/// Exports a flat deduplicated JSON Why-Provenance DAG (`{ version: 1, root, nodes }`)
+/// explaining why `(rel, key)` is currently derived, or `None` if `key` is absent.
+///
+/// Requires `EngineConfig::new(enable_provenance=true)` (otherwise raises `ProvenanceDisabled`).
+/// For 0-key relations or lattices pass `key = []`.
+pub fn Engine::explain(
+  self : Engine,
+  rel : String,
+  key : ArrayView[Value],
+) -> Json? raise DatalogError {
+  self.ensure_not_aborted()
+  if !self.config.enable_provenance {
+    raise DatalogError::make(
+      ProvenanceDisabled,
+      "provenance tracking is disabled on this engine",
+      hint="Construct the engine with `EngineConfig::new(enable_provenance=true)` to enable `explain()`.",
+    )
+  }
+  let rid = match self.name_to_id.get(rel) {
+    Some(id) => id
+    None =>
+      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
+  }
+  let tbl = self.tables[rid]
+  if key.length() != tbl.key_arity {
+    raise DatalogError::type_mismatch(
+      "key arity mismatch for `\{rel}`: expected \{tbl.key_arity}, got \{key.length()}",
+    )
+  }
+  let ids = match self.lookup_values_readonly(key) {
+    Some(xs) => xs
+    None => return None
+  }
+  let tid = tbl.pk_lookup_vals(ids)
+  if tid < 0 {
+    return None
+  }
+  let rules = match self.compiled {
+    Some(cp) => cp.rules
+    None => []
+  }
+  Some(
+    export_proof_dag_json(
+      self.proofs,
+      tbl.proofs.get(tid),
+      self.vt,
+      self.schemas,
+      rules,
+    ),
+  )
 }

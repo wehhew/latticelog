@@ -61,12 +61,21 @@ pub struct Engine {
 }
 pub fn Engine::add_fact(Self, String, ArrayView[Value]) -> Bool raise DatalogError
 pub fn Engine::clear_derived(Self) -> Unit
+pub fn Engine::explain(Self, String, ArrayView[Value]) -> @json.Json? raise DatalogError
 pub fn Engine::explain_plan(Self) -> PlanSummary
 pub fn Engine::is_aborted(Self) -> Bool
+pub fn Engine::load_json_doc(Self, @json.Json, prefix? : String, max_depth? : Int32) -> Int64 raise DatalogError
+pub fn Engine::load_json_rows(Self, String, @json.Json, strict_keys? : Bool) -> Int32 raise DatalogError
+pub fn Engine::load_json_shred(Self, @json.Json, ShredSpec) -> Int32 raise DatalogError
+pub fn Engine::load_json_str_doc(Self, StringView, prefix? : String, max_depth? : Int32) -> Int64 raise DatalogError
+pub fn Engine::load_json_str_rows(Self, String, StringView, strict_keys? : Bool) -> Int32 raise DatalogError
+pub fn Engine::load_json_str_shred(Self, StringView, ShredSpec) -> Int32 raise DatalogError
 pub fn Engine::load_program(Self, StringView) -> Unit raise DatalogError
 pub fn Engine::new(config? : EngineConfig) -> Self
 pub fn Engine::query(Self, String) -> Array[Array[Value]] raise DatalogError
+pub fn Engine::query_json(Self, String, int_encoding? : JsonIntEncoding, col_encodings? : Map[String, JsonIntEncoding]) -> @json.Json raise DatalogError
 pub fn Engine::query_rows(Self, String, (RowView) -> Unit raise DatalogError) -> Unit raise DatalogError
+pub fn[T : @json.FromJson] Engine::query_typed(Self, String, int_encoding? : JsonIntEncoding, col_encodings? : Map[String, JsonIntEncoding]) -> Array[T] raise DatalogError
 pub fn[T : FromRow] Engine::query_typed_rows(Self, String) -> Array[T] raise DatalogError
 pub fn Engine::register_fn(Self, String, Int32, is_monotone? : Bool, (ArrayView[Value]) -> Value raise DatalogError) -> Unit raise DatalogError
 pub fn Engine::register_lattice(Self, String, LatticeOps) -> Unit raise DatalogError
@@ -111,8 +120,16 @@ pub(all) enum ErrorKind {
   InvalidLatticeResult
   ResourceLimitExceeded
   EngineAborted
+  ProvenanceDisabled
 }
 pub fn ErrorKind::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum JsonIntEncoding {
+  AsString
+  AsNumber
+}
+pub fn JsonIntEncoding::equal(Self, Self) -> Bool
 
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum LatticeKind {
@@ -173,10 +190,41 @@ pub struct RunStats {
 pub fn RunStats::arena_cells(Self) -> Int32
 pub fn RunStats::index_entries(Self) -> Int32
 pub fn RunStats::iterations(Self) -> Int32
+pub fn RunStats::proof_nodes(Self) -> Int32
 pub fn RunStats::strata_evaluated(Self) -> Int32
 pub fn RunStats::string_bytes(Self) -> Int32
 pub fn RunStats::total_facts(Self) -> Int32
 pub fn RunStats::widening_applied(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShredExpr {
+  SelfVal
+  Field(String)
+  Path(Array[String])
+  Ctx(String)
+  Const(Value)
+}
+pub fn ShredExpr::equal(Self, Self) -> Bool
+
+pub struct ShredRule {
+  // private fields
+}
+pub fn ShredRule::new(path? : ArrayView[ShredStep], rel? : String, cols? : ArrayView[ShredExpr], bind? : ArrayView[(String, ShredExpr)], children? : ArrayView[Self], optional? : Bool) -> Self
+
+pub struct ShredSpec {
+  // private fields
+}
+pub fn ShredSpec::new(ArrayView[ShredRule], max_depth? : Int32) -> Self
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum ShredStep {
+  Field(String)
+  Index(Int32)
+  EachElem
+  EachElemIndexed(String)
+  EachEntry(String)
+}
+pub fn ShredStep::equal(Self, Self) -> Bool
 
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct Span {
