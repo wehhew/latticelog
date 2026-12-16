@@ -1227,14 +1227,7 @@ fn Engine::validate_shred_spec(
           )
         }
       Some(rname) => {
-        let rid = match self.name_to_id.get(rname) {
-          Some(id) => id
-          None =>
-            raise DatalogError::make(
-              UnknownRelation,
-              "unknown relation `\{rname}` in ShredRule",
-            )
-        }
+        let rid = self.resolve_rel_id(rname, context="in ShredRule")
         let expected_w = self.tables[rid].cols.length()
         if rule.cols.length() != expected_w {
           raise DatalogError::type_mismatch(
@@ -1313,11 +1306,7 @@ pub fn Engine::load_json_rows(
   strict_keys~ : Bool = false,
 ) -> Int32 raise DatalogError {
   self.ensure_not_aborted()
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   guard rows is Array(arr) else {
     raise DatalogError::make(
       InvalidJson,
@@ -1398,11 +1387,7 @@ pub fn Engine::query_json(
   col_encodings? : Map[String, JsonIntEncoding],
 ) -> Json raise DatalogError {
   self.ensure_not_aborted()
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let (names, encs) = self.resolve_col_encodings(
     rid, int_encoding, col_encodings,
   )
@@ -1432,11 +1417,7 @@ pub fn[T : @json.FromJson] Engine::query_typed(
   col_encodings? : Map[String, JsonIntEncoding],
 ) -> Array[T] raise DatalogError {
   self.ensure_not_aborted()
-  let rid = match self.name_to_id.get(rel) {
-    Some(id) => id
-    None =>
-      raise DatalogError::make(UnknownRelation, "unknown relation `\{rel}`")
-  }
+  let rid = self.resolve_rel_id(rel)
   let (names, encs) = self.resolve_col_encodings(
     rid, int_encoding, col_encodings,
   )
