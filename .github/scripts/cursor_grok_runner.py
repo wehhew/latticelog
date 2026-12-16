@@ -25,6 +25,7 @@ from dataclasses import dataclass
 
 CANONICAL_REPO = "wehhew/latticelog"
 CANONICAL_OWNER = "wehhew"
+DEFAULT_ALLOWED_USERS: tuple[str, ...] = (CANONICAL_OWNER,)
 CANONICAL_URL = f"https://github.com/{CANONICAL_REPO}"
 API_ROOT = "https://api.github.com"
 ALLOWED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -118,16 +119,19 @@ class Trigger:
     pr_draft: bool = False
     pr_author_association: str = ""
     pr_author_type: str = ""
+    pr_author_login: str = ""
     issue_number: str = ""
     issue_title: str = ""
     issue_body: str = ""
     issue_labels: tuple[str, ...] = ()
     issue_author_association: str = ""
+    issue_author_login: str = ""
     issue_is_pr: bool = False
     comment_id: str = ""
     comment_body: str = ""
     comment_association: str = ""
     comment_user_type: str = ""
+    comment_user_login: str = ""
     comment_path: str = ""
     comment_line: str = ""
     comment_diff: str = ""
@@ -256,6 +260,44 @@ def has_work_label(names: tuple[str, ...] | list[str]) -> bool:
 
 def same_person(left: str, right: str) -> bool:
     return bool(left) and left.casefold() == right.casefold()
+
+
+def allowed_users(raw: str | None = None) -> frozenset[str]:
+    """Return the lowercased fixed GitHub login allowlist.
+
+    Always includes `DEFAULT_ALLOWED_USERS` (`wehhew`) and optionally expands
+    with comma-separated logins from `GROK_ALLOWED_USERS`.
+    """
+    users = {login.casefold() for login in DEFAULT_ALLOWED_USERS}
+    extra = env("GROK_ALLOWED_USERS") if raw is None else raw
+    for part in extra.split(","):
+        login = part.strip()
+        if not login:
+            continue
+        if not LOGIN_RE.fullmatch(login):
+            raise Die("ERROR: GROK_ALLOWED_USERS contains an invalid GitHub login.")
+        users.add(login.casefold())
+    return frozenset(users)
+
+
+def user_allowed(login: str, allowlist: frozenset[str] | None = None) -> bool:
+    cleaned = (login or "").strip()
+    if not cleaned:
+        return False
+    chosen = allowed_users() if allowlist is None else allowlist
+    return cleaned.casefold() in chosen
+
+
+def assert_allowed_user(
+    kind: str,
+    login: str,
+    allowlist: frozenset[str] | None = None,
+) -> None:
+    if not user_allowed(login, allowlist):
+        raise Die(
+            f"ERROR: {kind} {login or '(empty)'} is not in the fixed grok allowlist. "
+            "Refusing to launch."
+        )
 
 
 def association_allowed(value: str) -> bool:
@@ -516,7 +558,9 @@ def pr_checkout_allowed(is_cross: bool) -> None:
 def route(trigger: Trigger, permission_lookup) -> str:
     if trigger.repo and trigger.repo != CANONICAL_REPO:
         raise Die(f"ERROR: this workflow only runs for {CANONICAL_REPO}.")
+    allowlist = allowed_users()
     if trigger.event_name == "workflow_dispatch":
+        assert_allowed_user("workflow dispatcher", trigger.actor, allowlist)
         mode = (trigger.input_mode or "custom").strip()
         if mode not in MODES:
             raise Die(f"ERROR: unsupported workflow_dispatch mode {mode!r}.")
@@ -532,12 +576,16 @@ def route(trigger: Trigger, permission_lookup) -> str:
         if trigger.pr_fork or trigger.pr_head_repo != CANONICAL_REPO:
             raise Die("ERROR: refusing a fork or cross-repository pull request.")
         assert_association("pull request author", trigger.pr_author_association)
+        assert_allowed_user("event actor", trigger.actor, allowlist)
+        assert_allowed_user("pull request author", trigger.pr_author_login, allowlist)
         return "review-pr"
     if trigger.event_name in {"issue_comment", "pull_request_review_comment"}:
         if trigger.action != "created":
             raise Die(f"ERROR: unsupported comment action {trigger.action!r}.")
         assert_not_bot(trigger.sender_type, trigger.comment_user_type)
         assert_association("commenter", trigger.comment_association)
+        assert_allowed_user("event actor", trigger.actor, allowlist)
+        assert_allowed_user("commenter", trigger.comment_user_login, allowlist)
         if not has_trigger(trigger.comment_body):
             raise Skip("Comment does not contain /grok or /grok娘. Skipping.")
         if trigger.event_name == "pull_request_review_comment":
@@ -555,10 +603,13 @@ def route(trigger: Trigger, permission_lookup) -> str:
             if not has_work_label(trigger.issue_labels):
                 raise Skip("Opened issue has no todo or agent:grok label. Skipping.")
             assert_association("issue author", trigger.issue_author_association)
+            assert_allowed_user("event actor", trigger.actor, allowlist)
+            assert_allowed_user("issue author", trigger.issue_author_login, allowlist)
             return "todo-issue"
         if trigger.action == "labeled":
             if not is_work_label(trigger.label_name):
                 raise Skip(f"Label {trigger.label_name!r} is not todo or agent:grok. Skipping.")
+            assert_allowed_user("labeler", trigger.actor, allowlist)
             if same_person(trigger.actor, CANONICAL_OWNER):
                 print("labeler association=OWNER")
                 return "todo-issue"
@@ -789,6 +840,7 @@ def _apply_pull_request(fields: dict, pr: dict) -> None:
             "pr_draft": bool(pr.get("draft")),
             "pr_author_association": _string(pr.get("author_association")),
             "pr_author_type": _string(user.get("type")),
+            "pr_author_login": _string(user.get("login")),
             "issue_is_pr": True,
         }
     )
@@ -796,6 +848,7 @@ def _apply_pull_request(fields: dict, pr: dict) -> None:
 
 def _apply_issue(fields: dict, issue: dict) -> None:
     number = clean_number(issue.get("number"))
+    user = _mapping(issue.get("user"))
     fields.update(
         {
             "issue_number": number,
@@ -803,6 +856,7 @@ def _apply_issue(fields: dict, issue: dict) -> None:
             "issue_body": _string(issue.get("body")),
             "issue_labels": _label_names(issue),
             "issue_author_association": _string(issue.get("author_association")),
+            "issue_author_login": _string(user.get("login")),
             "issue_is_pr": isinstance(issue.get("pull_request"), dict),
         }
     )
@@ -816,12 +870,14 @@ def _apply_comment(fields: dict, comment: dict) -> None:
     line = comment.get("line")
     if line is None:
         line = comment.get("original_line")
+    user = _mapping(comment.get("user"))
     fields.update(
         {
             "comment_id": clean_number(comment.get("id")),
             "comment_body": _string(comment.get("body")),
             "comment_association": _string(comment.get("author_association")),
-            "comment_user_type": _string(_mapping(comment.get("user")).get("type")),
+            "comment_user_type": _string(user.get("type")),
+            "comment_user_login": _string(user.get("login")),
             "comment_path": _string(comment.get("path")),
             "comment_line": "" if line is None else str(line),
             "comment_diff": _string(comment.get("diff_hunk")),

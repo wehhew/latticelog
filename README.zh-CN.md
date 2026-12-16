@@ -5,6 +5,7 @@
 > 纯 **MoonBit 1.0** 实现的现代 **Lattice Datalog** 推理引擎——零外部依赖、四端确定性（`wasm-gc` / `wasm` / `js` / `native`），内置 Flix/Ascent 风格统一提升格、域索引 **E006** 单调性分层检查、平坦 **Why-Provenance JSON DAG**、零 JSON 中转的 **`RowView`/`FromRow`** 与无损 **JSON 事实桥接**。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/zh/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
 

@@ -67,148 +67,172 @@ jobs:
     name: 运行 grok
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # pull_request：跳过 draft、fork、他仓和 Bot，PR 作者须为 OWNER/MEMBER/COLLABORATOR。
-    # issues labeled 的触发者没有 author_association，关联身份在 Python 里用
-    # collaborators API 核对。评论触发词由下面的大小写枚举做预过滤，Python 再判一次。
+    # 固定白名单双重拦截（YAML if 预过滤 + Python runner 二次硬校验）：
+    # 默认仅允许 wehhew；可通过仓库 Variable `GROK_ALLOWED_USERS`（逗号分隔的 GitHub 用户名）扩展固定名单。
+    # pull_request：跳过 draft、fork、他仓和 Bot，且触发者与 PR 作者都必须在固定白名单内。
+    # issues labeled 的触发者须在固定白名单内，且非 owner 须经 collaborators API 核对。
+    # 评论触发词由下面的大小写枚举做预过滤，Python 再判一次。
     if: |
-      github.event_name == 'workflow_dispatch' ||
+      github.actor != '' &&
       (
-        github.event_name == 'pull_request' &&
-        github.event.pull_request.draft == false &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.head.repo.fork == false &&
-        github.event.sender.type != 'Bot' &&
-        github.event.pull_request.user.type != 'Bot' &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
-      ) ||
+        contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(',{0},', github.actor)) ||
+        contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(', {0},', github.actor))
+      ) &&
       (
-        (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
-        github.event.action == 'created' &&
-        github.event.sender.type != 'Bot' &&
-        github.event.comment.user.type != 'Bot' &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+        github.event_name == 'workflow_dispatch' ||
         (
-          contains((github.event.comment.body || ''), '/grok') ||
-          contains((github.event.comment.body || ''), '/Grok') ||
-          contains((github.event.comment.body || ''), '/gRok') ||
-          contains((github.event.comment.body || ''), '/GRok') ||
-          contains((github.event.comment.body || ''), '/grOk') ||
-          contains((github.event.comment.body || ''), '/GrOk') ||
-          contains((github.event.comment.body || ''), '/gROk') ||
-          contains((github.event.comment.body || ''), '/GROk') ||
-          contains((github.event.comment.body || ''), '/groK') ||
-          contains((github.event.comment.body || ''), '/GroK') ||
-          contains((github.event.comment.body || ''), '/gRoK') ||
-          contains((github.event.comment.body || ''), '/GRoK') ||
-          contains((github.event.comment.body || ''), '/grOK') ||
-          contains((github.event.comment.body || ''), '/GrOK') ||
-          contains((github.event.comment.body || ''), '/gROK') ||
-          contains((github.event.comment.body || ''), '/GROK') ||
-          contains((github.event.comment.body || ''), '/grok娘') ||
-          contains((github.event.comment.body || ''), '/Grok娘') ||
-          contains((github.event.comment.body || ''), '/gRok娘') ||
-          contains((github.event.comment.body || ''), '/GRok娘') ||
-          contains((github.event.comment.body || ''), '/grOk娘') ||
-          contains((github.event.comment.body || ''), '/GrOk娘') ||
-          contains((github.event.comment.body || ''), '/gROk娘') ||
-          contains((github.event.comment.body || ''), '/GROk娘') ||
-          contains((github.event.comment.body || ''), '/groK娘') ||
-          contains((github.event.comment.body || ''), '/GroK娘') ||
-          contains((github.event.comment.body || ''), '/gRoK娘') ||
-          contains((github.event.comment.body || ''), '/GRoK娘') ||
-          contains((github.event.comment.body || ''), '/grOK娘') ||
-          contains((github.event.comment.body || ''), '/GrOK娘') ||
-          contains((github.event.comment.body || ''), '/gROK娘') ||
-          contains((github.event.comment.body || ''), '/GROK娘')
-        )
-      ) ||
-      (
-        github.event_name == 'issues' &&
-        github.event.sender.type != 'Bot' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft == false &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.repo.fork == false &&
+          github.event.sender.type != 'Bot' &&
+          github.event.pull_request.user.type != 'Bot' &&
+          github.event.pull_request.user.login != '' &&
+          (
+            contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(',{0},', github.event.pull_request.user.login)) ||
+            contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(', {0},', github.event.pull_request.user.login))
+          ) &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+        ) ||
         (
+          (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
+          github.event.action == 'created' &&
+          github.event.sender.type != 'Bot' &&
+          github.event.comment.user.type != 'Bot' &&
+          github.event.comment.user.login != '' &&
           (
-            github.event.action == 'opened' &&
-            contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) &&
-            (
-              contains(github.event.issue.labels.*.name, 'todo') ||
-              contains(github.event.issue.labels.*.name, 'Todo') ||
-              contains(github.event.issue.labels.*.name, 'tOdo') ||
-              contains(github.event.issue.labels.*.name, 'TOdo') ||
-              contains(github.event.issue.labels.*.name, 'toDo') ||
-              contains(github.event.issue.labels.*.name, 'ToDo') ||
-              contains(github.event.issue.labels.*.name, 'tODo') ||
-              contains(github.event.issue.labels.*.name, 'TODo') ||
-              contains(github.event.issue.labels.*.name, 'todO') ||
-              contains(github.event.issue.labels.*.name, 'TodO') ||
-              contains(github.event.issue.labels.*.name, 'tOdO') ||
-              contains(github.event.issue.labels.*.name, 'TOdO') ||
-              contains(github.event.issue.labels.*.name, 'toDO') ||
-              contains(github.event.issue.labels.*.name, 'ToDO') ||
-              contains(github.event.issue.labels.*.name, 'tODO') ||
-              contains(github.event.issue.labels.*.name, 'TODO') ||
-              contains(github.event.issue.labels.*.name, 'agent:grok') ||
-              contains(github.event.issue.labels.*.name, 'agent:Grok') ||
-              contains(github.event.issue.labels.*.name, 'agent:gRok') ||
-              contains(github.event.issue.labels.*.name, 'agent:GRok') ||
-              contains(github.event.issue.labels.*.name, 'agent:grOk') ||
-              contains(github.event.issue.labels.*.name, 'agent:GrOk') ||
-              contains(github.event.issue.labels.*.name, 'agent:gROk') ||
-              contains(github.event.issue.labels.*.name, 'agent:GROk') ||
-              contains(github.event.issue.labels.*.name, 'agent:groK') ||
-              contains(github.event.issue.labels.*.name, 'agent:GroK') ||
-              contains(github.event.issue.labels.*.name, 'agent:gRoK') ||
-              contains(github.event.issue.labels.*.name, 'agent:GRoK') ||
-              contains(github.event.issue.labels.*.name, 'agent:grOK') ||
-              contains(github.event.issue.labels.*.name, 'agent:GrOK') ||
-              contains(github.event.issue.labels.*.name, 'agent:gROK') ||
-              contains(github.event.issue.labels.*.name, 'agent:GROK') ||
-              contains(github.event.issue.labels.*.name, 'Agent:grok') ||
-              contains(github.event.issue.labels.*.name, 'Agent:Grok') ||
-              contains(github.event.issue.labels.*.name, 'Agent:GROK') ||
-              contains(github.event.issue.labels.*.name, 'AGENT:grok') ||
-              contains(github.event.issue.labels.*.name, 'AGENT:GROK')
-            )
-          ) ||
+            contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(',{0},', github.event.comment.user.login)) ||
+            contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(', {0},', github.event.comment.user.login))
+          ) &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
           (
-            github.event.action == 'labeled' &&
+            contains((github.event.comment.body || ''), '/grok') ||
+            contains((github.event.comment.body || ''), '/Grok') ||
+            contains((github.event.comment.body || ''), '/gRok') ||
+            contains((github.event.comment.body || ''), '/GRok') ||
+            contains((github.event.comment.body || ''), '/grOk') ||
+            contains((github.event.comment.body || ''), '/GrOk') ||
+            contains((github.event.comment.body || ''), '/gROk') ||
+            contains((github.event.comment.body || ''), '/GROk') ||
+            contains((github.event.comment.body || ''), '/groK') ||
+            contains((github.event.comment.body || ''), '/GroK') ||
+            contains((github.event.comment.body || ''), '/gRoK') ||
+            contains((github.event.comment.body || ''), '/GRoK') ||
+            contains((github.event.comment.body || ''), '/grOK') ||
+            contains((github.event.comment.body || ''), '/GrOK') ||
+            contains((github.event.comment.body || ''), '/gROK') ||
+            contains((github.event.comment.body || ''), '/GROK') ||
+            contains((github.event.comment.body || ''), '/grok娘') ||
+            contains((github.event.comment.body || ''), '/Grok娘') ||
+            contains((github.event.comment.body || ''), '/gRok娘') ||
+            contains((github.event.comment.body || ''), '/GRok娘') ||
+            contains((github.event.comment.body || ''), '/grOk娘') ||
+            contains((github.event.comment.body || ''), '/GrOk娘') ||
+            contains((github.event.comment.body || ''), '/gROk娘') ||
+            contains((github.event.comment.body || ''), '/GROk娘') ||
+            contains((github.event.comment.body || ''), '/groK娘') ||
+            contains((github.event.comment.body || ''), '/GroK娘') ||
+            contains((github.event.comment.body || ''), '/gRoK娘') ||
+            contains((github.event.comment.body || ''), '/GRoK娘') ||
+            contains((github.event.comment.body || ''), '/grOK娘') ||
+            contains((github.event.comment.body || ''), '/GrOK娘') ||
+            contains((github.event.comment.body || ''), '/gROK娘') ||
+            contains((github.event.comment.body || ''), '/GROK娘')
+          )
+        ) ||
+        (
+          github.event_name == 'issues' &&
+          github.event.sender.type != 'Bot' &&
+          (
             (
-              github.event.label.name == 'todo' ||
-              github.event.label.name == 'Todo' ||
-              github.event.label.name == 'tOdo' ||
-              github.event.label.name == 'TOdo' ||
-              github.event.label.name == 'toDo' ||
-              github.event.label.name == 'ToDo' ||
-              github.event.label.name == 'tODo' ||
-              github.event.label.name == 'TODo' ||
-              github.event.label.name == 'todO' ||
-              github.event.label.name == 'TodO' ||
-              github.event.label.name == 'tOdO' ||
-              github.event.label.name == 'TOdO' ||
-              github.event.label.name == 'toDO' ||
-              github.event.label.name == 'ToDO' ||
-              github.event.label.name == 'tODO' ||
-              github.event.label.name == 'TODO' ||
-              github.event.label.name == 'agent:grok' ||
-              github.event.label.name == 'agent:Grok' ||
-              github.event.label.name == 'agent:gRok' ||
-              github.event.label.name == 'agent:GRok' ||
-              github.event.label.name == 'agent:grOk' ||
-              github.event.label.name == 'agent:GrOk' ||
-              github.event.label.name == 'agent:gROk' ||
-              github.event.label.name == 'agent:GROk' ||
-              github.event.label.name == 'agent:groK' ||
-              github.event.label.name == 'agent:GroK' ||
-              github.event.label.name == 'agent:gRoK' ||
-              github.event.label.name == 'agent:GRoK' ||
-              github.event.label.name == 'agent:grOK' ||
-              github.event.label.name == 'agent:GrOK' ||
-              github.event.label.name == 'agent:gROK' ||
-              github.event.label.name == 'agent:GROK' ||
-              github.event.label.name == 'Agent:grok' ||
-              github.event.label.name == 'Agent:Grok' ||
-              github.event.label.name == 'Agent:GROK' ||
-              github.event.label.name == 'AGENT:grok' ||
-              github.event.label.name == 'AGENT:GROK'
+              github.event.action == 'opened' &&
+              github.event.issue.user.login != '' &&
+              (
+                contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(',{0},', github.event.issue.user.login)) ||
+                contains(format(',wehhew,{0},', vars.GROK_ALLOWED_USERS || ''), format(', {0},', github.event.issue.user.login))
+              ) &&
+              contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) &&
+              (
+                contains(github.event.issue.labels.*.name, 'todo') ||
+                contains(github.event.issue.labels.*.name, 'Todo') ||
+                contains(github.event.issue.labels.*.name, 'tOdo') ||
+                contains(github.event.issue.labels.*.name, 'TOdo') ||
+                contains(github.event.issue.labels.*.name, 'toDo') ||
+                contains(github.event.issue.labels.*.name, 'ToDo') ||
+                contains(github.event.issue.labels.*.name, 'tODo') ||
+                contains(github.event.issue.labels.*.name, 'TODo') ||
+                contains(github.event.issue.labels.*.name, 'todO') ||
+                contains(github.event.issue.labels.*.name, 'TodO') ||
+                contains(github.event.issue.labels.*.name, 'tOdO') ||
+                contains(github.event.issue.labels.*.name, 'TOdO') ||
+                contains(github.event.issue.labels.*.name, 'toDO') ||
+                contains(github.event.issue.labels.*.name, 'ToDO') ||
+                contains(github.event.issue.labels.*.name, 'tODO') ||
+                contains(github.event.issue.labels.*.name, 'TODO') ||
+                contains(github.event.issue.labels.*.name, 'agent:grok') ||
+                contains(github.event.issue.labels.*.name, 'agent:Grok') ||
+                contains(github.event.issue.labels.*.name, 'agent:gRok') ||
+                contains(github.event.issue.labels.*.name, 'agent:GRok') ||
+                contains(github.event.issue.labels.*.name, 'agent:grOk') ||
+                contains(github.event.issue.labels.*.name, 'agent:GrOk') ||
+                contains(github.event.issue.labels.*.name, 'agent:gROk') ||
+                contains(github.event.issue.labels.*.name, 'agent:GROk') ||
+                contains(github.event.issue.labels.*.name, 'agent:groK') ||
+                contains(github.event.issue.labels.*.name, 'agent:GroK') ||
+                contains(github.event.issue.labels.*.name, 'agent:gRoK') ||
+                contains(github.event.issue.labels.*.name, 'agent:GRoK') ||
+                contains(github.event.issue.labels.*.name, 'agent:grOK') ||
+                contains(github.event.issue.labels.*.name, 'agent:GrOK') ||
+                contains(github.event.issue.labels.*.name, 'agent:gROK') ||
+                contains(github.event.issue.labels.*.name, 'agent:GROK') ||
+                contains(github.event.issue.labels.*.name, 'Agent:grok') ||
+                contains(github.event.issue.labels.*.name, 'Agent:Grok') ||
+                contains(github.event.issue.labels.*.name, 'Agent:GROK') ||
+                contains(github.event.issue.labels.*.name, 'AGENT:grok') ||
+                contains(github.event.issue.labels.*.name, 'AGENT:GROK')
+              )
+            ) ||
+            (
+              github.event.action == 'labeled' &&
+              (
+                github.event.label.name == 'todo' ||
+                github.event.label.name == 'Todo' ||
+                github.event.label.name == 'tOdo' ||
+                github.event.label.name == 'TOdo' ||
+                github.event.label.name == 'toDo' ||
+                github.event.label.name == 'ToDo' ||
+                github.event.label.name == 'tODo' ||
+                github.event.label.name == 'TODo' ||
+                github.event.label.name == 'todO' ||
+                github.event.label.name == 'TodO' ||
+                github.event.label.name == 'tOdO' ||
+                github.event.label.name == 'TOdO' ||
+                github.event.label.name == 'toDO' ||
+                github.event.label.name == 'ToDO' ||
+                github.event.label.name == 'tODO' ||
+                github.event.label.name == 'TODO' ||
+                github.event.label.name == 'agent:grok' ||
+                github.event.label.name == 'agent:Grok' ||
+                github.event.label.name == 'agent:gRok' ||
+                github.event.label.name == 'agent:GRok' ||
+                github.event.label.name == 'agent:grOk' ||
+                github.event.label.name == 'agent:GrOk' ||
+                github.event.label.name == 'agent:gROk' ||
+                github.event.label.name == 'agent:GROk' ||
+                github.event.label.name == 'agent:groK' ||
+                github.event.label.name == 'agent:GroK' ||
+                github.event.label.name == 'agent:gRoK' ||
+                github.event.label.name == 'agent:GRoK' ||
+                github.event.label.name == 'agent:grOK' ||
+                github.event.label.name == 'agent:GrOK' ||
+                github.event.label.name == 'agent:gROK' ||
+                github.event.label.name == 'agent:GROK' ||
+                github.event.label.name == 'Agent:grok' ||
+                github.event.label.name == 'Agent:Grok' ||
+                github.event.label.name == 'Agent:GROK' ||
+                github.event.label.name == 'AGENT:grok' ||
+                github.event.label.name == 'AGENT:GROK'
+              )
             )
           )
         )
@@ -225,6 +249,7 @@ jobs:
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           CURSOR_MODEL: ${{ vars.CURSOR_MODEL || 'auto' }}
+          GROK_ALLOWED_USERS: ${{ vars.GROK_ALLOWED_USERS || '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GROK_STATE_PATH: ${{ runner.temp }}/grok-state.json
@@ -270,6 +295,7 @@ jobs:
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           CURSOR_MODEL: ${{ vars.CURSOR_MODEL || 'auto' }}
+          GROK_ALLOWED_USERS: ${{ vars.GROK_ALLOWED_USERS || '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GROK_STATE_PATH: ${{ runner.temp }}/grok-state.json
