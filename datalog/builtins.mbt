@@ -1,0 +1,82 @@
+///|
+/// Returns the fixed arity of a built-in function, or `None` if not a built-in.
+fn lookup_builtin_arity(name : String) -> Int32? {
+  match name {
+    // Interval constructors & predicates
+    "iv" => Some(2)
+    "iv_point" => Some(1)
+    "iv_empty" => Some(0)
+    "iv_top" => Some(0)
+    "iv_lo_le" => Some(2)
+    "iv_hi_ge" => Some(2)
+    "iv_contains" => Some(2)
+    "iv_not_empty" => Some(1)
+    "iv_is_empty" => Some(1)
+    "iv_is_bounded" => Some(1)
+    "iv_lo" => Some(1)
+    "iv_hi" => Some(1)
+    "iv_add" => Some(2)
+    "iv_sub" => Some(2)
+    "iv_mul" => Some(2)
+    // Set ops
+    "union" => Some(2)
+    "intersect" => Some(2)
+    "diff" => Some(2)
+    "size" => Some(1)
+    // Flat constant-propagation ops
+    "is_top" => Some(1)
+    "flat" => Some(1)
+    "flat_unwrap" => Some(1)
+    "flat_add" => Some(2)
+    "flat_sub" => Some(2)
+    "flat_mul" => Some(2)
+    // Numeric & scalar helpers
+    "to_float" => Some(1)
+    "to_int" => Some(1)
+    "abs" => Some(1)
+    "min_val" => Some(2)
+    "max_val" => Some(2)
+    "str_len" => Some(1)
+    "str_concat" => Some(2)
+    "str_contains" => Some(2)
+    "str_starts_with" => Some(2)
+    _ => None
+  }
+}
+
+///|
+fn all_builtin_fn_names() -> Array[String] {
+  [
+    "iv", "iv_point", "iv_empty", "iv_top", "iv_lo_le", "iv_hi_ge", "iv_contains",
+    "iv_not_empty", "iv_is_empty", "iv_is_bounded", "iv_lo", "iv_hi", "iv_add", "iv_sub",
+    "iv_mul", "union", "intersect", "diff", "size", "is_top", "flat", "flat_unwrap",
+    "flat_add", "flat_sub", "flat_mul", "to_float", "to_int", "abs", "min_val", "max_val",
+    "str_len", "str_concat", "str_contains", "str_starts_with",
+  ]
+}
+
+///|
+fn expr_can_skip(expr : Expr) -> Bool {
+  match expr {
+    Call("flat_unwrap" | "iv_lo" | "iv_hi", _, _) => true
+    Call(_, args, _) => {
+      for a in args {
+        if expr_can_skip(a) {
+          return true
+        }
+      }
+      false
+    }
+    Unary(_, inner, _) => expr_can_skip(inner)
+    Binary(_, l, r, _) => expr_can_skip(l) || expr_can_skip(r)
+    LitSet(elems, _) => {
+      for e in elems {
+        if expr_can_skip(e) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}

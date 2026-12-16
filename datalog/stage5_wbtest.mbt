@@ -473,3 +473,55 @@ test "Stage 5 Aborted clear_derived retains pure-EDB proofs with zero dangling V
   assert_eq(eng.query("Boom"), [[Str("anchor_derived_tmp"), Int(5L)]])
   wb_verify_all_rows_explainable(eng, ["Keep", "Num", "Boom"])
 }
+
+///|
+/// Stage 7A regression (#25): cross-page 20-round zero-drift (`3 -> 1,203 -> 3`)
+/// with `enable_provenance=true`, verifying `proofs` SoA pages shrink in lockstep
+/// with `cols`/`epochs` and `ProofArena` compacts to exact fresh counts.
+test "Stage 7A: cross-page 20-round zero-drift with enable_provenance=true" {
+  let prog =
+    #|rel Edge(u: Int, v: Int, w: Int).
+    #|lat Dist(u: Int, v: Int; c: Min<Int>).
+    #|Edge(1, 2, 5). Edge(2, 3, 4). Edge(1, 3, 20).
+    #|Dist(u, v; w) :- Edge(u, v, w), u < 10.
+    #|Dist(u, z; d + w) :- Dist(u, v; d), Edge(v, z, w).
+  let fresh = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  fresh.load_program(prog)
+  let base = fresh.run()
+
+  let eng = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  eng.load_program(prog)
+  ignore(eng.run())
+
+  for _round = 0; _round < 20; _round = _round + 1 {
+    for i = 100; i < 1300; i = i + 1 {
+      assert_true(
+        eng.add_fact("Edge", [
+          Int(i.to_int64()),
+          Int((i + 1).to_int64()),
+          Int(1L),
+        ]),
+      )
+    }
+    assert_eq(eng.tables[0].row_cap, 2048)
+    assert_eq(eng.tables[0].proofs.pages.length(), 2)
+    ignore(eng.run())
+    for i = 100; i < 1300; i = i + 1 {
+      assert_true(
+        eng.retract("Edge", [
+          Int(i.to_int64()),
+          Int((i + 1).to_int64()),
+          Int(1L),
+        ]),
+      )
+    }
+    assert_eq(eng.tables[0].row_cap, 16)
+    assert_eq(eng.tables[0].proofs.pages.length(), 1)
+    let st = eng.run()
+    assert_eq(st.arena_cells(), base.arena_cells())
+    assert_eq(st.index_entries(), base.index_entries())
+    assert_eq(st.total_facts(), base.total_facts())
+    assert_eq(st.proof_nodes(), base.proof_nodes())
+  }
+  wb_verify_all_rows_explainable(eng, ["Edge", "Dist"])
+}
