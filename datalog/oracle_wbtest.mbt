@@ -13,6 +13,7 @@ priv struct OracleLatticeOps {
   join : (Value, Value) -> Value raise DatalogError
   leq : ((Value, Value) -> Bool raise DatalogError)?
   widen : ((Value, Value) -> Value raise DatalogError)?
+  narrow : ((Value, Value) -> Value raise DatalogError)?
 }
 
 ///|
@@ -21,6 +22,7 @@ priv struct OracleStats {
   mut max_stratum_rounds : Int32
   mut total_facts : Int32
   mut widening_applied : Int32
+  mut narrowing_applied : Int32
 }
 
 ///|
@@ -54,6 +56,8 @@ priv struct OracleRelTable {
 ///|
 priv struct RefOracle {
   widen_delay : Int32
+  narrow_iterations : Int32
+  widen_thresholds : Array[Int64]
   max_iterations : Int32
   schemas : Array[OracleRelDecl]
   name_to_idx : Map[String, Int32]
@@ -359,6 +363,9 @@ fn oracle_to_lattice_interval(
 
 ///|
 fn oracle_from_lattice_interval(iv : @lattice.Interval) -> Value {
+  if iv.is_bottom() {
+    abort("internal invariant violated: unexpected Interval::Bottom in RefOracle")
+  }
   if iv.is_empty() {
     IntervalEmpty
   } else {
@@ -544,19 +551,39 @@ fn oracle_lattice_has_widen(
 }
 
 ///|
+fn oracle_lattice_has_narrow(
+  kind : LatticeKind,
+  customs : Map[String, OracleLatticeOps],
+) -> Bool {
+  match kind {
+    Interval => true
+    Custom(name) =>
+      match customs.get(name) {
+        Some(ops) => ops.narrow is Some(_)
+        None => false
+      }
+    _ => false
+  }
+}
+
+///|
 fn oracle_lattice_widen(
   kind : LatticeKind,
   old : Value,
   joined : Value,
   customs : Map[String, OracleLatticeOps],
+  widen_thresholds : ArrayView[Int64],
 ) -> Value? raise DatalogError {
   match kind {
     Interval => {
       let ia = oracle_to_lattice_interval(old)
       let ib = oracle_to_lattice_interval(joined)
-      Some(
-        oracle_from_lattice_interval(@lattice.WideningLattice::widen(ia, ib)),
-      )
+      let widened = if widen_thresholds.length() > 0 {
+        ia.widen_with_thresholds(ib, widen_thresholds)
+      } else {
+        @lattice.WideningLattice::widen(ia, ib)
+      }
+      Some(oracle_from_lattice_interval(widened))
     }
     Custom(name) =>
       match customs.get(name) {
@@ -582,6 +609,46 @@ fn oracle_lattice_widen(
           )
       }
     _ => None
+  }
+}
+
+///|
+fn oracle_lattice_narrow(
+  kind : LatticeKind,
+  old : Value,
+  rhs : Value,
+  customs : Map[String, OracleLatticeOps],
+) -> Value raise DatalogError {
+  match kind {
+    Interval => {
+      let ia = oracle_to_lattice_interval(old)
+      let ib = oracle_to_lattice_interval(rhs)
+      oracle_from_lattice_interval(ia.meet(ib))
+    }
+    Custom(name) =>
+      match customs.get(name) {
+        Some(ops) =>
+          match ops.narrow {
+            Some(nf) => {
+              let n = oracle_canon_value(nf(old, rhs))
+              if !oracle_lattice_leq(kind, rhs, n, customs) ||
+                !oracle_lattice_leq(kind, n, old, customs) {
+                raise DatalogError::make(
+                  InvalidLatticeResult,
+                  "custom narrow for `\{name}` violates sandwich law",
+                )
+              }
+              n
+            }
+            None => old
+          }
+        None =>
+          raise DatalogError::make(
+            UnknownLattice,
+            "unknown custom lattice `\{name}`",
+          )
+      }
+    _ => old
   }
 }
 
@@ -733,11 +800,20 @@ fn oracle_iv_arith(
 ///|
 fn new_ref_oracle(
   widen_delay~ : Int32 = 3,
+  narrow_iterations~ : Int32 = 0,
+  widen_thresholds~ : ArrayView[Int64] = [],
   max_iterations~ : Int32 = 10_000,
 ) -> RefOracle {
+  let clamp = fn(x : Int32) -> Int32 { if x < 0 { 0 } else { x } }
+  let ts : Array[Int64] = Array(capacity=widen_thresholds.length())
+  for t in widen_thresholds {
+    ts.push(t)
+  }
   {
-    widen_delay,
-    max_iterations,
+    widen_delay: clamp(widen_delay),
+    narrow_iterations: clamp(narrow_iterations),
+    widen_thresholds: ts,
+    max_iterations: clamp(max_iterations),
     schemas: [],
     name_to_idx: Map([]),
     custom_lattices: Map([]),
@@ -751,6 +827,7 @@ fn new_ref_oracle(
       max_stratum_rounds: 0,
       total_facts: 0,
       widening_applied: 0,
+      narrowing_applied: 0,
     },
   }
 }
@@ -1005,6 +1082,10 @@ fn RefOracle::eval_call(
   let expected_arity = match name {
     "iv_empty" | "iv_top" => 0
     "iv_point"
+    | "iv_le"
+    | "iv_ge"
+    | "iv_lt"
+    | "iv_gt"
     | "iv_is_empty"
     | "iv_not_empty"
     | "iv_is_bounded"
@@ -1019,6 +1100,8 @@ fn RefOracle::eval_call(
     | "abs"
     | "str_len" => 1
     "iv"
+    | "iv_meet"
+    | "iv_join"
     | "iv_lo_le"
     | "iv_hi_ge"
     | "iv_contains"
@@ -1063,6 +1146,36 @@ fn RefOracle::eval_call(
       }
     "iv_empty" => Val(IntervalEmpty)
     "iv_top" => Val(Interval(lo=None, hi=None))
+    "iv_le" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::le(k)))
+        _ => raise DatalogError::type_mismatch("`iv_le` expects Int")
+      }
+    "iv_ge" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::ge(k)))
+        _ => raise DatalogError::type_mismatch("`iv_ge` expects Int")
+      }
+    "iv_lt" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::lt(k)))
+        _ => raise DatalogError::type_mismatch("`iv_lt` expects Int")
+      }
+    "iv_gt" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::gt(k)))
+        _ => raise DatalogError::type_mismatch("`iv_gt` expects Int")
+      }
+    "iv_meet" => {
+      let ia = oracle_to_lattice_interval(args[0])
+      let ib = oracle_to_lattice_interval(args[1])
+      Val(oracle_from_lattice_interval(ia.meet(ib)))
+    }
+    "iv_join" => {
+      let ia = oracle_to_lattice_interval(args[0])
+      let ib = oracle_to_lattice_interval(args[1])
+      Val(oracle_from_lattice_interval(@lattice.Lattice::join(ia, ib)))
+    }
     "iv_is_empty" =>
       match args[0] {
         IntervalEmpty => Val(Bool(true))
@@ -2369,6 +2482,7 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
   self.stats.max_stratum_rounds = 0
   self.stats.total_facts = 0
   self.stats.widening_applied = 0
+  self.stats.narrowing_applied = 0
 
   let (sccs, comp_of) = self.compute_strata()
   let n_strata = sccs.length()
@@ -2394,6 +2508,7 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
     }
     let is_rec = stratum_rec[s]
     let mut s_rounds = 0
+    let mut stratum_widened = 0
     while true {
       s_rounds += 1
       self.stats.total_rounds += 1
@@ -2462,6 +2577,7 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
                           old_val,
                           joined,
                           self.custom_lattices,
+                          self.widen_thresholds,
                         ) {
                         Some(w) => {
                           self.stats.widening_applied += 1
@@ -2471,6 +2587,9 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
                       }
                     } else {
                       joined
+                    }
+                    if oracle_compare_value(next_val, joined) != 0 {
+                      stratum_widened += 1
                     }
                     self.tables[rid].lat_rows[k_enc] = (keys, next_val, next_up)
                     changed = true
@@ -2485,6 +2604,112 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
         break
       }
     }
+    // Optional bounded descending narrowing phase (isolated E ⊔ T_P(X^(k)))
+    if is_rec && self.narrow_iterations > 0 && stratum_widened > 0 {
+      let narrow_rel = Array::make(n, false)
+      let mut any_narrowable = false
+      for rid in sccs[s] {
+        if self.schemas[rid].lattice is Some((_, lk)) &&
+          oracle_lattice_has_narrow(lk, self.custom_lattices) {
+          narrow_rel[rid] = true
+          any_narrowable = true
+        }
+      }
+      if any_narrowable {
+        for _step = 1; _step <= self.narrow_iterations; _step = _step + 1 {
+          s_rounds += 1
+          self.stats.total_rounds += 1
+          if self.stats.total_rounds > self.max_iterations {
+            raise DatalogError::resource_limit(
+              "max_iterations",
+              self.max_iterations,
+            )
+          }
+          let dummy_rel : Array[Map[String, Array[Value]]] = Array::makei(n, fn(
+            _,
+          ) {
+            Map([])
+          })
+          let rhs_lat : Array[Map[String, (Array[Value], Value)]] = Array::makei(
+            n,
+            fn(_) { Map([]) },
+          )
+          // Seed rhs_lat from EDB first (E ⊔ T_P(X^(k)))
+          for rid in sccs[s] {
+            if !narrow_rel[rid] {
+              continue
+            }
+            let lk = self.schemas[rid].lattice.unwrap().1
+            let entries : Array[(String, Array[Value], Map[String, Value])] = []
+            self.edb_lat[rid].each(fn(k_enc, pair) {
+              entries.push((k_enc, pair.0, pair.1))
+            })
+            for ent in entries {
+              let (k_enc, keys, vmap) = ent
+              let vals : Array[Value] = []
+              vmap.each(fn(_, v) { vals.push(v) })
+              vals.sort_by(oracle_compare_value)
+              let mut acc = vals[0]
+              for i = 1; i < vals.length(); i = i + 1 {
+                acc = oracle_lattice_join(
+                  lk,
+                  acc,
+                  vals[i],
+                  self.custom_lattices,
+                )
+              }
+              rhs_lat[rid][k_enc] = (keys, acc)
+            }
+          }
+          for r in rules_s {
+            let hid = self.name_to_idx[r.head.rel]
+            if narrow_rel[hid] {
+              self.eval_rule_into_pending(r, dummy_rel, rhs_lat)
+            }
+          }
+          let mut step_changed = false
+          for rid in sccs[s] {
+            if !narrow_rel[rid] {
+              continue
+            }
+            let lk = self.schemas[rid].lattice.unwrap().1
+            let p_entries : Array[(String, Array[Value], Value)] = []
+            rhs_lat[rid].each(fn(k_enc, pair) {
+              p_entries.push((k_enc, pair.0, pair.1))
+            })
+            for ent in p_entries {
+              let (k_enc, keys, rhs_val) = ent
+              match self.tables[rid].lat_rows.get(k_enc) {
+                None => ()
+                Some((_, old_val, _)) =>
+                  if oracle_compare_value(old_val, rhs_val) != 0 &&
+                    oracle_lattice_leq(
+                      lk,
+                      rhs_val,
+                      old_val,
+                      self.custom_lattices,
+                    ) {
+                    let nv = oracle_lattice_narrow(
+                      lk,
+                      old_val,
+                      rhs_val,
+                      self.custom_lattices,
+                    )
+                    if oracle_compare_value(nv, old_val) != 0 {
+                      self.tables[rid].lat_rows[k_enc] = (keys, nv, 0)
+                      self.stats.narrowing_applied += 1
+                      step_changed = true
+                    }
+                  }
+              }
+            }
+          }
+          if !step_changed {
+            break
+          }
+        }
+      }
+    }
     if s_rounds > self.stats.max_stratum_rounds {
       self.stats.max_stratum_rounds = s_rounds
     }
@@ -2496,6 +2721,123 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
   }
   self.stats.total_facts = facts
   self.stats
+}
+
+///|
+/// Non-aborting bounded Kleene iteration (ZERO widening, ZERO narrowing) capped at
+/// `max_stratum_rounds` per stratum for Tier-2 lower-bound verification (`I_Kleene,M <= I*_narrow`).
+fn RefOracle::run_bounded_kleene(
+  self : RefOracle,
+  max_stratum_rounds : Int32,
+) -> Unit raise DatalogError {
+  let n = self.schemas.length()
+  for rid = 0; rid < n; rid = rid + 1 {
+    self.tables[rid].rel_rows.clear()
+    self.tables[rid].lat_rows.clear()
+    match self.schemas[rid].lattice {
+      None =>
+        self.edb_rel[rid].each(fn(k_enc, row) {
+          self.tables[rid].rel_rows[k_enc] = row
+        })
+      Some((_, lk)) => {
+        let entries : Array[(String, Array[Value], Map[String, Value])] = []
+        self.edb_lat[rid].each(fn(k_enc, pair) {
+          entries.push((k_enc, pair.0, pair.1))
+        })
+        for ent in entries {
+          let (k_enc, keys, vmap) = ent
+          let vals : Array[Value] = []
+          vmap.each(fn(_, v) { vals.push(v) })
+          vals.sort_by(oracle_compare_value)
+          let mut acc = vals[0]
+          for i = 1; i < vals.length(); i = i + 1 {
+            acc = oracle_lattice_join(lk, acc, vals[i], self.custom_lattices)
+          }
+          self.tables[rid].lat_rows[k_enc] = (keys, acc, 0)
+        }
+      }
+    }
+  }
+  let (sccs, comp_of) = self.compute_strata()
+  let n_strata = sccs.length()
+  let stratum_rules : Array[Array[RuleStmt]] = Array::makei(n_strata, fn(_) {
+    []
+  })
+  let stratum_rec = Array::make(n_strata, false)
+  for r in self.rules {
+    let hid = self.name_to_idx[r.head.rel]
+    let s = comp_of[hid]
+    stratum_rules[s].push(r)
+    for item in r.body {
+      if item is PosAtom(a) && comp_of[self.name_to_idx[a.rel]] == s {
+        stratum_rec[s] = true
+      }
+    }
+  }
+  for s = 0; s < n_strata; s = s + 1 {
+    let rules_s = stratum_rules[s]
+    if rules_s.length() == 0 {
+      continue
+    }
+    let is_rec = stratum_rec[s]
+    let cap = if is_rec { max_stratum_rounds } else { 1 }
+    for _rd = 0; _rd < cap; _rd = _rd + 1 {
+      let pending_rel : Array[Map[String, Array[Value]]] = Array::makei(n, fn(
+        _,
+      ) {
+        Map([])
+      })
+      let pending_lat : Array[Map[String, (Array[Value], Value)]] = Array::makei(
+        n,
+        fn(_) { Map([]) },
+      )
+      for r in rules_s {
+        self.eval_rule_into_pending(r, pending_rel, pending_lat)
+      }
+      let mut changed = false
+      for rid in sccs[s] {
+        match self.schemas[rid].lattice {
+          None =>
+            pending_rel[rid].each(fn(k_enc, row) {
+              if !self.tables[rid].rel_rows.contains(k_enc) {
+                self.tables[rid].rel_rows[k_enc] = row
+                changed = true
+              }
+            })
+          Some((_, lk)) => {
+            let p_entries : Array[(String, Array[Value], Value)] = []
+            pending_lat[rid].each(fn(k_enc, pair) {
+              p_entries.push((k_enc, pair.0, pair.1))
+            })
+            for ent in p_entries {
+              let (k_enc, keys, pend_val) = ent
+              match self.tables[rid].lat_rows.get(k_enc) {
+                None => {
+                  self.tables[rid].lat_rows[k_enc] = (keys, pend_val, 0)
+                  changed = true
+                }
+                Some((_, old_val, _)) => {
+                  let joined = oracle_lattice_join(
+                    lk,
+                    old_val,
+                    pend_val,
+                    self.custom_lattices,
+                  )
+                  if oracle_compare_value(joined, old_val) != 0 {
+                    self.tables[rid].lat_rows[k_enc] = (keys, joined, 0)
+                    changed = true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if !changed || !is_rec {
+        break
+      }
+    }
+  }
 }
 
 ///|

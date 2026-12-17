@@ -103,8 +103,10 @@ pub fn EngineConfig::max_index_entries(Self) -> Int32
 pub fn EngineConfig::max_iterations(Self) -> Int32
 pub fn EngineConfig::max_proof_nodes(Self) -> Int32
 pub fn EngineConfig::max_string_bytes(Self) -> Int32
-pub fn EngineConfig::new(max_iterations? : Int32, max_facts? : Int32, max_arena_cells? : Int32, max_index_entries? : Int32, max_string_bytes? : Int32, max_proof_nodes? : Int32, widen_delay? : Int32, enable_provenance? : Bool) -> Self
+pub fn EngineConfig::narrow_iterations(Self) -> Int32
+pub fn EngineConfig::new(max_iterations? : Int32, max_facts? : Int32, max_arena_cells? : Int32, max_index_entries? : Int32, max_string_bytes? : Int32, max_proof_nodes? : Int32, widen_delay? : Int32, enable_provenance? : Bool, narrow_iterations? : Int32, widen_thresholds? : ArrayView[Int64]) -> Self
 pub fn EngineConfig::widen_delay(Self) -> Int32
+pub fn EngineConfig::widen_thresholds(Self) -> ArrayView[Int64]
 
 #non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -156,7 +158,7 @@ pub fn LatticeKind::equal(Self, Self) -> Bool
 pub struct LatticeOps {
   // private fields
 }
-pub fn LatticeOps::new(join~ : (Value, Value) -> Value raise DatalogError, leq? : (Value, Value) -> Bool raise DatalogError, widen? : (Value, Value) -> Value raise DatalogError) -> Self
+pub fn LatticeOps::new(join~ : (Value, Value) -> Value raise DatalogError, leq? : (Value, Value) -> Bool raise DatalogError, widen? : (Value, Value) -> Value raise DatalogError, narrow? : (Value, Value) -> Value raise DatalogError) -> Self
 
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct PlanSummary {
@@ -197,6 +199,7 @@ pub struct RunStats {
 pub fn RunStats::arena_cells(Self) -> Int32
 pub fn RunStats::index_entries(Self) -> Int32
 pub fn RunStats::iterations(Self) -> Int32
+pub fn RunStats::narrowing_applied(Self) -> Int32
 pub fn RunStats::proof_nodes(Self) -> Int32
 pub fn RunStats::strata_evaluated(Self) -> Int32
 pub fn RunStats::string_bytes(Self) -> Int32

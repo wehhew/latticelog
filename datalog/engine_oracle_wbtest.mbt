@@ -400,6 +400,7 @@ test "Stage 4 Exit Gate Dim 3: 8 Red-Team counterexamples (RT1-RT8)" {
           )
       }
     }),
+    narrow: None,
   }
   eng1.register_lattice("TIv", t_ops_e)
   o1.register_lattice("TIv", t_ops_o)

@@ -12,6 +12,16 @@ pub fn[T : Eq] check_join_laws(ArrayView[T], (T, T) -> T) -> LawViolation?
 
 pub fn[L : Lattice] check_lattice_laws(ArrayView[L]) -> LawViolation?
 
+pub fn[L : Lattice] check_meet_laws(ArrayView[L], (L, L) -> L) -> MeetLawViolation?
+
+pub fn[L : Lattice] check_narrow_fn_laws(ArrayView[L], (L, L) -> L) -> NarrowLawViolation?
+
+pub fn[L : WideningLattice] check_narrowing_laws(ArrayView[L]) -> NarrowLawViolation?
+
+pub fn check_threshold_widening_laws(ArrayView[Interval], ArrayView[Int64]) -> ThresholdWidenViolation?
+
+pub fn[L : Lattice] check_widen_fn_laws(ArrayView[L], (L, L) -> L) -> LawViolation?
+
 pub fn[L : WideningLattice] check_widening_laws(ArrayView[L]) -> LawViolation?
 
 // Errors
@@ -56,17 +66,25 @@ pub fn Interval::bottom() -> Self
 pub fn Interval::contains(Self, Int64) -> Bool
 pub fn Interval::empty() -> Self
 pub fn Interval::equal(Self, Self) -> Bool
+pub fn Interval::ge(Int64) -> Self
+pub fn Interval::gt(Int64) -> Self
 pub fn Interval::hi(Self) -> Int64?
 pub fn Interval::is_bottom(Self) -> Bool
 pub fn Interval::is_bounded(Self) -> Bool
 pub fn Interval::is_empty(Self) -> Bool
 pub fn Interval::is_top(Self) -> Bool
+pub fn Interval::le(Int64) -> Self
 pub fn Interval::lo(Self) -> Int64?
+pub fn Interval::lt(Int64) -> Self
+pub fn Interval::meet(Self, Self) -> Self
 pub fn Interval::mul(Self, Self) -> Self
+pub fn Interval::narrow(Self, Self) -> Self
+pub fn Interval::narrow_with_thresholds(Self, Self, ArrayView[Int64]) -> Self
 pub fn Interval::point(Int64) -> Self
 pub fn Interval::range(lo~ : Int64?, hi~ : Int64?) -> Self
 pub fn Interval::sub(Self, Self) -> Self
 pub fn Interval::top() -> Self
+pub fn Interval::widen_with_thresholds(Self, Self, ArrayView[Int64]) -> Self
 pub impl BoundedLattice for Interval
 pub impl Lattice for Interval
 pub impl WideningLattice for Interval
@@ -103,6 +121,17 @@ pub fn MaxInt::equal(Self, Self) -> Bool
 pub impl Lattice for MaxInt
 
 #derive(Eq, @debug.Debug)
+pub(all) enum MeetLawViolation {
+  MeetNotIdempotent(Int32)
+  MeetNotCommutative(Int32, Int32)
+  MeetNotAssociative(Int32, Int32, Int32)
+  JoinMeetAbsorption(Int32, Int32)
+  MeetJoinAbsorption(Int32, Int32)
+  MeetLeqInconsistent(Int32, Int32)
+}
+pub fn MeetLawViolation::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
 pub enum MinFloat {
   Bottom
   Val(Double)
@@ -120,6 +149,21 @@ pub(all) enum MinInt {
 }
 pub fn MinInt::equal(Self, Self) -> Bool
 pub impl Lattice for MinInt
+
+#derive(Eq, @debug.Debug)
+pub(all) enum NarrowLawViolation {
+  NarrowBelowRhs(Int32, Int32)
+  NarrowAboveOld(Int32, Int32)
+}
+pub fn NarrowLawViolation::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ThresholdWidenViolation {
+  ThresholdWidenNotExtensive(Int32, Int32)
+  ThresholdWidenNotRightMonotone(Int32, Int32, Int32)
+  ThresholdWidenNotRefining(Int32, Int32)
+}
+pub fn ThresholdWidenViolation::equal(Self, Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub struct ValSet[T] {
@@ -152,4 +196,5 @@ pub(open) trait Lattice : Eq {
 
 pub(open) trait WideningLattice : Lattice {
   fn widen(Self, Self) -> Self
+  fn narrow(Self, Self) -> Self = _
 }

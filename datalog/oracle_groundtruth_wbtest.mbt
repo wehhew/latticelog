@@ -797,6 +797,7 @@ test "Layer 5 golden snapshots: 8 canonical semantic showcases" {
         }
       }
     }),
+    narrow: None,
   }
   g8.register_lattice("ThreshIv", threshold_ops)
   g8.register_fn("thresh_iv", 2, args => {

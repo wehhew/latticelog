@@ -242,7 +242,7 @@ class TestEndToEndDogfoodAudit(unittest.TestCase):
         self.assertTrue(report["ok"], msg=str(report.get("error")))
         self.assertTrue(report["passed"], msg=str(report.get("blocking")))
         self.assertEqual(report["blocking_count"], 0)
-        self.assertEqual(len(report["advisory"]["file_stats"]), 26)
+        self.assertEqual(len(report["advisory"]["file_stats"]), 27)
         self.assertEqual(len(report["advisory"]["known_cycles"]), 1)
         self.assertGreaterEqual(len(report["advisory"]["pub_can_abort"]), 10)
         summary = audit.render_markdown_summary(report)

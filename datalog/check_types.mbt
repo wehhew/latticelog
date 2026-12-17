@@ -735,14 +735,14 @@ fn check_expr_type(
           )
           Scalar(Interval)
         }
-        "iv_point" => {
+        "iv_point" | "iv_le" | "iv_ge" | "iv_lt" | "iv_gt" => {
           ignore(
             unify_expr_type_or_err(
               Scalar(Int),
               arg_types[0],
               args[0].span(),
               src,
-              "`iv_point`",
+              "`\{name}`",
             ),
           )
           Scalar(Interval)
@@ -793,7 +793,7 @@ fn check_expr_type(
           )
           Scalar(Bool)
         }
-        "iv_add" | "iv_sub" | "iv_mul" => {
+        "iv_add" | "iv_sub" | "iv_mul" | "iv_meet" | "iv_join" => {
           ignore(
             unify_expr_type_or_err(
               Scalar(Interval),

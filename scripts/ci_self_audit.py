@@ -62,6 +62,7 @@ FILE_LAYER_RANKS: dict[str, int] = {
     "provenance.mbt": 7,
     "engine.mbt": 8,
     "ingest.mbt": 9,
+    "narrow.mbt": 9,
     "exec.mbt": 9,
     "json_shred.mbt": 10,
     "json_rows.mbt": 10,
@@ -998,6 +999,13 @@ def format_proof_tree(dag: dict[str, Any] | None, *, max_depth: int = 12) -> str
             lines.append(
                 f"{prefix}- [#{nid}] Widened: {rel}({key}) "
                 f"{node.get('prev_value')} -> {node.get('widened_value')}"
+            )
+        elif ntype == "Narrowed":
+            rel = node.get("rel", "?")
+            key = node.get("key", [])
+            lines.append(
+                f"{prefix}- [#{nid}] Narrowed: {rel}({key}) "
+                f"{node.get('prior_value')} -> {node.get('narrowed_value')} (step {node.get('step')})"
             )
         else:
             lines.append(f"{prefix}- [#{nid}] {ntype}: {json.dumps(node, ensure_ascii=False)}")

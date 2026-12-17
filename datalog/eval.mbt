@@ -600,7 +600,7 @@ fn eval_agg_step(
 
 ///|
 /// Evaluates a `CompiledExpr` over `regs` and `vt` with Kleene 3VL `Skip` semantics,
-/// 4-target checked arithmetic, and all 34 built-in + custom functions.
+/// 4-target checked arithmetic, and all 40 built-in + custom functions.
 fn eval_compiled_expr(
   expr : CompiledExpr,
   regs : FixedArray[ValId],
@@ -830,6 +830,56 @@ fn eval_builtin_or_custom_call(
       }
     "iv_empty" => Val(val_interval_empty)
     "iv_top" => Val(val_interval_top)
+    "iv_le" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) => Val(vt.intern_interval(None, Some(k)))
+        None => raise DatalogError::type_mismatch("`iv_le` expects Int")
+      }
+    "iv_ge" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) => Val(vt.intern_interval(Some(k), None))
+        None => raise DatalogError::type_mismatch("`iv_ge` expects Int")
+      }
+    "iv_lt" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) =>
+          if k == @int64.MIN_VALUE {
+            Val(val_interval_empty)
+          } else {
+            Val(vt.intern_interval(None, Some(k - 1L)))
+          }
+        None => raise DatalogError::type_mismatch("`iv_lt` expects Int")
+      }
+    "iv_gt" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) =>
+          if k == @int64.MAX_VALUE {
+            Val(val_interval_empty)
+          } else {
+            Val(vt.intern_interval(Some(k + 1L), None))
+          }
+        None => raise DatalogError::type_mismatch("`iv_gt` expects Int")
+      }
+    "iv_meet" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if !is_interval_vid(a) || !is_interval_vid(b) {
+        raise DatalogError::type_mismatch(
+          "`iv_meet` expects (Interval, Interval)",
+        )
+      }
+      Val(vt.interval_meet(a, b))
+    }
+    "iv_join" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if !is_interval_vid(a) || !is_interval_vid(b) {
+        raise DatalogError::type_mismatch(
+          "`iv_join` expects (Interval, Interval)",
+        )
+      }
+      Val(vt.interval_join(a, b))
+    }
     "iv_is_empty" => {
       let a = args.unsafe_get(0)
       if !is_interval_vid(a) {
@@ -1298,9 +1348,10 @@ fn lattice_widen_vid(
   joined : ValId,
   vt : ValTable,
   custom_lattices : Map[String, LatticeOps],
+  widen_thresholds : FixedArray[Int64],
 ) -> ValId raise DatalogError {
   match kind {
-    Interval => vt.interval_widen(old, joined)
+    Interval => vt.interval_widen_thresholds(old, joined, widen_thresholds)
     Custom(name) =>
       match custom_lattices.get(name) {
         Some(ops) =>
@@ -1327,5 +1378,47 @@ fn lattice_widen_vid(
           )
       }
     _ => joined
+  }
+}
+
+///|
+/// Narrows `(old, rhs)` (with `rhs <= old`) for built-in `Interval` (bounded
+/// descending `old.meet(rhs)`) or custom `narrow`, validating the sandwich law
+/// `rhs <= n && n <= old` at runtime on custom callbacks.
+fn lattice_narrow_vid(
+  kind : LatticeKind,
+  old : ValId,
+  rhs : ValId,
+  vt : ValTable,
+  custom_lattices : Map[String, LatticeOps],
+) -> ValId raise DatalogError {
+  match kind {
+    Interval => vt.interval_narrow(old, rhs)
+    Custom(name) =>
+      match custom_lattices.get(name) {
+        Some(ops) =>
+          match ops.narrow {
+            Some(nf) => {
+              let n = vt.intern_value(
+                nf(vt.materialize(old), vt.materialize(rhs)),
+              )
+              if !lattice_leq_vid(kind, rhs, n, vt, custom_lattices) ||
+                !lattice_leq_vid(kind, n, old, vt, custom_lattices) {
+                raise DatalogError::make(
+                  InvalidLatticeResult,
+                  "custom narrow for `\{name}` violates sandwich law `rhs <= narrow(old, rhs) <= old`",
+                )
+              }
+              n
+            }
+            None => old
+          }
+        None =>
+          raise DatalogError::make(
+            UnknownLattice,
+            "unknown custom lattice `\{name}`",
+          )
+      }
+    _ => old
   }
 }

@@ -213,6 +213,7 @@ priv struct EvalCtx {
   agg_counts : FixedArray[Int32]
   row_buf : FixedArray[ValId]
   enable_provenance : Bool
+  isolated_rhs : Bool
   mut dedup_sets : Array[DedupSet]
   mut staged_novel : Int32
 }
@@ -263,6 +264,7 @@ pub struct Engine {
   priv mut pre_run_snap : ValTableSnapshot
   priv mut last_iterations : Int32
   priv mut last_widening : Int32
+  priv mut last_narrowing : Int32
   priv mut last_strata_evaluated : Int32
 }
 
@@ -295,6 +297,7 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
     pre_run_snap: snap,
     last_iterations: 0,
     last_widening: 0,
+    last_narrowing: 0,
     last_strata_evaluated: 0,
   }
 }
@@ -384,6 +387,7 @@ pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
     pre_run_snap,
     last_iterations: self.last_iterations,
     last_widening: self.last_widening,
+    last_narrowing: self.last_narrowing,
     last_strata_evaluated: self.last_strata_evaluated,
   }
 }
@@ -597,6 +601,19 @@ fn Engine::lattice_has_widen(self : Engine, lk : LatticeKind?) -> Bool {
 }
 
 ///|
+fn Engine::lattice_has_narrow(self : Engine, lk : LatticeKind?) -> Bool {
+  match lk {
+    Some(Interval) => true
+    Some(Custom(name)) =>
+      match self.custom_lattices.get(name) {
+        Some(ops) => ops.narrow is Some(_)
+        None => false
+      }
+    _ => false
+  }
+}
+
+///|
 fn Engine::build_check_env(self : Engine) -> CheckEnv {
   let lats : Map[String, Bool] = Map([])
   self.custom_lattices.each((k, _) => lats[k] = true)
@@ -694,6 +711,7 @@ pub fn Engine::stats(self : Engine) -> RunStats {
     iterations: self.last_iterations,
     total_facts: self.total_facts,
     widening_applied: self.last_widening,
+    narrowing_applied: self.last_narrowing,
     strata_evaluated: self.last_strata_evaluated,
     index_entries: self.idx_budget.used_entries,
     arena_cells: self.vt.total_arena_cells(),
@@ -832,6 +850,7 @@ pub fn Engine::clear_derived(self : Engine) -> Unit {
   }
   self.last_iterations = 0
   self.last_widening = 0
+  self.last_narrowing = 0
   self.last_strata_evaluated = 0
 }
 
@@ -862,6 +881,7 @@ pub fn Engine::reset(self : Engine) -> Unit {
   self.aborted = false
   self.last_iterations = 0
   self.last_widening = 0
+  self.last_narrowing = 0
   self.last_strata_evaluated = 0
 }
 
