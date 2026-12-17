@@ -21,6 +21,11 @@ fn new_index_budget(max_entries : Int32) -> IndexBudget {
 }
 
 ///|
+fn IndexBudget::clone(self : IndexBudget) -> IndexBudget {
+  { max_entries: self.max_entries, used_entries: self.used_entries, }
+}
+
+///|
 fn IndexBudget::check_delta(
   self : IndexBudget,
   delta : Int32,
@@ -149,6 +154,11 @@ fn PagedU32::clear(self : PagedU32) -> Unit {
 }
 
 ///|
+fn PagedU32::clone(self : PagedU32) -> PagedU32 {
+  { pages: Array::makei(self.pages.length(), i => self.pages[i].copy()), }
+}
+
+///|
 /// Shrinks pages to canonical `target_cap`, copying `0 ..< live_len` if Page-0 downshifts.
 fn PagedU32::shrink_to(
   self : PagedU32,
@@ -227,6 +237,11 @@ fn PagedI32::grow_unchecked(
 ///|
 fn PagedI32::clear(self : PagedI32) -> Unit {
   self.pages.clear()
+}
+
+///|
+fn PagedI32::clone(self : PagedI32) -> PagedI32 {
+  { pages: Array::makei(self.pages.length(), i => self.pages[i].copy()), }
 }
 
 ///|
@@ -334,6 +349,16 @@ priv struct EdbStore {
 ///|
 fn new_edb_store(row_width : Int32) -> EdbStore {
   { row_width, entries: [], slots: [], mask: -1, }
+}
+
+///|
+fn EdbStore::clone(self : EdbStore) -> EdbStore {
+  {
+    row_width: self.row_width,
+    entries: Array::makei(self.entries.length(), i => self.entries[i].copy()),
+    slots: self.slots.copy(),
+    mask: self.mask,
+  }
 }
 
 ///|
@@ -1038,6 +1063,39 @@ fn Table::snapshot_row(self : Table, tid : Int32) -> FixedArray[ValId] {
     out.unsafe_set(c, self.cols.unsafe_get(c).get(tid))
   }
   out
+}
+
+///|
+/// Deep-clones all columnar pages, `pk_slots`, `delta_tids`, `EdbStore`, and
+/// secondary `FlatHashIndex`es so forked engines share zero mutable storage.
+fn Table::clone(self : Table) -> Table {
+  let edb_cp : EdbStore? = match self.edb {
+    None => None
+    Some(e) => Some(e.clone())
+  }
+  {
+    id: self.id,
+    name: self.name,
+    key_arity: self.key_arity,
+    lat_kind: self.lat_kind,
+    has_widen: self.has_widen,
+    has_proofs: self.has_proofs,
+    is_pure_edb: self.is_pure_edb,
+    cols: Array::makei(self.cols.length(), i => self.cols[i].clone()),
+    epochs: self.epochs.clone(),
+    upgrades: self.upgrades.clone(),
+    proofs: self.proofs.clone(),
+    len: self.len,
+    row_cap: self.row_cap,
+    max_epoch: self.max_epoch,
+    val_version: self.val_version,
+    pk_slots: self.pk_slots.copy(),
+    pk_mask: self.pk_mask,
+    delta_tids: self.delta_tids.copy(),
+    delta_epoch: self.delta_epoch,
+    edb: edb_cp,
+    indexes: Array::makei(self.indexes.length(), i => self.indexes[i].clone()),
+  }
 }
 
 ///|

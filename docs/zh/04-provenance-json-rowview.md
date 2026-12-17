@@ -277,6 +277,8 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 | 已有 `@json.FromJson` 结构体或对接外部 JSON 协议 | `query_typed` + `col_encodings` |
 | HTTP / RPC / 前端界面输出 JSON 或无损往返导出 | `query_json`（默认 `AsString`） |
 | 临时查看结果或写单测断言（`Array[Array[Value]]`） | `query` |
+| 从 JS/Wasm/HTTP 直接按 JSON 主键查溯源或回撤（`v0.1.1`） | `explain_json[_str]` / `retract_key_json[_str]`（纯只读解码，零 `ValTable` 写入） |
+| 不改父引擎的 What-If 沙盒模拟（`v0.1.1`） | `Engine::fork()`（全量深拷贝，零共享可变底层页） |
 
 ---
 

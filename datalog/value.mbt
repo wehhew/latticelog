@@ -1182,3 +1182,38 @@ fn ValTable::rollback_to(self : ValTable, snap : ValTableSnapshot) -> Unit {
   self.arena_cells = snap.arena_cells
   self.string_bytes = snap.string_bytes
 }
+
+///|
+/// Deep-clones all 6 hash-consing pools and slot tables so parent and forked
+/// engines share zero mutable arrays while preserving identical `ValId` indices.
+fn ValTable::clone(self : ValTable) -> ValTable {
+  {
+    max_arena_cells: self.max_arena_cells,
+    max_string_bytes: self.max_string_bytes,
+    arena_cells: self.arena_cells,
+    ext_arena_cells: self.ext_arena_cells,
+    string_bytes: self.string_bytes,
+    strings: self.strings.copy(),
+    str_slots: self.str_slots.copy(),
+    str_mask: self.str_mask,
+    int64s: self.int64s.copy(),
+    i64_slots: self.i64_slots.copy(),
+    i64_mask: self.i64_mask,
+    floats: self.floats.copy(),
+    float_bits: self.float_bits.copy(),
+    f64_slots: self.f64_slots.copy(),
+    f64_mask: self.f64_mask,
+    set_elems: self.set_elems.copy(),
+    set_offsets: self.set_offsets.copy(),
+    set_slots: self.set_slots.copy(),
+    set_mask: self.set_mask,
+    iv_lo: self.iv_lo.copy(),
+    iv_hi: self.iv_hi.copy(),
+    iv_flags: self.iv_flags.copy(),
+    iv_slots: self.iv_slots.copy(),
+    iv_mask: self.iv_mask,
+    exts: self.exts.copy(),
+    ext_slots: self.ext_slots.copy(),
+    ext_mask: self.ext_mask,
+  }
+}

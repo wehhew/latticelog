@@ -277,6 +277,8 @@ Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B
 | Existing `@json.FromJson` DTOs or external JSON schema compatibility | `query_typed` + `col_encodings` |
 | HTTP / RPC / UI JSON responses or lossless round-trip export | `query_json` (`AsString` default) |
 | Ad-hoc inspection or unit-test assertions (`Array[Array[Value]]`) | `query` |
+| Explaining or retracting by JSON key directly from JS/Wasm/HTTP callers (`v0.1.1`) | `explain_json[_str]` / `retract_key_json[_str]` (read-only on `ValTable`) |
+| Speculative What-If branching without mutating the base engine (`v0.1.1`) | `Engine::fork()` (full deep copy, zero shared mutable pages) |
 
 ---
 

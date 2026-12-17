@@ -506,3 +506,107 @@ pub fn Engine::load_json_str_doc(
   let parsed = parse_json_strict(json_str)
   self.load_json_doc(parsed, prefix~, max_depth~)
 }
+
+///|
+/// Exports a flat deduplicated JSON Why-Provenance DAG for a primary key encoded
+/// as a positional JSON array (`[...]`) or named JSON object (`{"col": ...}`).
+///
+/// Strictly read-only: performs zero `ValTable` allocation or budget charges.
+/// When `strict_keys` is `false` (default), full row objects from `query_json`
+/// (including lattice value columns) may be passed directly.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new(
+///     config=@latticelog.EngineConfig::new(enable_provenance=true),
+///   )
+///   eng.load_program(
+///     (
+///       #|rel Edge(u: Str, v: Str).
+///       #|lat Dist(u: Str, v: Str; cost: Min<Int>).
+///       #|Edge("a", "b").
+///       #|Dist(u, v; 1) :- Edge(u, v).
+///     ),
+///   )
+///   ignore(eng.run())
+///   let dag = eng.explain_json_str(
+///     "Dist", "{\"u\":\"a\",\"v\":\"b\",\"cost\":\"1\"}",
+///   )
+///   assert_true(dag is Some(_))
+/// }
+/// ```
+pub fn Engine::explain_json(
+  self : Engine,
+  rel : String,
+  key : Json,
+  strict_keys~ : Bool = false,
+) -> Json? raise DatalogError {
+  self.ensure_not_aborted()
+  self.ensure_provenance_enabled()
+  let rid = self.resolve_rel_id(rel)
+  let key_vals = decode_json_key_to_values(self.schemas[rid], key, strict_keys)
+  self.explain(rel, key_vals)
+}
+
+///|
+/// Parses `key_json` with `preserve_number_repr=true` and delegates to `Engine::explain_json`.
+///
+/// Preserves exact `Int64` primary keys beyond `2^53` with zero `ValTable` mutation.
+pub fn Engine::explain_json_str(
+  self : Engine,
+  rel : String,
+  key_json : StringView,
+  strict_keys~ : Bool = false,
+) -> Json? raise DatalogError {
+  self.ensure_not_aborted()
+  self.ensure_provenance_enabled()
+  let parsed = parse_json_strict(key_json)
+  self.explain_json(rel, parsed, strict_keys~)
+}
+
+///|
+/// Retracts all EDB facts in `rel` matching a JSON-encoded primary key (positional
+/// JSON array `[...]` or named JSON object `{"col": ...}`).
+///
+/// Allowed even when `engine.is_aborted()` is `true`; strictly read-only on `ValTable`
+/// (never interns new values). When `strict_keys` is `false` (default), extra fields
+/// in named objects (such as lattice value columns) are ignored.
+///
+/// ```mbt check
+/// test {
+///   let eng = @latticelog.Engine::new()
+///   eng.load_program(
+///     (
+///       #|rel Edge(u: Str, v: Str).
+///       #|Edge("a", "b"). Edge("b", "c").
+///     ),
+///   )
+///   let removed = eng.retract_key_json_str("Edge", "[\"a\", \"b\"]")
+///   assert_true(removed)
+///   assert_eq(eng.query("Edge"), [[Str("b"), Str("c")]])
+/// }
+/// ```
+pub fn Engine::retract_key_json(
+  self : Engine,
+  rel : String,
+  key : Json,
+  strict_keys~ : Bool = false,
+) -> Bool raise DatalogError {
+  let rid = self.resolve_rel_id(rel)
+  let key_vals = decode_json_key_to_values(self.schemas[rid], key, strict_keys)
+  self.retract_key(rel, key_vals)
+}
+
+///|
+/// Parses `key_json` with `preserve_number_repr=true` and delegates to `Engine::retract_key_json`.
+///
+/// Allowed even when `engine.is_aborted()` is `true`; never interns new values into `ValTable`.
+pub fn Engine::retract_key_json_str(
+  self : Engine,
+  rel : String,
+  key_json : StringView,
+  strict_keys~ : Bool = false,
+) -> Bool raise DatalogError {
+  let parsed = parse_json_strict(key_json)
+  self.retract_key_json(rel, parsed, strict_keys~)
+}

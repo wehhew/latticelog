@@ -670,37 +670,99 @@ fn ValTable::format_val(self : ValTable, id : ValId) -> String {
 }
 
 ///|
-fn format_public_value(v : Value) -> String {
-  match v {
-    Int(i) => i.to_string()
-    Float(d) => d.to_string()
-    Bool(b) => b.to_string()
-    Str(s) => Json::string(s).stringify()
-    Set(xs) => {
-      let buf = StringBuilder()
-      buf.write_string("set[")
-      for i = 0; i < xs.length(); i = i + 1 {
-        if i > 0 {
-          buf.write_string(", ")
+/// Streams a deterministic human-readable representation of `Value` to `logger`
+/// using an explicit stack for nested `Set`s (Wasm32 stack-safe, zero O(depth^2) copies).
+fn write_public_value(v : Value, logger : &Logger) -> Unit {
+  let stack : Array[(Array[Value], Int32)] = []
+  let write_leaf = fn(item : Value) -> Array[Value]? {
+    match item {
+      Int(i) => {
+        logger.write_string(i.to_string())
+        None
+      }
+      Float(d) => {
+        if d == 0.0 {
+          logger.write_string("0")
+        } else {
+          logger.write_string(d.to_string())
         }
-        buf.write_string(format_public_value(xs[i]))
+        None
       }
-      buf.write_char(']')
-      buf.to_string()
+      Bool(b) => {
+        logger.write_string(b.to_string())
+        None
+      }
+      Str(s) => {
+        logger.write_string(Json::string(s).stringify())
+        None
+      }
+      Set(xs) => {
+        logger.write_string("set[")
+        Some(xs)
+      }
+      IntervalEmpty => {
+        logger.write_string("IntervalEmpty")
+        None
+      }
+      Interval(lo~, hi~) => {
+        logger.write_char('[')
+        match lo {
+          None => logger.write_string("-inf")
+          Some(a) => logger.write_string(a.to_string())
+        }
+        logger.write_string(", ")
+        match hi {
+          None => logger.write_string("+inf")
+          Some(b) => logger.write_string(b.to_string())
+        }
+        logger.write_char(']')
+        None
+      }
+      Top => {
+        logger.write_string("Top")
+        None
+      }
+      Custom(tag~, payload~) => {
+        logger.write_string("Custom(")
+        logger.write_string(tag.to_string())
+        logger.write_string(", len=")
+        logger.write_string(payload.length().to_string())
+        logger.write_char(')')
+        None
+      }
     }
-    IntervalEmpty => "IntervalEmpty"
-    Interval(lo~, hi~) => {
-      let lo_s = match lo {
-        None => "-inf"
-        Some(a) => a.to_string()
-      }
-      let hi_s = match hi {
-        None => "+inf"
-        Some(b) => b.to_string()
-      }
-      "[\{lo_s}, \{hi_s}]"
-    }
-    Top => "Top"
-    Custom(tag~, payload~) => "Custom(\{tag}, len=\{payload.length()})"
   }
+  match write_leaf(v) {
+    None => return
+    Some(xs) => stack.push((xs, 0))
+  }
+  while stack.length() > 0 {
+    let top_idx = stack.length() - 1
+    let (elems, pos) = stack[top_idx]
+    if pos < elems.length() {
+      if pos > 0 {
+        logger.write_string(", ")
+      }
+      stack[top_idx] = (elems, pos + 1)
+      match write_leaf(elems[pos]) {
+        None => ()
+        Some(sub) => stack.push((sub, 0))
+      }
+    } else {
+      logger.write_char(']')
+      ignore(stack.pop())
+    }
+  }
+}
+
+///|
+fn format_public_value(v : Value) -> String {
+  let buf = StringBuilder()
+  write_public_value(v, buf)
+  buf.to_string()
+}
+
+///|
+pub impl Show for Value with fn output(self, logger) {
+  write_public_value(self, logger)
 }

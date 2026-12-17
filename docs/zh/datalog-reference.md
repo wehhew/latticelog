@@ -80,6 +80,8 @@ test "validate embedded policy rules" {
 }
 ```
 
+如果规则用到了自定义格或自定义函数，可直接使用 `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` 进行纯静态校验，无需提前构造运行期闭包。此外 `Value` 已实现 `Show`（支持 `val.to_string()` 与字符串插值）。
+
 ---
 
 ## DSL 语法速查
@@ -201,6 +203,7 @@ let rows : Array[AuditRow] = eng.query_typed_rows("Audit")
 ```
 
 - **5 类节点**：`EdbFact`（原始输入事实）、`RuleDerivation`（规则推导步骤，内含 O(1) 大小的 `aggregates` 聚合摘要）、平坦化 `LatticeJoin`（合并多个来源值的格汇合节点）、`Widened`（触发加宽记录，包含 `prev_value`、`trigger_value`、`joined_value`、`widened_value`、`upgrades_count`、`threshold_k`），以及 3 种状态的 `NegatedAbsence`（否定成立的精确原因：`absent_in_stratum` 带 `"_"` 通配符表示该层没有匹配记录、`bottom_value` 表示格值为底值、`value_mismatch` 带 `expected`/`actual` 表示实际值与预期不符）。
+- **JSON 主键直接溯源（`v0.1.1`）**：`Engine::explain_json(rel, key_json, strict_keys=false)` 与 `Engine::explain_json_str(rel, key_json_str, strict_keys=false)` 支持位置数组 `[...]` 或命名对象 `{"col": ...}`（默认 `strict_keys=false` 可直接传入 `query_json` 返回的整行对象），全程纯只读解码、零 `ValTable` 写入。
 - **无环 RC 内存安全**：溯源节点统一存放在只追加（append-only）的平坦整数句柄池 `ProofNodeId` Arena 中，节点之间仅用整数编号互相指向，从根本上杜绝引用计数（RC）循环引用；同时内置“先预留再读取”的按需标记-压缩回收（Mark-and-Compact GC），自动清理失效旧节点。
 
 ---
@@ -240,7 +243,8 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 `EngineConfig::new(...)` 提供 6 项面向 Wasm32 内存安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）与 `enable_provenance`（溯源开关）：
 
 - **原子化加载与写入**：`load_program`、`add_fact`、`load_json_*` 任一环节出错都会干净回滚 `ValTable`（值驻留池），不会遗留半成品，也不会将引擎标记为 `aborted`。
-- **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线，引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时调用 `retract` 或 `retract_key` 撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
+- **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线，引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
+- **隔离的 What-If 沙盒分叉（`v0.1.1`）**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），方便在子副本上安全执行 `retract_key_json` + `run()` 模拟而对父引擎零影响。
 - **增量更新与加宽等价契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（可通过 `RunStats::strata_evaluated()` 观察实际评估了哪几层）。由于 Cousot 加宽跨增量批次不满足结合律，含可加宽格（`Interval` 或带自定义 `widen` 回调的格）的递归层在上游发生变更时，会自动触发该层及其下游依赖链的整体重算，严格保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)`（增量计算结果与从零全量计算完全一致）。
 
 ---
