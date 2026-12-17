@@ -201,6 +201,8 @@ Peak(d, hi) :- Dept(d), let hi = agg max(amt) over Salary(d, _, amt).
 - **Must finish in an earlier phase**: `agg` always forces the aggregated table to complete in an earlier phase before summarizing it (feeding an aggregate back into the same table raises `E003`).
 - **What happens on an empty group**:
   - `count()` -> `Int(0L)` (takes zero arguments; `count(x)` is a syntax error `E001`).
+  - `count_distinct(col)` -> `Int(0L)` (accepts any column type; `AggProofSummary` records `op: "count_distinct"` and `matched_count` = total matched rows).
+  - `collect_set(col)` -> `Set([])` (accepts any column type; deduplicated `Set` charged to `max_arena_cells` and capped at `MAX_SET_DEPTH = 64`; `AggProofSummary` records `op: "collect_set"`).
   - `sum(col)` -> `Int(0L)` for `Int`/`Min<Int>`/`Max<Int>`/unbound `Any`; `Float(0.0)` for `Float`/`Min<Float>`/`Max<Float>` (or `Any` unified with an outer `Float`).
   - `min(col)` / `max(col)` -> `Skip` (quietly skips that rule match instead of inventing `0` or `INT64_MAX`).
 - **Order-independent math & type safety**:
@@ -210,10 +212,11 @@ Peak(d, hi) :- Dept(d), let hi = agg max(amt) over Salary(d, _, amt).
 
 ### How `Skip` Works (Kleene 3-Valued Logic) & Three Pitfalls
 
-Four operations quietly return **`Skip`** (drop the current row match) instead of crashing at runtime:
+Five operations quietly return **`Skip`** (drop the current row match) instead of crashing at runtime:
 - **`iv_lo(r)`** when `r` is `IntervalEmpty` or has no lower bound (`-infinity`),
 - **`iv_hi(r)`** when `r` is `IntervalEmpty` or has no upper bound (`+infinity`),
-- **`flat_unwrap(x)`** when `x` is `Top`, and
+- **`flat_unwrap(x)`** when `x` is `Top`,
+- **`parse_int(s)`** when `s` does not strictly match pure-ASCII `^[+-]?[0-9]+$` (no automatic whitespace trimming) or overflows `Int64` (passing a non-`Str` from an `Any` column still raises `TypeMismatch`), and
 - **`agg min` / `agg max`** on an empty group.
 
 Inside boolean filters, `Skip` follows three-valued short-circuit rules (**Kleene 3VL**, evaluated left-to-right):

@@ -428,6 +428,49 @@ fn eval_agg_fold_group(
   let cnt = tids.length()
   match op {
     Count => (Val(vt.intern_int(cnt.to_int64())), cnt)
+    CountDistinct => {
+      if cnt == 1 {
+        return (Val(pack_inline_int(1L)), 1)
+      }
+      let col = tbl.cols.unsafe_get(col_idx)
+      let vals : Array[ValId] = Array(capacity=cnt)
+      for i = 0; i < cnt; i = i + 1 {
+        vals.push(col.get(tids[i]))
+      }
+      vals.sort_by((a, b) => a.0.compare(b.0))
+      let mut distinct = 1
+      let mut prev = vals[0]
+      for i = 1; i < cnt; i = i + 1 {
+        let cur = vals[i]
+        if cur != prev {
+          distinct += 1
+          prev = cur
+        }
+      }
+      (Val(vt.intern_int(distinct.to_int64())), cnt)
+    }
+    CollectSet => {
+      let col = tbl.cols.unsafe_get(col_idx)
+      if cnt == 1 {
+        return (Val(vt.intern_sorted_set([col.get(tids[0])])), 1)
+      }
+      let vals : Array[ValId] = Array(capacity=cnt)
+      for i = 0; i < cnt; i = i + 1 {
+        vals.push(col.get(tids[i]))
+      }
+      vals.sort_by((a, b) => a.0.compare(b.0))
+      let dedup : Array[ValId] = Array(capacity=cnt)
+      let mut prev = vals[0]
+      dedup.push(prev)
+      for i = 1; i < cnt; i = i + 1 {
+        let cur = vals[i]
+        if cur != prev {
+          dedup.push(cur)
+          prev = cur
+        }
+      }
+      (Val(vt.intern_sorted_set(dedup)), cnt)
+    }
     Sum => {
       let col = tbl.cols.unsafe_get(col_idx)
       let mut all_int = true
@@ -517,7 +560,8 @@ fn eval_agg_empty(
   vt : ValTable,
 ) -> (EvalOutcome, Int32) raise DatalogError {
   match op {
-    Count => (Val(pack_inline_int(0L)), 0)
+    Count | CountDistinct => (Val(pack_inline_int(0L)), 0)
+    CollectSet => (Val(val_empty_set), 0)
     Min | Max => (Skip, 0)
     Sum => {
       let is_flt = static_ty == Float ||
@@ -1014,6 +1058,14 @@ fn eval_builtin_or_custom_call(
       }
       Val(vt.set_diff(a, b))
     }
+    "is_subset" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if a.tag() != TAG_SET || b.tag() != TAG_SET {
+        raise DatalogError::type_mismatch("`is_subset` expects (Set, Set)")
+      }
+      Val(ValTable::intern_bool(vt.set_is_subset(a, b)))
+    }
     "size" => {
       let a = args.unsafe_get(0)
       if a.tag() != TAG_SET {
@@ -1173,6 +1225,104 @@ fn eval_builtin_or_custom_call(
           raise DatalogError::type_mismatch(
             "`str_starts_with` expects (Str, Str)",
           )
+      }
+    "str_ends_with" =>
+      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
+        (Some(a), Some(b)) => Val(ValTable::intern_bool(a.has_suffix(b)))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_ends_with` expects (Str, Str)",
+          )
+      }
+    "str_lower" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_lower` expects Str")
+      }
+      Val(vt.str_ascii_case(a, false))
+    }
+    "str_upper" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_upper` expects Str")
+      }
+      Val(vt.str_ascii_case(a, true))
+    }
+    "str_trim" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_trim` expects Str")
+      }
+      Val(vt.str_trim_ascii(a))
+    }
+    "str_index_of" =>
+      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
+        (Some(a), Some(b)) => {
+          let idx : Int64 = if b.length() == 0 {
+            0L
+          } else {
+            match a.find(b) {
+              Some(p) => p.to_int64()
+              None => -1L
+            }
+          }
+          Val(vt.intern_int(idx))
+        }
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_index_of` expects (Str, Str)",
+          )
+      }
+    "str_last_index_of" =>
+      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
+        (Some(a), Some(b)) => {
+          let idx : Int64 = if b.length() == 0 {
+            a.length().to_int64()
+          } else {
+            match a.rev_find(b) {
+              Some(p) => p.to_int64()
+              None => -1L
+            }
+          }
+          Val(vt.intern_int(idx))
+        }
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_last_index_of` expects (Str, Str)",
+          )
+      }
+    "str_slice" => {
+      let a = args.unsafe_get(0)
+      match
+        (
+          a.tag() == TAG_STR,
+          vt.as_int(args.unsafe_get(1)),
+          vt.as_int(args.unsafe_get(2)),
+        ) {
+        (true, Some(st), Some(en)) => Val(vt.str_slice_utf16(a, st, en))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_slice` expects (Str, Int, Int)",
+          )
+      }
+    }
+    "str_split_set" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if a.tag() != TAG_STR || b.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_split_set` expects (Str, Str)")
+      }
+      Val(vt.str_split_set(a, b))
+    }
+    "to_str" => Val(vt.val_to_str(args.unsafe_get(0)))
+    "parse_int" =>
+      match vt.as_str(args.unsafe_get(0)) {
+        Some(s) =>
+          match parse_int64_ascii(s) {
+            Some(i) => Val(vt.intern_int(i))
+            None => Skip
+          }
+        None => raise DatalogError::type_mismatch("`parse_int` expects Str")
       }
     _ =>
       match custom_fns.get(name) {

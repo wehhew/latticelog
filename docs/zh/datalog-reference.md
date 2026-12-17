@@ -95,9 +95,9 @@ test "validate embedded policy rules" {
 | 推导规则 | `Head(...) :- Body1, Body2, ... .` | 必须满足范围受限（`E002`，结论里的变量必须在肯定条件中绑定）和分层规则（`E003`/`E006`） |
 | 分层否定 | `not Blocked(x)` / `not Score(x; 99)` | “分层”指先等被否定表整张算完再做判断；`not Atom(...)` 专用于表记录否定，布尔值取反请用 `!expr` |
 | 无环 `let` 绑定 | `let next = d + w` | 多个 `let` 之间不能循环引用（构成无环图 DAG）；算出的普通离散变量可以直接和肯定条件（`PosAtom`）的列做等值匹配（`CheckLetEq`） |
-| 分层聚合 | `let n = agg count() over Edge(x, _)` | 支持 `count()`、`sum(col)`、`min(col)`、`max(col)`。空分组时 `count`/`sum` 绑定为 `0`/`0.0`，`min`/`max` 则跳过当前规则。`Int` 求和采用 128 位精确累加器防溢出；`Float` 求和严格按规范逻辑主键序从左到右累加，确保四端舍入一致 |
-| 集合与特殊字面量 | `set[1, 2]`, `Top`, `IntervalEmpty` | `Top` 只允许出现在 `Flat<T>` 格值位置；`IntervalEmpty` 是 `Interval` 合并时的单位元（与任意区间合并仍得原区间） |
-| Kleene 三值逻辑 `Skip` | `iv_lo`, `iv_hi`, `flat_unwrap`, 空分组 `min`/`max` | 拆包无有效结果时，不抛错而是产出“跳过态 `Skip`”，直接忽略当前这组变量绑定（满足 `Skip \|\| true == true`、`false && Skip == false`、`!Skip == Skip`），绝不会在取反后误翻成 `true` |
+| 分层聚合 | `let n = agg count() over Edge(x, _)` | 支持 `count()`、`count_distinct(col)`、`sum(col)`、`min(col)`、`max(col)`、`collect_set(col)`。空分组时 `count`/`count_distinct`/`sum`/`collect_set` 分别绑定为 `0`/`0`/`0` 或 `0.0`/`set[]`，`min`/`max` 则跳过当前规则。`Int` 求和采用 128 位精确累加器防溢出；`Float` 求和严格按规范逻辑主键序从左到右累加；`collect_set` 受 `MAX_SET_DEPTH = 64` 与 `max_arena_cells` 预算保护 |
+| 集合与特殊字面量 | `set[1, 2]`, `Top`, `IntervalEmpty` | `Top` 只允许出现在 `Flat<T>` 格值位置；`IntervalEmpty` 是 `Interval` 合并时的单位元（与任意区间合并仍得原区间）；嵌套 `Set` 深度上限为 `64` |
+| Kleene 三值逻辑 `Skip` | `iv_lo`, `iv_hi`, `flat_unwrap`, `parse_int`, 空分组 `min`/`max` | 拆包或解析无有效结果时，不抛错而是产出“跳过态 `Skip`”，直接忽略当前这组变量绑定（满足 `Skip \|\| true == true`、`false && Skip == false`、`!Skip == Skip`），绝不会在取反后误翻成 `true` |
 
 ---
 
@@ -115,23 +115,23 @@ test "validate embedded policy rules" {
 | `Max<Float>` | `Float` | 有限规范浮点数，取 `max` | 无 | 单调方向与 `Max<Int>` 相同 |
 | `BoolOr` | `Bool` | `false < true`（逻辑或 `\|\|`） | 无 | 过滤条件中裸写 `b` 或 `b == true` 单调 |
 | `BoolAnd` | `Bool` | `true < false`（逻辑与 `&&`） | 无 | 过滤条件中 `!b` 或 `b == false` 单调；裸写 `b` 非单调 |
-| `SetUnion` | `Set` | 子集包含关系（求并集 `union`） | 无 | `x in s`、`union(s, t)`、`intersect(s, t)`、`diff(s, discrete_set)`、`size(s) >= k` 单调；`diff(_, s)`、`size(s) <= k`、`not in` 必须放到下一层 |
+| `SetUnion` | `Set` | 子集包含关系（求并集 `union`） | 无 | `x in s`、`is_subset(discrete_set, s)`（`Mono(BoolOr)`）、`union(s, t)`、`intersect(s, t)`、`diff(s, discrete_set)`、`size(s) >= k` 单调；`is_subset(s, _)`、`diff(_, s)`、`size(s) <= k`、`not in` 必须放到下一层 |
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top`（两个不同常量冲突合并为 `Top`） | 无 | `is_top(c)`、`c == Top`、`flat_{add,sub,mul}` 单调；`flat(x)` / `flat_unwrap(c)` 必须放到下一层 |
-| `Interval` | `Interval` | `Empty < [lo, hi]`（取能包住两者的最小凸包区间） | 单键更新超过 `widen_delay` 次后触发 Cousot 加宽（将持续外扩的边界放宽到无穷大以保证终止） | `iv_{add,sub,mul}`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` 单调；`iv` / `iv_point` / `iv_lo` / `iv_hi` / `iv_is_empty` / `iv_is_bounded` 必须放到下一层 |
+| `Interval` | `Interval` | `Empty < [lo, hi]`（取能包住两者的最小凸包区间） | Cousot 加宽（可选 `widen_thresholds` 阈值加宽 + 有界 `narrow_iterations` 窄化） | `iv_{add,sub,mul,meet,join}`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` 单调；`iv` / `iv_point` / `iv_{le,ge,lt,gt}` / `iv_lo` / `iv_hi` / `iv_is_empty` / `iv_is_bounded` 必须放到下一层 |
 | `CustomName` | 用户自定义 `Value` | 通过 `Engine::register_lattice` 注册 | 可选 `widen` 回调（会校验扩张性，即结果必须包住原值） | 自定义单调函数通过 `register_fn(..., is_monotone=true)` 注册 |
 
 ---
 
-## 内置函数速查（共 34 个）
+## 内置函数速查（共 51 个）
 
 | 分类 | 函数（名称 / 参数） |
 | :--- | :--- |
-| **区间 `Interval`（15 个）** | `iv(lo, hi)`\*、`iv_point(x)`\*、`iv_empty()`、`iv_top()`、`iv_lo_le(iv, k)`、`iv_hi_ge(iv, k)`、`iv_contains(iv, k)`、`iv_not_empty(iv)`、`iv_is_empty(iv)`\*、`iv_is_bounded(iv)`\*、`iv_lo(iv)`\*（可能产出 `Skip`）、`iv_hi(iv)`\*（可能产出 `Skip`）、`iv_add(a, b)`、`iv_sub(a, b)`、`iv_mul(a, b)`（基于 `UInt64` 外扩饱和到 `±inf`，且 `0 * ±inf = 0`） |
-| **集合 `Set`（4 个）** | `union(a, b)`、`intersect(a, b)`、`diff(a, b)`（当 `b` 为离散值时对 `a` 单调）、`size(s)`（作用在 `SetUnion` 上呈 `Mono(MaxInt)` 单调性，即集合越大元素数越大） |
+| **区间 `Interval`（21 个）** | `iv(lo, hi)`\*、`iv_point(x)`\*、`iv_empty()`、`iv_top()`、`iv_le(k)`\*、`iv_ge(k)`\*、`iv_lt(k)`\*（`INT64_MIN -> Empty`）、`iv_gt(k)`\*（`INT64_MAX -> Empty`）、`iv_meet(a, b)`、`iv_join(a, b)`、`iv_lo_le(iv, k)`、`iv_hi_ge(iv, k)`、`iv_contains(iv, k)`、`iv_not_empty(iv)`、`iv_is_empty(iv)`\*、`iv_is_bounded(iv)`\*、`iv_lo(iv)`\*（可能产出 `Skip`）、`iv_hi(iv)`\*（可能产出 `Skip`）、`iv_add(a, b)`、`iv_sub(a, b)`、`iv_mul(a, b)`（基于 `UInt64` 外扩饱和到 `±inf`，且 `0 * ±inf = 0`） |
+| **集合 `Set`（5 个）** | `union(a, b)`、`intersect(a, b)`、`diff(a, b)`（当 `b` 为离散值时对 `a` 单调）、`is_subset(a, b)`（当 `a` 为离散值时对 `b` 单调 `Mono(BoolOr)`；对 `a` 反单调）、`size(s)`（作用在 `SetUnion` 上呈 `Mono(MaxInt)` 单调性） |
 | **平坦格 `Flat`（6 个）** | `is_top(x)`、`flat(x)`\*、`flat_unwrap(x)`\*（遇到 `Top` 产出 `Skip`）、`flat_add(a, b)`、`flat_sub(a, b)`、`flat_mul(a, b)`（满足 `flat_mul(Top, 0) == 0`） |
-| **数值与字符串（9 个）** | `to_float(x)`、`to_int(x)`（严格检查范围 `[-2^63, 2^63)`）、`abs(x)`\*（支持 `Int`/`Float`）、`min_val(a, b)`、`max_val(a, b)`、`str_len(s)`\*（按 UTF-16 码元计数，O(1) 耗时）、`str_concat(a, b)`\*（受字符串字节预算约束）、`str_contains(s, sub)`\*、`str_starts_with(s, pfx)`\* |
+| **数值、字符串与转换（19 个）** | `to_float(x)`、`to_int(x)`（严格检查范围 `[-2^63, 2^63)`）、`abs(x)`\*（支持 `Int`/`Float`）、`min_val(a, b)`、`max_val(a, b)`、`str_len(s)`\*（UTF-16 码元计数，O(1)）、`str_concat(a, b)`\*、`str_contains(s, sub)`\*、`str_starts_with(s, pfx)`\*、`str_ends_with(s, suf)`\*、`str_lower(s)`\*（纯 ASCII `'A'..'Z'`）、`str_upper(s)`\*（纯 ASCII `'a'..'z'`）、`str_trim(s)`\*（纯 ASCII `' '`/`'\t'`/`'\n'`/`'\r'`）、`str_index_of(s, sub)`\*（`"" -> 0`，未找到 `-> -1`）、`str_last_index_of(s, sub)`\*（`"" -> len`，未找到 `-> -1`）、`str_slice(s, start, end)`\*（按 UTF-16 夹紧 `[start, end)`）、`str_split_set(s, sep)`\*（去重 `Set`；`sep == ""` 按 Unicode 标量单元拆分且保留孤立代理、`"" -> set[]`）、`to_str(v)`\*（任意值；`Str` 原样返回不加引号；`-0.0 -> "0"`；受 `max_string_bytes` 实时守卫）、`parse_int(s)`\*（严格纯 ASCII `^[+-]?[0-9]+$`，非法或溢出返回 `Skip`） |
 
-> \* 标注 `*` 的函数严格只接收离散参数（普通关系列、常量或上层已算完的固定值）；如果在同一个循环层（SCC）内把仍在迭代更新的格值直接传给它们，会判定为 `NonMono` 并由 `E006` 静态拦下。
+> \* 标注 `*` 的函数严格只接收离散参数（普通关系列、常量或上层已算完的固定值）；如果在同一个循环层（SCC）内把仍在迭代更新的格值直接传给它们，会判定为 `NonMono` 并由 `E006` 静态拦下。所有构造字符串/集合的内置函数均受 `max_string_bytes` / `max_arena_cells` 预算保护。`v0.2.0` 起 5 个演进型公开枚举（`AggOp`、`ColType`、`LatticeKind`、`ShredStep`、`ShredExpr`，以及已有的 `ErrorKind`）标记 `#non_exhaustive`；`Value`（9 变体）与 `JsonIntEncoding` 保持穷举。
 
 ---
 
@@ -232,7 +232,7 @@ let typed : Array[AuditRowJson] = eng.query_typed(
    - `Top` ↔ `{"$top": true}`
    - `Custom(tag, payload)` ↔ `{"$custom": <Int32>, "payload": "<lowercase-hex>"}`
 3. **按结构挑选字段的拆解器（`ShredSpec` / `ShredRule`）**：
-   - 以非递归迭代方式把深层嵌套 JSON 文档（例如 CycloneDX SBOM 依赖清单）直接投影为精简关系表，支持 `Field`、`Index`、`EachElem`、`EachElemIndexed`、`EachEntry`、`bind`、`Path`、`Ctx`、`Const`、`SelfVal`；开启 `optional=true` 时只会跳过缺失字段或 `null`，如果字段存在但类型不符仍会严格拦截报错。
+   - 以非递归迭代方式把深层嵌套 JSON 文档（例如 CycloneDX SBOM 依赖清单）直接投影为精简关系表，支持 `Field`、`Index`、`EachElem`、`EachElemIndexed`、`EachEntry`、`bind`、`Path`、`Ctx`、`Const`、`SelfVal` 以及 `Coalesce([...])`（严格区分 `Found | BranchMiss | SkipRule`，`null` 节点遇 `Field`/`Path` 绝不伪造默认值，真实类型与精度错误绝不吞掉）。
 4. **无 Schema 无损整文档入图（`load_json_str_doc`）**：
    - 仅在整棵文档遍历和预算校验全部成功后，才会自动声明 4 张防语义坍塌的关系表（`<prefix>j_node(id, kind, len)`、`j_val(id, val)`、`j_prop(obj_id, key, val_id)`、`j_elem(arr_id, idx, val_id)`），精准区分 `[]`、`{}`、`null`、键缺失、`0`、`0.0`、`"0"` 和 `false`。
 
@@ -291,7 +291,7 @@ moon bench --release --target native
 | 能力维度 | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
 | :--- | :--- | :--- | :--- |
 | **核心模型** | 通用 **Lattice Datalog**（9 种内置统一提升格 + 自定义 `LatticeOps` + Cousot 加宽） | 经典批处理 Datalog（仅支持纯集合，不含格计算） | 基于字符串元组的正 Datalog |
-| **语言与检查能力** | 运行期 DSL + `^~~~` 源码诊断、E006 单调性分层检查、分层 `not`、无环 `let`、`agg`（`count`/`sum`/`min`/`max`）、34 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、附带 `moon prove` 辅助引理 | 纯编程 API 构图（不支持 DSL、`not`、算术、聚合或动态更新规则） |
+| **语言与检查能力** | 运行期 DSL + `^~~~` 源码诊断、E006 单调性分层检查、分层 `not`、无环 `let`、`agg`（`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`）、51 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、附带 `moon prove` 辅助引理 | 纯编程 API 构图（不支持 DSL、`not`、算术、聚合或动态更新规则） |
 | **增量与删除策略** | 非加宽层执行半朴素增量 `add_fact`；`retract` 与可加宽递归层执行受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive，先删受影响结论再尝试重推）增量删除 |
 | **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（`explain()` + 标记-压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `load_json_doc`） | 无 | 无 |
 | **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`），零第三方依赖 | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |

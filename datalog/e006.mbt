@@ -228,7 +228,7 @@ fn eval_expr_tone(
             Mono(Interval) => Mono(Interval)
             _ => NonMono
           }
-        // Discrete-only interval / flat / scalar functions
+        // Discrete-only interval / flat / scalar / string functions
         "iv"
         | "iv_point"
         | "iv_le"
@@ -245,7 +245,17 @@ fn eval_expr_tone(
         | "str_len"
         | "str_concat"
         | "str_contains"
-        | "str_starts_with" => NonMono
+        | "str_starts_with"
+        | "str_ends_with"
+        | "str_lower"
+        | "str_upper"
+        | "str_trim"
+        | "str_index_of"
+        | "str_last_index_of"
+        | "str_slice"
+        | "str_split_set"
+        | "to_str"
+        | "parse_int" => NonMono
         // Set ops
         "union" | "intersect" =>
           match combine_same_mono(tones[0], tones[1]) {
@@ -255,6 +265,12 @@ fn eval_expr_tone(
         "diff" =>
           if tones[1] == Discrete && tones[0] == Mono(SetUnion) {
             Mono(SetUnion)
+          } else {
+            NonMono
+          }
+        "is_subset" =>
+          if tones[0] == Discrete && tones[1] == Mono(SetUnion) {
+            Mono(BoolOr)
           } else {
             NonMono
           }

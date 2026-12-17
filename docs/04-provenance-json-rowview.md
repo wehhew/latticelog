@@ -158,11 +158,14 @@ The walk uses an explicit heap work stack instead of recursion (safe on Wasm32's
 | `Field(key)` | Immediate field `key` on the current JSON object. |
 | `Path(["a", "b"])` | Nested object-only key chain starting from the current object (no array fan-out). |
 | `Ctx(var_name)` | A variable captured by an enclosing `bind`, `EachElemIndexed`, or `EachEntry`. |
-| `Const(val)` | A constant `@latticelog.Value`. |
+| `Const(val)` | A constant `@latticelog.Value` (validated upfront for finite floats and `MAX_SET_DEPTH = 64`). |
+| `Coalesce([e1, e2, ...])` | Evaluates candidates iteratively left-to-right, returning the first present non-`null` value (`BranchMiss` falls back; structural `cur == null` under `Field`/`Path` returns `SkipRule` when `optional=true` or `InvalidJson` when `optional=false` without fabricating defaults; mid-`Path` `null` on a real object falls back, while wrong types / `TypeMismatch` / `JsonPrecisionError` are never swallowed). |
+
+> **`#non_exhaustive` enums (`v0.2.0`)**: `ShredStep` and `ShredExpr` (along with `AggOp`, `ColType`, `LatticeKind`, and `ErrorKind`) are marked `#non_exhaustive` so future variants remain SemVer-compatible; `Value` (9 variants) and `JsonIntEncoding` stay exhaustive.
 
 ### Upfront Validation & `optional=true` Safety
 
-Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically: `max_depth > 0`, `Index >= 0`, every `Ctx(...)` variable is in lexical scope, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`).
+Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically (iteratively): `max_depth > 0`, `Index >= 0`, non-empty `Coalesce` with nesting depth `<= 64` and expanded node count `<= 4096`, every `Ctx(...)` (including inside `Coalesce`) is in lexical scope, every `Const(v)` has finite floats and `Set` depth `<= 64`, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`).
 
 Setting `optional=true` on a `ShredRule` skips that rule (or row) silently **only** when a key is missing, an array index is out of bounds, or the value is `null`. **Real type or precision errors still fail loudly** — for instance, `"NOT_INT"` in an `Int` column raises `InvalidJson` and rolls back the entire batch cleanly.
 

@@ -94,9 +94,9 @@ For programs referencing custom lattices or custom functions, use `validate_prog
 | Rule | `Head(...) :- Body1, Body2, ... .` | Must satisfy Range Restriction (`E002`) and stratification (`E003`/`E006`). |
 | Stratified negation | `not Blocked(x)` / `not Score(x; 99)` | `not Atom(...)` is strictly for relation negation; use `!expr` for boolean negation. |
 | Acyclic `let` binding | `let next = d + w` | Acyclic DAG; discrete `let` vars may unify with `PosAtom` columns (`CheckLetEq`). |
-| Stratified aggregation | `let n = agg count() over Edge(x, _)` | Ops: `count()`, `sum(col)`, `min(col)`, `max(col)`. Empty group binds `0`/`0.0` for `count`/`sum`, skips rule for `min`/`max`. `Int` `sum` uses an exact 128-bit accumulator; `Float` `sum` left-folds in canonical logical PK order. |
-| Set & special literals | `set[1, 2]`, `Top`, `IntervalEmpty` | `Top` is only valid in `Flat<T>` positions; `IntervalEmpty` is the identity of `Interval`. |
-| Kleene 3VL `Skip` | `iv_lo`, `iv_hi`, `flat_unwrap`, empty `min`/`max` | `Skip` silently skips the current binding (`Skip \|\| true == true`, `false && Skip == false`, `!Skip == Skip`), never flipping negation. |
+| Stratified aggregation | `let n = agg count() over Edge(x, _)` | Ops: `count()`, `count_distinct(col)`, `sum(col)`, `min(col)`, `max(col)`, `collect_set(col)`. Empty group binds `0`/`0.0`/`set[]` for `count`/`count_distinct`/`sum`/`collect_set`, skips rule for `min`/`max`. `Int` `sum` uses an exact 128-bit accumulator; `Float` `sum` left-folds in canonical logical PK order; `collect_set` enforces `MAX_SET_DEPTH = 64` and `max_arena_cells`. |
+| Set & special literals | `set[1, 2]`, `Top`, `IntervalEmpty` | `Top` is only valid in `Flat<T>` positions; `IntervalEmpty` is the identity of `Interval`. Nested `Set` depth is capped at `64`. |
+| Kleene 3VL `Skip` | `iv_lo`, `iv_hi`, `flat_unwrap`, `parse_int`, empty `min`/`max` | `Skip` silently skips the current binding (`Skip \|\| true == true`, `false && Skip == false`, `!Skip == Skip`), never flipping negation. |
 
 ---
 
@@ -112,23 +112,23 @@ All lattices are uniformly lifted above an internal `VAL_BOTTOM` (absent key):
 | `Max<Float>` | `Float` | Finite canonical float, `max` | None | Same polarity as `Max<Int>` |
 | `BoolOr` | `Bool` | `false < true` (`\|\|`) | None | Bare `b` or `b == true` monotone in filter |
 | `BoolAnd` | `Bool` | `true < false` (`&&`) | None | `!b` or `b == false` monotone in filter; bare `b` is non-monotone |
-| `SetUnion` | `Set` | Subset inclusion (`union`) | None | `x in s`, `union(s, t)`, `intersect(s, t)`, `diff(s, discrete_set)`, `size(s) >= k` monotone; `diff(_, s)`, `size(s) <= k`, `not in` require next stratum |
+| `SetUnion` | `Set` | Subset inclusion (`union`) | None | `x in s`, `is_subset(discrete_set, s)` (`Mono(BoolOr)`), `union(s, t)`, `intersect(s, t)`, `diff(s, discrete_set)`, `size(s) >= k` monotone; `is_subset(s, _)`, `diff(_, s)`, `size(s) <= k`, `not in` require next stratum |
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top` (conflicts join to `Top`) | None | `is_top(c)`, `c == Top`, `flat_{add,sub,mul}` monotone; `flat(x)`/`flat_unwrap(c)` require next stratum |
-| `Interval` | `Interval` | `Empty < [lo, hi]` (hull join) | Cousot widening after `widen_delay` per-key upgrades | `iv_{add,sub,mul}`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` monotone; `iv`/`iv_point`/`iv_lo`/`iv_hi`/`iv_is_empty`/`iv_is_bounded` require next stratum |
+| `Interval` | `Interval` | `Empty < [lo, hi]` (hull join) | Cousot widening (optional `widen_thresholds` + bounded `narrow_iterations`) | `iv_{add,sub,mul,meet,join}`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` monotone; `iv`/`iv_point`/`iv_{le,ge,lt,gt}`/`iv_lo`/`iv_hi`/`iv_is_empty`/`iv_is_bounded` require next stratum |
 | `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Optional `widen` callback (checked extensive) | Custom monotone ops registered via `register_fn(..., is_monotone=true)` |
 
 ---
 
-## Built-in Functions Reference (34 Functions)
+## Built-in Functions Reference (51 Functions)
 
 | Category | Functions (Name / Arity) |
 | :--- | :--- |
-| **Interval (15)** | `iv(lo, hi)`\*, `iv_point(x)`\*, `iv_empty()`, `iv_top()`, `iv_lo_le(iv, k)`, `iv_hi_ge(iv, k)`, `iv_contains(iv, k)`, `iv_not_empty(iv)`, `iv_is_empty(iv)`\*, `iv_is_bounded(iv)`\*, `iv_lo(iv)`\* (may `Skip`), `iv_hi(iv)`\* (may `Skip`), `iv_add(a, b)`, `iv_sub(a, b)`, `iv_mul(a, b)` (`UInt64` outer-saturating to `±inf`, `0 * ±inf = 0`) |
-| **Set (4)** | `union(a, b)`, `intersect(a, b)`, `diff(a, b)` (monotone in `a` when `b` is discrete), `size(s)` (`Mono(MaxInt)` on `SetUnion`) |
+| **Interval (21)** | `iv(lo, hi)`\*, `iv_point(x)`\*, `iv_empty()`, `iv_top()`, `iv_le(k)`\*, `iv_ge(k)`\*, `iv_lt(k)`\* (`INT64_MIN -> Empty`), `iv_gt(k)`\* (`INT64_MAX -> Empty`), `iv_meet(a, b)`, `iv_join(a, b)`, `iv_lo_le(iv, k)`, `iv_hi_ge(iv, k)`, `iv_contains(iv, k)`, `iv_not_empty(iv)`, `iv_is_empty(iv)`\*, `iv_is_bounded(iv)`\*, `iv_lo(iv)`\* (may `Skip`), `iv_hi(iv)`\* (may `Skip`), `iv_add(a, b)`, `iv_sub(a, b)`, `iv_mul(a, b)` (`UInt64` outer-saturating to `±inf`, `0 * ±inf = 0`) |
+| **Set (5)** | `union(a, b)`, `intersect(a, b)`, `diff(a, b)` (monotone in `a` when `b` is discrete), `is_subset(a, b)` (monotone `Mono(BoolOr)` in `b` when `a` is discrete; anti-monotone in `a`), `size(s)` (`Mono(MaxInt)` on `SetUnion`) |
 | **Flat (6)** | `is_top(x)`, `flat(x)`\*, `flat_unwrap(x)`\* (`Top` -> `Skip`), `flat_add(a, b)`, `flat_sub(a, b)`, `flat_mul(a, b)` (`flat_mul(Top, 0) == 0`) |
-| **Numeric & String (9)** | `to_float(x)`, `to_int(x)` (range-checked `[-2^63, 2^63)`), `abs(x)`\* (`Int`/`Float`), `min_val(a, b)`, `max_val(a, b)`, `str_len(s)`\* (UTF-16 code units, O(1)), `str_concat(a, b)`\* (budget-checked), `str_contains(s, sub)`\*, `str_starts_with(s, pfx)`\* |
+| **Numeric, String & Conversion (19)** | `to_float(x)`, `to_int(x)` (range-checked `[-2^63, 2^63)`), `abs(x)`\* (`Int`/`Float`), `min_val(a, b)`, `max_val(a, b)`, `str_len(s)`\* (UTF-16 code units, O(1)), `str_concat(a, b)`\*, `str_contains(s, sub)`\*, `str_starts_with(s, pfx)`\*, `str_ends_with(s, suf)`\*, `str_lower(s)`\* (pure ASCII `'A'..'Z'`), `str_upper(s)`\* (pure ASCII `'a'..'z'`), `str_trim(s)`\* (ASCII `' '`/`'\t'`/`'\n'`/`'\r'`), `str_index_of(s, sub)`\* (`"" -> 0`, miss `-> -1`), `str_last_index_of(s, sub)`\* (`"" -> len`, miss `-> -1`), `str_slice(s, start, end)`\* (clamped UTF-16 `[start, end)`), `str_split_set(s, sep)`\* (deduped `Set`; `sep == ""` splits Unicode scalar units preserving lone surrogates, `"" -> set[]`), `to_str(v)`\* (any value; `Str` identity unquoted; `-0.0 -> "0"`; live `max_string_bytes` guard), `parse_int(s)`\* (strict ASCII `^[+-]?[0-9]+$`, invalid/overflow -> `Skip`) |
 
-> \* Strictly discrete-only (`NonMono` when given an active same-SCC lattice argument; enforced statically by `E006`).
+> \* Strictly discrete-only (`NonMono` when given an active same-SCC lattice argument; enforced statically by `E006`). All string/set constructors enforce `max_string_bytes` / `max_arena_cells`. Evolving public enums (`AggOp`, `ColType`, `LatticeKind`, `ShredStep`, `ShredExpr`, `ErrorKind`) are marked `#non_exhaustive` in `v0.2.0`; `Value` (9 variants) and `JsonIntEncoding` remain exhaustive.
 
 ---
 
@@ -229,7 +229,7 @@ let typed : Array[AuditRowJson] = eng.query_typed(
    - `Top` ↔ `{"$top": true}`
    - `Custom(tag, payload)` ↔ `{"$custom": <Int32>, "payload": "<lowercase-hex>"}`
 3. **Schema-guided selective shredding (`ShredSpec` / `ShredRule`)**:
-   - Iteratively projects nested documents (such as CycloneDX SBOMs) into narrow relational tables via `Field`, `Index`, `EachElem`, `EachElemIndexed`, `EachEntry`, `bind`, `Path`, `Ctx`, `Const`, `SelfVal`, with `optional=true` skipping only missing/null fields while still catching type mismatches.
+   - Iteratively projects nested documents (such as CycloneDX SBOMs) into narrow relational tables via `Field`, `Index`, `EachElem`, `EachElemIndexed`, `EachEntry`, `bind`, `Path`, `Ctx`, `Const`, `SelfVal`, and `Coalesce([...])` (with iterative validation & `Found | BranchMiss | SkipRule` semantics so `null` objects never fabricate defaults and type/precision mismatches are never swallowed).
 4. **Schema-free lossless document graph (`load_json_str_doc`)**:
    - Auto-declares 4 anti-collapse relations (`<prefix>j_node(id, kind, len)`, `j_val(id, val)`, `j_prop(obj_id, key, val_id)`, `j_elem(arr_id, idx, val_id)`) only after traversal & budget checks succeed, distinguishing `[]`, `{}`, `null`, missing keys, `0`, `0.0`, `"0"`, and `false`.
 
@@ -288,7 +288,7 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 | Capability | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
 | :--- | :--- | :--- | :--- |
 | **Core model** | General **Lattice Datalog** (9 built-in lifted lattices + custom `LatticeOps` + Cousot widening) | Classic batch Datalog (sets only, no lattices) | Positive Datalog over string tuples |
-| **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`sum`/`min`/`max`), 34 builtins | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
+| **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`), 51 builtins | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
 | **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata); affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
 | **Provenance & data bridge** | Flat JSON Why-Provenance DAG (`explain()` + Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `load_json_doc`) | None | None |
 | **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |

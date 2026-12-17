@@ -102,6 +102,11 @@ const MAX_POOL_IDX : Int32 = 536_870_911
 const MAX_SLOT_CAP : Int32 = 0x4000_0000
 
 ///|
+/// Maximum nesting depth permitted for `Value::Set` values across all engine
+/// ingestion, literal, aggregation, and lookup entry points.
+const MAX_SET_DEPTH : Int32 = 64
+
+///|
 const IV_FLAG_LO_NEG_INF : Byte = b'\x01'
 
 ///|
@@ -166,6 +171,7 @@ priv struct ValTable {
   // CSR flat Set pool: set i is set_elems[set_offsets[i] ..< set_offsets[i+1]]
   set_elems : Array[ValId]
   set_offsets : Array[Int32]
+  set_depths : Array[Int32]
   mut set_slots : FixedArray[Int32]
   mut set_mask : Int32
   // Parallel flat Interval pool
@@ -188,6 +194,7 @@ fn new_val_table(
   let init_cap = 64
   let init_mask = init_cap - 1
   let set_offsets : Array[Int32] = [0, 0] // slot 0 = empty set []
+  let set_depths : Array[Int32] = [1] // slot 0 (`set[]`) has nesting depth 1
   let set_slots = FixedArray::make(init_cap, -1)
   let empty_h = finalize_hash(mix_u32(HASH_SEED, 0U))
   set_slots[(empty_h & init_mask.reinterpret_as_uint()).reinterpret_as_int()] = 0
@@ -220,6 +227,7 @@ fn new_val_table(
     f64_mask: init_mask,
     set_elems: [],
     set_offsets,
+    set_depths,
     set_slots,
     set_mask: init_mask,
     iv_lo,
@@ -655,6 +663,23 @@ fn ValTable::intern_sorted_set(
   while true {
     let id = self.set_slots[pos]
     if id == -1 {
+      let mut max_child_depth = 0
+      for x in xs {
+        if x.tag() == TAG_SET {
+          let d = self.set_depths[x.payload()]
+          if d > max_child_depth {
+            max_child_depth = d
+          }
+        }
+      }
+      let depth = max_child_depth + 1
+      if depth > MAX_SET_DEPTH {
+        raise DatalogError::make(
+          ResourceLimitExceeded,
+          "nested Set depth exceeds limit \{MAX_SET_DEPTH}",
+          hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
+        )
+      }
       let idx = self.set_offsets.length() - 1
       self.check_pool_idx(idx)
       self.charge_arena(xs.length() + 1)
@@ -662,6 +687,7 @@ fn ValTable::intern_sorted_set(
         self.set_elems.push(x)
       }
       self.set_offsets.push(self.set_elems.length())
+      self.set_depths.push(depth)
       self.set_slots[pos] = idx
       if need_rehash(idx + 1, self.set_mask) {
         self.rehash_set()
@@ -825,10 +851,10 @@ fn ValTable::intern_custom(
 }
 
 ///|
-/// Interns a public `Value` into its canonical 32-bit `ValId`.
-fn ValTable::intern_value(
+fn ValTable::intern_value_depth(
   self : ValTable,
   v : Value,
+  depth : Int32,
 ) -> ValId raise DatalogError {
   match v {
     Int(i) => self.intern_int(i)
@@ -836,9 +862,16 @@ fn ValTable::intern_value(
     Bool(b) => ValTable::intern_bool(b)
     Str(s) => self.intern_str(s)
     Set(xs) => {
+      if depth + 1 > MAX_SET_DEPTH {
+        raise DatalogError::make(
+          ResourceLimitExceeded,
+          "nested Set depth exceeds limit \{MAX_SET_DEPTH}",
+          hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
+        )
+      }
       let ids : Array[ValId] = Array(capacity=xs.length())
       for x in xs {
-        ids.push(self.intern_value(x))
+        ids.push(self.intern_value_depth(x, depth + 1))
       }
       self.intern_set(ids)
     }
@@ -850,12 +883,19 @@ fn ValTable::intern_value(
 }
 
 ///|
-/// Pure read-only lookup of a public `Value` (zero pool mutation, zero budget charge).
-/// Validates and canonicalizes ALL nested values (e.g. rejects `NaN`/`±Inf` even when
-/// an earlier sibling element is absent from the pool).
-fn ValTable::lookup_value(
+/// Interns a public `Value` into its canonical 32-bit `ValId`.
+fn ValTable::intern_value(
   self : ValTable,
   v : Value,
+) -> ValId raise DatalogError {
+  self.intern_value_depth(v, 0)
+}
+
+///|
+fn ValTable::lookup_value_depth(
+  self : ValTable,
+  v : Value,
+  depth : Int32,
 ) -> ValId? raise DatalogError {
   match v {
     Int(i) => {
@@ -913,13 +953,20 @@ fn ValTable::lookup_value(
       None
     }
     Set(xs) => {
+      if depth + 1 > MAX_SET_DEPTH {
+        raise DatalogError::make(
+          ResourceLimitExceeded,
+          "nested Set depth exceeds limit \{MAX_SET_DEPTH}",
+          hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
+        )
+      }
       if xs.length() == 0 {
         return Some(val_empty_set)
       }
       let ids : Array[ValId] = Array(capacity=xs.length())
       let mut all_found = true
       for x in xs {
-        match self.lookup_value(x) {
+        match self.lookup_value_depth(x, depth + 1) {
           Some(id) => ids.push(id)
           None => all_found = false
         }
@@ -1007,6 +1054,17 @@ fn ValTable::lookup_value(
       None
     }
   }
+}
+
+///|
+/// Pure read-only lookup of a public `Value` (zero pool mutation, zero budget charge).
+/// Validates and canonicalizes ALL nested values (e.g. rejects `NaN`/`±Inf` and
+/// nested `Set` depth > `MAX_SET_DEPTH` even when an earlier sibling is absent).
+fn ValTable::lookup_value(
+  self : ValTable,
+  v : Value,
+) -> ValId? raise DatalogError {
+  self.lookup_value_depth(v, 0)
 }
 
 ///|
@@ -1113,6 +1171,7 @@ fn ValTable::rollback_to(self : ValTable, snap : ValTableSnapshot) -> Unit {
   if self.set_offsets.length() - 1 > snap.sets_len {
     while self.set_offsets.length() - 1 > snap.sets_len {
       ignore(self.set_offsets.pop())
+      ignore(self.set_depths.pop())
     }
     while self.set_elems.length() > snap.set_elems_len {
       ignore(self.set_elems.pop())
@@ -1205,6 +1264,7 @@ fn ValTable::clone(self : ValTable) -> ValTable {
     f64_mask: self.f64_mask,
     set_elems: self.set_elems.copy(),
     set_offsets: self.set_offsets.copy(),
+    set_depths: self.set_depths.copy(),
     set_slots: self.set_slots.copy(),
     set_mask: self.set_mask,
     iv_lo: self.iv_lo.copy(),

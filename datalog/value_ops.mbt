@@ -761,18 +761,11 @@ fn ValTable::sorted_set_semantic_memo(
 }
 
 ///|
-fn ValTable::sorted_set_semantic(
+fn ValTable::materialize_memo(
   self : ValTable,
-  set_id : ValId,
-) -> Array[ValId] {
-  let memo : Map[Int32, Array[ValId]] = Map([])
-  self.sorted_set_semantic_memo(set_id, memo)
-}
-
-///|
-/// Materializes a canonical `ValId` back into a public `Value` with
-/// deterministic cross-run set ordering.
-fn ValTable::materialize(self : ValTable, id : ValId) -> Value {
+  id : ValId,
+  memo : Map[Int32, Array[ValId]],
+) -> Value {
   let t = id.tag()
   if t == TAG_INLINE_INT {
     Int(unpack_inline_int(id))
@@ -783,10 +776,10 @@ fn ValTable::materialize(self : ValTable, id : ValId) -> Value {
   } else if t == TAG_STR {
     Str(self.strings[id.payload()])
   } else if t == TAG_SET {
-    let sorted = self.sorted_set_semantic(id)
+    let sorted = self.sorted_set_semantic_memo(id, memo)
     let out : Array[Value] = Array(capacity=sorted.length())
     for x in sorted {
-      out.push(self.materialize(x))
+      out.push(self.materialize_memo(x, memo))
     }
     Set(out)
   } else if t == TAG_INTERVAL {
@@ -806,6 +799,87 @@ fn ValTable::materialize(self : ValTable, id : ValId) -> Value {
   } else {
     abort("internal invariant violated: attempted to materialize VAL_BOTTOM")
   }
+}
+
+///|
+/// Materializes a canonical `ValId` back into a public `Value` with
+/// deterministic cross-run set ordering (sharing one sort memo across nested sets).
+fn ValTable::materialize(self : ValTable, id : ValId) -> Value {
+  let t = id.tag()
+  if t == TAG_SET {
+    let memo : Map[Int32, Array[ValId]] = Map([])
+    self.materialize_memo(id, memo)
+  } else if t == TAG_INLINE_INT {
+    Int(unpack_inline_int(id))
+  } else if t == TAG_BIG_INT {
+    Int(self.int64s[id.payload()])
+  } else if t == TAG_FLOAT {
+    Float(self.floats[id.payload()])
+  } else if t == TAG_STR {
+    Str(self.strings[id.payload()])
+  } else if t == TAG_INTERVAL {
+    let (lo, hi) = self.interval_bounds(id)
+    Interval(lo~, hi~)
+  } else if t == TAG_EXT {
+    let e = self.exts[id.payload()]
+    Custom(tag=e.tag, payload=e.payload)
+  } else if id == val_true {
+    Bool(true)
+  } else if id == val_false {
+    Bool(false)
+  } else if id == val_interval_empty {
+    IntervalEmpty
+  } else if id == val_top {
+    Top
+  } else {
+    abort("internal invariant violated: attempted to materialize VAL_BOTTOM")
+  }
+}
+
+///|
+fn val_hex_nibble(n : Int32) -> Char {
+  if n < 10 {
+    (48 + n).unsafe_to_char()
+  } else {
+    (87 + n).unsafe_to_char()
+  }
+}
+
+///|
+/// Raw UTF-16 JSON string escaper (lone-surrogate safe; never calls `exact_view`
+/// or `Json::string(s).stringify()`, so lone surrogates never panic).
+fn write_json_escaped_str(s : String, logger : &Logger) -> Unit {
+  logger.write_char('"')
+  let n = s.length()
+  let mut run_start = 0
+  for i = 0; i < n; i = i + 1 {
+    let u = s.unsafe_get(i)
+    if u == '"' || u == '\\' || u < 0x20 {
+      if i > run_start {
+        logger.write_view(s.unsafe_view(start=run_start, end=i))
+      }
+      match u {
+        '"' => logger.write_string("\\\"")
+        '\\' => logger.write_string("\\\\")
+        '\b' => logger.write_string("\\b")
+        0x0C => logger.write_string("\\f")
+        '\n' => logger.write_string("\\n")
+        '\r' => logger.write_string("\\r")
+        '\t' => logger.write_string("\\t")
+        _ => {
+          let code = u.to_int()
+          logger.write_string("\\u00")
+          logger.write_char(val_hex_nibble((code >> 4) & 0xF))
+          logger.write_char(val_hex_nibble(code & 0xF))
+        }
+      }
+      run_start = i + 1
+    }
+  }
+  if run_start < n {
+    logger.write_view(s.unsafe_view(start=run_start, end=n))
+  }
+  logger.write_char('"')
 }
 
 ///|
@@ -838,7 +912,7 @@ fn write_public_value(v : Value, logger : &Logger) -> Unit {
         None
       }
       Str(s) => {
-        logger.write_string(Json::string(s).stringify())
+        write_json_escaped_str(s, logger)
         None
       }
       Set(xs) => {
@@ -910,4 +984,466 @@ fn format_public_value(v : Value) -> String {
 ///|
 pub impl Show for Value with fn output(self, logger) {
   write_public_value(self, logger)
+}
+
+///|
+fn ascii_case_unit(u : UInt16, to_upper : Bool) -> UInt16 {
+  if to_upper {
+    if u >= 'a' && u <= 'z' {
+      (u.to_int() - 32).to_uint16()
+    } else {
+      u
+    }
+  } else if u >= 'A' && u <= 'Z' {
+    (u.to_int() + 32).to_uint16()
+  } else {
+    u
+  }
+}
+
+///|
+fn str_equals_ascii_case(cand : String, src : String, to_upper : Bool) -> Bool {
+  let n = src.length()
+  if cand.length() != n {
+    return false
+  }
+  for i = 0; i < n; i = i + 1 {
+    if cand.unsafe_get(i) != ascii_case_unit(src.unsafe_get(i), to_upper) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Pure-ASCII case folding (`'A'..'Z'` <-> `'a'..'z'`) with zero-alloc identity
+/// fast path, zero-alloc cache-hit hash probe, pre-alloc `check_and_charge`,
+/// and raw UTF-16 preservation for all non-ASCII & lone-surrogate code units.
+fn ValTable::str_ascii_case(
+  self : ValTable,
+  id : ValId,
+  to_upper : Bool,
+) -> ValId raise DatalogError {
+  if id.tag() != TAG_STR {
+    abort("internal invariant violated: str_ascii_case requires TAG_STR")
+  }
+  let s = self.strings[id.payload()]
+  let n = s.length()
+  let mut changed = false
+  let mut h = mix_u32(HASH_SEED, n.reinterpret_as_uint())
+  for i = 0; i < n; i = i + 1 {
+    let u = s.unsafe_get(i)
+    let m = ascii_case_unit(u, to_upper)
+    if m != u {
+      changed = true
+    }
+    h = mix_u32(h, m.to_uint())
+  }
+  if !changed {
+    return id
+  }
+  h = finalize_hash(h)
+  let mask = self.str_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let existing = self.str_slots[pos]
+    if existing == -1 {
+      let idx = self.strings.length()
+      self.check_pool_idx(idx)
+      self.check_and_charge(1, n)
+      let buf = StringBuilder(capacity=n)
+      let mut seg_start = 0
+      for i = 0; i < n; i = i + 1 {
+        let u = s.unsafe_get(i)
+        let m = ascii_case_unit(u, to_upper)
+        if m != u {
+          if i > seg_start {
+            buf.write_view(s.unsafe_view(start=seg_start, end=i))
+          }
+          buf.write_char(m.to_int().unsafe_to_char())
+          seg_start = i + 1
+        }
+      }
+      if seg_start < n {
+        buf.write_view(s.unsafe_view(start=seg_start, end=n))
+      }
+      self.strings.push(buf.to_string())
+      self.str_slots[pos] = idx
+      if need_rehash(idx + 1, self.str_mask) {
+        self.rehash_str()
+      }
+      return make_valid(TAG_STR, idx)
+    }
+    if str_equals_ascii_case(self.strings[existing], s, to_upper) {
+      return make_valid(TAG_STR, existing)
+    }
+    pos = (pos + 1) & mask
+  }
+  val_bottom
+}
+
+///|
+fn is_ascii_trim_ws(u : UInt16) -> Bool {
+  u == ' ' || u == '\t' || u == '\n' || u == '\r'
+}
+
+///|
+/// Strips leading and trailing ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`)
+/// with zero-alloc identity fast path and raw UTF-16 `unsafe_view` interning.
+fn ValTable::str_trim_ascii(
+  self : ValTable,
+  id : ValId,
+) -> ValId raise DatalogError {
+  if id.tag() != TAG_STR {
+    abort("internal invariant violated: str_trim_ascii requires TAG_STR")
+  }
+  let s = self.strings[id.payload()]
+  let n = s.length()
+  let mut lo = 0
+  while lo < n && is_ascii_trim_ws(s.unsafe_get(lo)) {
+    lo += 1
+  }
+  let mut hi = n
+  while hi > lo && is_ascii_trim_ws(s.unsafe_get(hi - 1)) {
+    hi -= 1
+  }
+  if lo == 0 && hi == n {
+    return id
+  }
+  self.intern_str_view(s.unsafe_view(start=lo, end=hi))
+}
+
+///|
+fn clamp_i64_to_utf16_len(x : Int64, len : Int32) -> Int32 {
+  let len64 = len.to_int64()
+  if x <= 0L {
+    0
+  } else if x >= len64 {
+    len
+  } else {
+    x.to_int()
+  }
+}
+
+///|
+/// Pure UTF-16 half-open slice `[start, end)` clamping in `Int64` before `.to_int()`.
+/// Uses raw `unsafe_view` so surrogate boundaries are never shifted or trapped.
+fn ValTable::str_slice_utf16(
+  self : ValTable,
+  id : ValId,
+  start : Int64,
+  end : Int64,
+) -> ValId raise DatalogError {
+  if id.tag() != TAG_STR {
+    abort("internal invariant violated: str_slice_utf16 requires TAG_STR")
+  }
+  let s = self.strings[id.payload()]
+  let n = s.length()
+  let lo = clamp_i64_to_utf16_len(start, n)
+  let hi = clamp_i64_to_utf16_len(end, n)
+  if lo == 0 && hi == n {
+    return id
+  }
+  if lo >= hi {
+    return self.intern_str("")
+  }
+  self.intern_str_view(s.unsafe_view(start=lo, end=hi))
+}
+
+///|
+/// Splits `s_id` by `sep_id` into a canonical deduplicated `Set` of `Str`s.
+/// - `sep == ""`: splits into Unicode scalar units (valid surrogate pairs stay
+///   2 code units, lone surrogates stay 1 code unit; `"" -> set[]`).
+/// - `sep != ""`: non-overlapping left-to-right split (`str_split_set("", ",") == set[""]`),
+///   with single-element fast path and on-the-fly `ValId.0` deduplication.
+fn ValTable::str_split_set(
+  self : ValTable,
+  s_id : ValId,
+  sep_id : ValId,
+) -> ValId raise DatalogError {
+  if s_id.tag() != TAG_STR || sep_id.tag() != TAG_STR {
+    abort("internal invariant violated: str_split_set requires TAG_STR")
+  }
+  let s = self.strings[s_id.payload()]
+  let sep = self.strings[sep_id.payload()]
+  let n = s.length()
+  let sep_len = sep.length()
+  if sep_len == 0 {
+    if n == 0 {
+      return val_empty_set
+    }
+    let first_step = utf16_step(s, 0, n)
+    if first_step == n {
+      return self.intern_sorted_set([s_id])
+    }
+    let seen : Map[UInt32, Bool] = Map([])
+    let ids : Array[ValId] = []
+    let mut i = 0
+    while i < n {
+      let step = utf16_step(s, i, n)
+      let vid = self.intern_str_view(s.unsafe_view(start=i, end=i + step))
+      if !seen.contains(vid.0) {
+        seen[vid.0] = true
+        ids.push(vid)
+      }
+      i += step
+    }
+    ids.sort_by((a, b) => a.0.compare(b.0))
+    return self.intern_sorted_set(ids)
+  }
+  let first_hit = match s.find(sep) {
+    None => return self.intern_sorted_set([s_id])
+    Some(pos) => pos
+  }
+  let seen : Map[UInt32, Bool] = Map([])
+  let ids : Array[ValId] = []
+  let push_part = fn(start : Int32, end : Int32) -> Unit raise DatalogError {
+    let vid = self.intern_str_view(s.unsafe_view(start~, end~))
+    if !seen.contains(vid.0) {
+      seen[vid.0] = true
+      ids.push(vid)
+    }
+  }
+  push_part(0, first_hit)
+  let mut cursor = first_hit + sep_len
+  while cursor <= n {
+    let rem = s.unsafe_view(start=cursor, end=n)
+    match rem.find(sep) {
+      None => {
+        push_part(cursor, n)
+        break
+      }
+      Some(rel) => {
+        push_part(cursor, cursor + rel)
+        cursor = cursor + rel + sep_len
+      }
+    }
+  }
+  ids.sort_by((a, b) => a.0.compare(b.0))
+  self.intern_sorted_set(ids)
+}
+
+///|
+/// Live UTF-16 code-unit bounded string builder preventing exponential DAG OOM
+/// during iterative `to_str(v)` formatting of nested `Set` values.
+priv struct BoundedStrWriter {
+  buf : StringBuilder
+  cap_units : Int32
+  max_string_bytes : Int32
+  mut written : Int32
+}
+
+///|
+fn BoundedStrWriter::breserve(
+  self : BoundedStrWriter,
+  add : Int32,
+) -> Unit raise DatalogError {
+  if add < 0 || add > self.cap_units - self.written {
+    raise DatalogError::resource_limit("max_string_bytes", self.max_string_bytes)
+  }
+  self.written += add
+}
+
+///|
+fn BoundedStrWriter::bwrite_str(
+  self : BoundedStrWriter,
+  s : String,
+) -> Unit raise DatalogError {
+  self.breserve(s.length())
+  self.buf.write_string(s)
+}
+
+///|
+fn BoundedStrWriter::bwrite_view(
+  self : BoundedStrWriter,
+  sv : StringView,
+) -> Unit raise DatalogError {
+  self.breserve(sv.length())
+  self.buf.write_view(sv)
+}
+
+///|
+fn BoundedStrWriter::bwrite_ascii_char(
+  self : BoundedStrWriter,
+  c : Char,
+) -> Unit raise DatalogError {
+  self.breserve(1)
+  self.buf.write_char(c)
+}
+
+///|
+fn write_json_escaped_bounded(
+  s : String,
+  w : BoundedStrWriter,
+) -> Unit raise DatalogError {
+  w.bwrite_ascii_char('"')
+  let n = s.length()
+  let mut run_start = 0
+  for i = 0; i < n; i = i + 1 {
+    let u = s.unsafe_get(i)
+    if u == '"' || u == '\\' || u < 0x20 {
+      if i > run_start {
+        w.bwrite_view(s.unsafe_view(start=run_start, end=i))
+      }
+      match u {
+        '"' => w.bwrite_str("\\\"")
+        '\\' => w.bwrite_str("\\\\")
+        '\b' => w.bwrite_str("\\b")
+        0x0C => w.bwrite_str("\\f")
+        '\n' => w.bwrite_str("\\n")
+        '\r' => w.bwrite_str("\\r")
+        '\t' => w.bwrite_str("\\t")
+        _ => {
+          let code = u.to_int()
+          w.bwrite_str("\\u00")
+          w.bwrite_ascii_char(val_hex_nibble((code >> 4) & 0xF))
+          w.bwrite_ascii_char(val_hex_nibble(code & 0xF))
+        }
+      }
+      run_start = i + 1
+    }
+  }
+  if run_start < n {
+    w.bwrite_view(s.unsafe_view(start=run_start, end=n))
+  }
+  w.bwrite_ascii_char('"')
+}
+
+///|
+/// Formats any `ValId` into an interned `Str` `ValId`:
+/// - `Str(s)` returns `id` directly (unquoted identity fast path).
+/// - `Float` normalizes `-0.0 -> "0"` and formats via `Double::to_string()`.
+/// - Compound values (`Set`, `Interval`, `Custom`) are formatted iteratively
+///   directly over `ValId`s with live `cap_units` `max_string_bytes` protection
+///   and ZERO `materialize` allocation.
+fn ValTable::val_to_str(
+  self : ValTable,
+  id : ValId,
+) -> ValId raise DatalogError {
+  let t = id.tag()
+  if t == TAG_STR {
+    return id
+  }
+  if t == TAG_INLINE_INT {
+    return self.intern_str(unpack_inline_int(id).to_string())
+  }
+  if t == TAG_BIG_INT {
+    return self.intern_str(self.int64s[id.payload()].to_string())
+  }
+  if t == TAG_FLOAT {
+    let d = self.floats[id.payload()]
+    return self.intern_str(if d == 0.0 { "0" } else { d.to_string() })
+  }
+  if id == val_true {
+    return self.intern_str("true")
+  }
+  if id == val_false {
+    return self.intern_str("false")
+  }
+  if id == val_interval_empty {
+    return self.intern_str("IntervalEmpty")
+  }
+  if id == val_top {
+    return self.intern_str("Top")
+  }
+  if id == val_empty_set {
+    return self.intern_str("set[]")
+  }
+  let max_existing = self.string_bytes / 2
+  let rem_units = if self.max_string_bytes > self.string_bytes {
+    (self.max_string_bytes - self.string_bytes) / 2
+  } else {
+    0
+  }
+  let cap_units = if rem_units > max_existing {
+    rem_units
+  } else {
+    max_existing
+  }
+  let w : BoundedStrWriter = {
+    buf: StringBuilder(),
+    cap_units,
+    max_string_bytes: self.max_string_bytes,
+    written: 0,
+  }
+  let memo : Map[Int32, Array[ValId]] = Map([])
+  let stack : Array[(Array[ValId], Int32)] = []
+  let write_vid_leaf = fn(vid : ValId) -> Array[ValId]? raise DatalogError {
+    let vt = vid.tag()
+    if vt == TAG_INLINE_INT {
+      w.bwrite_str(unpack_inline_int(vid).to_string())
+      None
+    } else if vt == TAG_BIG_INT {
+      w.bwrite_str(self.int64s[vid.payload()].to_string())
+      None
+    } else if vt == TAG_FLOAT {
+      let d = self.floats[vid.payload()]
+      w.bwrite_str(if d == 0.0 { "0" } else { d.to_string() })
+      None
+    } else if vt == TAG_STR {
+      write_json_escaped_bounded(self.strings[vid.payload()], w)
+      None
+    } else if vt == TAG_SET {
+      w.bwrite_str("set[")
+      Some(self.sorted_set_semantic_memo(vid, memo))
+    } else if vt == TAG_INTERVAL {
+      let (lo, hi) = self.interval_bounds(vid)
+      w.bwrite_ascii_char('[')
+      match lo {
+        None => w.bwrite_str("-inf")
+        Some(a) => w.bwrite_str(a.to_string())
+      }
+      w.bwrite_str(", ")
+      match hi {
+        None => w.bwrite_str("+inf")
+        Some(b) => w.bwrite_str(b.to_string())
+      }
+      w.bwrite_ascii_char(']')
+      None
+    } else if vt == TAG_EXT {
+      let e = self.exts[vid.payload()]
+      w.bwrite_str("Custom(")
+      w.bwrite_str(e.tag.to_string())
+      w.bwrite_str(", len=")
+      w.bwrite_str(e.payload.length().to_string())
+      w.bwrite_ascii_char(')')
+      None
+    } else if vid == val_true {
+      w.bwrite_str("true")
+      None
+    } else if vid == val_false {
+      w.bwrite_str("false")
+      None
+    } else if vid == val_interval_empty {
+      w.bwrite_str("IntervalEmpty")
+      None
+    } else if vid == val_top {
+      w.bwrite_str("Top")
+      None
+    } else {
+      abort("internal invariant violated: attempted to format VAL_BOTTOM")
+    }
+  }
+  match write_vid_leaf(id) {
+    None => ()
+    Some(xs) => stack.push((xs, 0))
+  }
+  while stack.length() > 0 {
+    let top_idx = stack.length() - 1
+    let (elems, pos) = stack[top_idx]
+    if pos < elems.length() {
+      if pos > 0 {
+        w.bwrite_str(", ")
+      }
+      stack[top_idx] = (elems, pos + 1)
+      match write_vid_leaf(elems[pos]) {
+        None => ()
+        Some(sub) => stack.push((sub, 0))
+      }
+    } else {
+      w.bwrite_ascii_char(']')
+      ignore(stack.pop())
+    }
+  }
+  self.intern_str(w.buf.to_string())
 }

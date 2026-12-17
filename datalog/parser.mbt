@@ -743,18 +743,20 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
       if self.peek().kind == KwAgg {
         ignore(self.bump())
         let (op_name, op_sp) = self.expect_ident(
-          "aggregation operator (`count`, `sum`, `min`, `max`)",
+          "aggregation operator (`count`, `count_distinct`, `sum`, `min`, `max`, `collect_set`)",
         )
         let op : AggOp = match op_name {
           "count" => Count
+          "count_distinct" => CountDistinct
           "sum" => Sum
           "min" => Min
           "max" => Max
+          "collect_set" => CollectSet
           _ =>
             raise self.syntax_err(
               "unknown aggregation operator `\{op_name}`",
               op_sp,
-              hint="supported aggregation operators are `count()`, `sum(col)`, `min(col)`, `max(col)`",
+              hint="supported aggregation operators are `count()`, `count_distinct(col)`, `sum(col)`, `min(col)`, `max(col)`, `collect_set(col)`",
             )
         }
         ignore(
@@ -771,7 +773,7 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
                 hint="use `let n = agg count() over Atom(...)` for tuple count",
               )
             }
-          Sum | Min | Max => {
+          CountDistinct | Sum | Min | Max | CollectSet => {
             let (c, cs) = self.expect_ident(
               "column variable inside `agg \{op_name}(col)`",
             )

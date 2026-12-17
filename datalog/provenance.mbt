@@ -428,9 +428,11 @@ fn compact_proof_arena(
 fn agg_op_name(op : AggOp) -> String {
   match op {
     Count => "count"
+    CountDistinct => "count_distinct"
     Sum => "sum"
     Min => "min"
     Max => "max"
+    CollectSet => "collect_set"
   }
 }
 

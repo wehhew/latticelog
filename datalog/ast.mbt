@@ -1,5 +1,6 @@
 ///|
 /// Column scalar/value type in a relation or lattice schema declaration.
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum ColType {
   /// 64-bit signed integer.
@@ -20,6 +21,7 @@ pub(all) enum ColType {
 
 ///|
 /// Built-in or user-registered lattice family attached to a `lat` value column.
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum LatticeKind {
   /// Minimum integer (`Bottom < Val(x)`, smaller is higher).
@@ -46,12 +48,15 @@ pub(all) enum LatticeKind {
 
 ///|
 /// Aggregation operator allowed in `let n = agg op(...) over Atom(...)`.
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum AggOp {
   Count
   Sum
   Min
   Max
+  CountDistinct
+  CollectSet
 }
 
 ///|

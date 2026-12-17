@@ -301,7 +301,7 @@ fn plan_item_can_error(item : BodyItem) -> Bool {
     NegAtom(_) => false
     Filter(e) => !plan_expr_is_guaranteed_bool(e)
     LetBind(expr~, ..) => plan_expr_can_error(expr)
-    AggBind(op~, ..) => op != Count
+    AggBind(op~, ..) => op != Count && op != CountDistinct
     PosAtom(_) => false
   }
 }
@@ -531,6 +531,7 @@ fn compiled_expr_type(
         | "iv_sub"
         | "iv_mul" => Scalar(Interval)
         "is_top"
+        | "is_subset"
         | "iv_is_empty"
         | "iv_not_empty"
         | "iv_is_bounded"
@@ -538,11 +539,24 @@ fn compiled_expr_type(
         | "iv_hi_ge"
         | "iv_contains"
         | "str_contains"
-        | "str_starts_with" => Scalar(Bool)
-        "size" | "str_len" | "to_int" | "iv_lo" | "iv_hi" => Scalar(Int)
+        | "str_starts_with"
+        | "str_ends_with" => Scalar(Bool)
+        "size"
+        | "str_len"
+        | "str_index_of"
+        | "str_last_index_of"
+        | "to_int"
+        | "parse_int"
+        | "iv_lo"
+        | "iv_hi" => Scalar(Int)
         "to_float" => Scalar(Float)
-        "str_concat" => Scalar(Str)
-        "union" | "intersect" | "diff" => Scalar(Set)
+        "str_concat"
+        | "str_lower"
+        | "str_upper"
+        | "str_trim"
+        | "str_slice"
+        | "to_str" => Scalar(Str)
+        "union" | "intersect" | "diff" | "str_split_set" => Scalar(Set)
         "flat" if args.length() == 1 =>
           match compiled_expr_type(args[0], reg_types, const_vals, var_count) {
             Scalar(c) | Flat(c) => Flat(c)
@@ -627,7 +641,14 @@ fn compiled_expr_can_error(
           Scalar(Interval) ||
           compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
           Scalar(Int)
-        "str_contains" | "str_starts_with" if args.length() == 2 =>
+        "is_subset" if args.length() == 2 =>
+          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
+          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
+          Scalar(Set) ||
+          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
+          Scalar(Set)
+        "str_contains" | "str_starts_with" | "str_ends_with" if args.length() == 2 =>
           compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
           compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
           compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
@@ -660,6 +681,7 @@ fn compiled_expr_is_guaranteed_bool(
     Call(name, _) =>
       match name {
         "is_top"
+        | "is_subset"
         | "iv_is_empty"
         | "iv_not_empty"
         | "iv_is_bounded"
@@ -667,7 +689,8 @@ fn compiled_expr_is_guaranteed_bool(
         | "iv_hi_ge"
         | "iv_contains"
         | "str_contains"
-        | "str_starts_with" =>
+        | "str_starts_with"
+        | "str_ends_with" =>
           !compiled_expr_can_error(ce, reg_types, const_vals, var_count)
         _ => false
       }
@@ -1255,7 +1278,7 @@ fn attach_zone_preds(
               if compiled_expr_can_error(expr, fwd_types, const_list, var_count) {
                 break
               }
-            Agg(op~, ..) => if op != Count { break }
+            Agg(op~, ..) => if op != Count && op != CountDistinct { break }
             EmitHead(_) => break
             _ => ()
           }
