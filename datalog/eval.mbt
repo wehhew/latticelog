@@ -48,6 +48,24 @@ fn LazyGroupCache::clear(self : LazyGroupCache) -> Unit {
 }
 
 ///|
+fn LazyGroupCache::clone(self : LazyGroupCache) -> LazyGroupCache {
+  {
+    partitioned: self.partitioned,
+    group_keys: Array::makei(self.group_keys.length(), i => {
+      self.group_keys[i].copy()
+    }),
+    group_tids: Array::makei(self.group_tids.length(), i => {
+      self.group_tids[i].copy()
+    }),
+    group_results: self.group_results.copy(),
+    slots: self.slots.copy(),
+    mask: self.mask,
+    ungrouped_tids: self.ungrouped_tids.copy(),
+    ungrouped_res: self.ungrouped_res,
+  }
+}
+
+///|
 fn LazyGroupCache::rebuild_slots(
   self : LazyGroupCache,
   cap : Int32,

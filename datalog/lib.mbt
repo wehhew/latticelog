@@ -1,7 +1,75 @@
 ///|
 /// Returns the library version string.
 pub fn version() -> String {
-  "0.1.0"
+  "0.1.1"
+}
+
+///|
+/// Parses, validates (Range Restriction E002, stratification E003, static
+/// column types, and two-pass E006 monotonicity), and returns the static
+/// execution plan summary for a Datalog program, optionally declaring
+/// custom lattice names and custom function `(name, arity, is_monotone)` metadata
+/// without constructing runtime closures.
+///
+/// ```mbt check
+/// test {
+///   let plan = @latticelog.validate_program_with(
+///     (
+///       #|lat Flags(k: Str; m: BitOr).
+///       #|Flags("a"; mk_flag(1)).
+///     ),
+///     custom_lattices=["BitOr"],
+///     custom_fns=[("mk_flag", 1, true)],
+///   )
+///   assert_eq(plan.relations.length(), 1)
+///   assert_eq(plan.fact_count, 1)
+/// }
+/// ```
+pub fn validate_program_with(
+  source : StringView,
+  custom_lattices~ : ArrayView[String] = [],
+  custom_fns~ : ArrayView[(String, Int32, Bool)] = [],
+) -> PlanSummary raise DatalogError {
+  let env = empty_check_env()
+  for lname in custom_lattices {
+    if lname.length() == 0 {
+      raise DatalogError::type_mismatch("custom lattice name must not be empty")
+    }
+    if is_builtin_lattice_name(lname) || env.custom_lattices.contains(lname) {
+      raise DatalogError::make(
+        DuplicateDeclaration,
+        "lattice `\{lname}` is already registered or built-in",
+      )
+    }
+    env.custom_lattices[lname] = true
+  }
+  for entry in custom_fns {
+    let (fname, arity, is_monotone) = entry
+    if fname.length() == 0 {
+      raise DatalogError::type_mismatch(
+        "custom function name must not be empty",
+      )
+    }
+    if arity < 0 {
+      raise DatalogError::type_mismatch(
+        "function `\{fname}` arity must be non-negative",
+      )
+    }
+    if lookup_builtin_arity(fname) is Some(_) || env.custom_fns.contains(fname) {
+      raise DatalogError::make(
+        DuplicateDeclaration,
+        "function `\{fname}` conflicts with an existing function or relation",
+      )
+    }
+    env.custom_fns[fname] = (arity, is_monotone)
+  }
+  let ast = parse_program(source.to_owned())
+  let checked = check_program(ast, [], [], env)
+  let compiled = compile_program(checked, new_val_table())
+  build_plan_summary(
+    checked,
+    compiled.index_reg.format_summary(checked.schemas),
+  )
 }
 
 ///|
@@ -24,11 +92,5 @@ pub fn version() -> String {
 /// }
 /// ```
 pub fn validate_program(source : StringView) -> PlanSummary raise DatalogError {
-  let ast = parse_program(source.to_owned())
-  let checked = check_program(ast, [], [], empty_check_env())
-  let compiled = compile_program(checked, new_val_table())
-  build_plan_summary(
-    checked,
-    compiled.index_reg.format_summary(checked.schemas),
-  )
+  validate_program_with(source)
 }

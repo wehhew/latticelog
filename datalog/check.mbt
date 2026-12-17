@@ -796,8 +796,12 @@ fn build_plan_summary(
       rule_count: checked.strata_rules[s].length(),
     })
   }
+  let relations = Array::makei(checked.schemas.length(), i => {
+    let s = checked.schemas[i]
+    { name: s.name, id: s.id, key_cols: s.key_cols.copy(), lattice: s.lattice, }
+  })
   {
-    relations: checked.schemas,
+    relations,
     strata,
     rule_count: checked.rules.length(),
     fact_count: checked.facts.length(),

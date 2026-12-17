@@ -18,6 +18,18 @@ fn new_stratum_state(agg_slot_count : Int32) -> StratumState {
 }
 
 ///|
+fn StratumState::clone(self : StratumState) -> StratumState {
+  {
+    initialized: self.initialized,
+    needs_recompute: self.needs_recompute,
+    last_seen_epoch: self.last_seen_epoch,
+    agg_caches: Array::makei(self.agg_caches.length(), i => {
+      self.agg_caches[i].clone()
+    }),
+  }
+}
+
+///|
 /// Round-barrier staging buffer deduplicating candidate facts per primary key within one round.
 priv struct StagedTable {
   rel_id : Int32
@@ -256,6 +268,88 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
 fn Engine::ensure_not_aborted(self : Engine) -> Unit raise DatalogError {
   if self.aborted {
     raise DatalogError::engine_aborted()
+  }
+}
+
+///|
+fn Engine::ensure_provenance_enabled(self : Engine) -> Unit raise DatalogError {
+  if !self.config.enable_provenance {
+    raise DatalogError::make(
+      ProvenanceDisabled,
+      "provenance tracking is disabled on this engine",
+      hint="Construct the engine with `EngineConfig::new(enable_provenance=true)` to enable `explain()`.",
+    )
+  }
+}
+
+///|
+/// Creates an isolated deep-copied branch of this `Engine` for What-If simulations.
+///
+/// Deep-copies all mutable storage (`ValTable`, `IndexBudget`, every `Table` and
+/// every columnar `FixedArray` page, `EdbStore`, `FlatHashIndex`, `StratumState`,
+/// `ProofArena`, custom registries, schemas, and rule lists) so subsequent mutations
+/// on the child never affect the parent. Raises `EngineAborted` (`E018`) if `self`
+/// is currently aborted.
+///
+/// ```mbt check
+/// test {
+///   let base = @latticelog.Engine::new()
+///   base.load_program(
+///     (
+///       #|rel Edge(u: Str, v: Str).
+///       #|rel Reach(u: Str, v: Str).
+///       #|Edge("a", "b"). Edge("b", "c").
+///       #|Reach(u, v) :- Edge(u, v).
+///       #|Reach(u, w) :- Reach(u, v), Edge(v, w).
+///     ),
+///   )
+///   ignore(base.run())
+///   let what_if = base.fork()
+///   ignore(what_if.retract("Edge", [Str("b"), Str("c")]))
+///   ignore(what_if.run())
+///   assert_eq(what_if.query("Reach").length(), 1)
+///   assert_eq(base.query("Reach").length(), 3)
+/// }
+/// ```
+pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
+  self.ensure_not_aborted()
+  let vt = self.vt.clone()
+  let pre_run_snap = vt.snapshot()
+  let custom_lattices : Map[String, LatticeOps] = Map([])
+  self.custom_lattices.each((k, v) => custom_lattices[k] = v)
+  let custom_fns : Map[
+    String,
+    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
+  ] = Map([])
+  self.custom_fns.each((k, v) => custom_fns[k] = v)
+  let schemas = Array::makei(self.schemas.length(), i => {
+    let s = self.schemas[i]
+    { name: s.name, id: s.id, key_cols: s.key_cols.copy(), lattice: s.lattice, }
+  })
+  let name_to_id : Map[String, Int32] = Map([])
+  self.name_to_id.each((k, v) => name_to_id[k] = v)
+  {
+    config: self.config,
+    vt,
+    idx_budget: self.idx_budget.clone(),
+    custom_lattices,
+    custom_fns,
+    schemas,
+    name_to_id,
+    rules_with_sources: self.rules_with_sources.copy(),
+    compiled: self.compiled,
+    tables: Array::makei(self.tables.length(), i => self.tables[i].clone()),
+    strata: Array::makei(self.strata.length(), i => self.strata[i].clone()),
+    stratum_has_widen: self.stratum_has_widen.copy(),
+    global_epoch: self.global_epoch,
+    total_facts: self.total_facts,
+    proofs: self.proofs.clone(),
+    next_json_node_id: self.next_json_node_id,
+    aborted: false,
+    pre_run_snap,
+    last_iterations: self.last_iterations,
+    last_widening: self.last_widening,
+    last_strata_evaluated: self.last_strata_evaluated,
   }
 }
 
@@ -857,13 +951,7 @@ pub fn Engine::explain(
   key : ArrayView[Value],
 ) -> Json? raise DatalogError {
   self.ensure_not_aborted()
-  if !self.config.enable_provenance {
-    raise DatalogError::make(
-      ProvenanceDisabled,
-      "provenance tracking is disabled on this engine",
-      hint="Construct the engine with `EngineConfig::new(enable_provenance=true)` to enable `explain()`.",
-    )
-  }
+  self.ensure_provenance_enabled()
   let rid = self.resolve_rel_id(rel)
   let tbl = self.tables[rid]
   if key.length() != tbl.key_arity {

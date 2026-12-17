@@ -742,11 +742,11 @@ fn decode_json_float(j : Json) -> Double raise DatalogError {
 }
 
 ///|
-fn decode_json_interval(j : Json, vt : ValTable) -> ValId raise DatalogError {
+fn decode_json_interval_to_value(j : Json) -> Value raise DatalogError {
   match j {
     Object(m) if m.length() == 1 =>
       match m.get("$interval") {
-        Some(String(s)) if s == "empty" => val_interval_empty
+        Some(String(s)) if s == "empty" => IntervalEmpty
         Some(Object(inner)) if inner.length() == 2 =>
           match (inner.get("lo"), inner.get("hi")) {
             (Some(lo_j), Some(hi_j)) => {
@@ -758,7 +758,10 @@ fn decode_json_interval(j : Json, vt : ValTable) -> ValId raise DatalogError {
                 Null => None
                 other => Some(decode_json_int(other))
               }
-              vt.intern_interval(lo, hi)
+              match (lo, hi) {
+                (Some(a), Some(b)) if a > b => IntervalEmpty
+                _ => Interval(lo~, hi~)
+              }
             }
             _ =>
               raise DatalogError::make(
@@ -781,7 +784,17 @@ fn decode_json_interval(j : Json, vt : ValTable) -> ValId raise DatalogError {
 }
 
 ///|
-fn decode_json_custom(j : Json, vt : ValTable) -> ValId raise DatalogError {
+fn decode_json_interval(j : Json, vt : ValTable) -> ValId raise DatalogError {
+  match decode_json_interval_to_value(j) {
+    IntervalEmpty => val_interval_empty
+    Interval(lo~, hi~) => vt.intern_interval(lo, hi)
+    _ =>
+      abort("unreachable: decode_json_interval_to_value returned non-interval")
+  }
+}
+
+///|
+fn decode_json_custom_parts(j : Json) -> (Int32, Bytes) raise DatalogError {
   match j {
     Object(m) if m.length() == 2 =>
       match (m.get("$custom"), m.get("payload")) {
@@ -794,7 +807,7 @@ fn decode_json_custom(j : Json, vt : ValTable) -> ValId raise DatalogError {
             )
           }
           let payload = parse_hex_bytes(hex)
-          vt.intern_custom(tag64.to_int(), payload)
+          (tag64.to_int(), payload)
         }
         _ =>
           raise DatalogError::make(
@@ -808,6 +821,12 @@ fn decode_json_custom(j : Json, vt : ValTable) -> ValId raise DatalogError {
         "expected `$custom` sentinel object",
       )
   }
+}
+
+///|
+fn decode_json_custom(j : Json, vt : ValTable) -> ValId raise DatalogError {
+  let (tag, payload) = decode_json_custom_parts(j)
+  vt.intern_custom(tag, payload)
 }
 
 ///|
@@ -1020,4 +1039,193 @@ fn decode_json_row_for_schema(
     }
   }
   row
+}
+
+///|
+/// Iterative read-only `Set` JSON decoder (zero `ValTable` mutation, capped at `MAX_SET_JSON_DEPTH`).
+fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
+  guard root is Array(root_elems) else {
+    raise DatalogError::make(InvalidJson, "expected JSON array for Set column")
+  }
+  let frames : Array[(Array[Json], Int32, Array[Value])] = [
+    (root_elems, 0, Array(capacity=root_elems.length())),
+  ]
+  while true {
+    let top_idx = frames.length() - 1
+    let (src, pos, acc) = frames[top_idx]
+    if pos < src.length() {
+      let elem = src[pos]
+      frames[top_idx] = (src, pos + 1, acc)
+      match elem {
+        Array(sub) => {
+          if frames.length() >= MAX_SET_JSON_DEPTH {
+            raise DatalogError::make(
+              InvalidJson,
+              "nested Set depth exceeds limit \{MAX_SET_JSON_DEPTH}",
+            )
+          }
+          frames.push((sub, 0, Array(capacity=sub.length())))
+        }
+        other => acc.push(decode_json_any_scalar_to_value(other))
+      }
+    } else {
+      let sv = Value::Set(acc)
+      ignore(frames.pop())
+      if frames.length() == 0 {
+        return sv
+      }
+      frames[frames.length() - 1].2.push(sv)
+    }
+  }
+  Set([])
+}
+
+///|
+/// Read-only `Any` JSON decoder matching `decode_json_any_scalar` with zero `ValTable` mutation.
+fn decode_json_any_scalar_to_value(j : Json) -> Value raise DatalogError {
+  match j {
+    Null =>
+      raise DatalogError::make(
+        InvalidJson,
+        "JSON `null` is not allowed in relational columns",
+        hint="Use `load_json_doc(...)` for lossless null/container graphs or `ShredRule(optional=true)` to skip null fields.",
+      )
+    True => Bool(true)
+    False => Bool(false)
+    String(s) => Str(s)
+    Number(d, repr=Some(raw)) =>
+      if raw_has_frac_or_exp(raw) {
+        Float(canon_float(d))
+      } else {
+        Int(parse_rfc8259_exact_i64(raw))
+      }
+    Number(d, repr=None) => {
+      let cf = canon_float(d)
+      if cf >= MIN_SAFE_JSON_F64 && cf <= MAX_SAFE_JSON_F64 && cf == cf.trunc() {
+        Int(cf.to_int64())
+      } else {
+        Float(cf)
+      }
+    }
+    Array(_) => decode_json_set_to_value_iter(j)
+    Object(m) =>
+      if m.length() == 1 && m.get("$top") is Some(True) {
+        Top
+      } else if m.length() == 1 && m.contains("$interval") {
+        decode_json_interval_to_value(j)
+      } else if m.length() == 2 &&
+        m.contains("$custom") &&
+        m.contains("payload") {
+        let (tag, payload) = decode_json_custom_parts(j)
+        Custom(tag~, payload~)
+      } else {
+        raise DatalogError::make(
+          InvalidJson,
+          "nested JSON object cannot be stored directly in `Any` column",
+          hint="Use `load_json_shred(...)` or `load_json_doc(...)` to ingest nested JSON objects.",
+        )
+      }
+  }
+}
+
+///|
+/// Read-only JSON column decoder producing public `Value`s with zero `ValTable` mutation.
+fn decode_json_col_to_value(ty : ColType, j : Json) -> Value raise DatalogError {
+  match ty {
+    Any => decode_json_any_scalar_to_value(j)
+    Int => Int(decode_json_int(j))
+    Float => Float(decode_json_float(j))
+    Bool =>
+      match j {
+        True => Bool(true)
+        False => Bool(false)
+        _ => raise DatalogError::make(InvalidJson, "expected Bool JSON value")
+      }
+    Str =>
+      match j {
+        String(s) => Str(s)
+        _ => raise DatalogError::make(InvalidJson, "expected Str JSON value")
+      }
+    Set => decode_json_set_to_value_iter(j)
+    Interval => decode_json_interval_to_value(j)
+  }
+}
+
+///|
+/// Decodes a primary key for `sch` from either a positional JSON array (`[...]`)
+/// or a named JSON object (`{"col": ...}`) without mutating `ValTable`.
+///
+/// When `strict_keys` is `false` (default), extra fields in named objects (such as
+/// lattice value columns from `query_json` rows) are ignored; when `true`, any field
+/// outside `sch.key_cols` raises `InvalidJson` with an actionable hint.
+fn decode_json_key_to_values(
+  sch : RelSchema,
+  j : Json,
+  strict_keys : Bool,
+) -> Array[Value] raise DatalogError {
+  let klen = sch.key_cols.length()
+  match j {
+    Array(arr) => {
+      if arr.length() != klen {
+        raise DatalogError::type_mismatch(
+          "key arity mismatch for `\{sch.name}`: expected \{klen}, got \{arr.length()}",
+        )
+      }
+      let out : Array[Value] = Array(capacity=klen)
+      for c = 0; c < klen; c = c + 1 {
+        out.push(decode_json_col_to_value(sch.key_cols[c].1, arr[c]))
+      }
+      out
+    }
+    Object(obj) => {
+      if strict_keys {
+        let allowed : Map[String, Bool] = Map([])
+        let names : Array[String] = Array(capacity=klen)
+        for p in sch.key_cols {
+          allowed[p.0] = true
+          names.push(p.0)
+        }
+        let bad_keys : Array[String] = []
+        obj.each((k, _) => if !allowed.contains(k) { bad_keys.push(k) })
+        if bad_keys.length() > 0 {
+          bad_keys.sort_by((a, b) => a.lexical_compare(b))
+          let bk = bad_keys[0]
+          let hint = match sch.lattice {
+            Some((vn, _)) if bk == vn =>
+              Some(
+                "lattice value column `\{vn}` is not a primary key; pass `strict_keys=false` (default) to ignore non-key fields",
+              )
+            _ =>
+              match suggest_closest(bk, names) {
+                Some(sug) => Some("did you mean `\{sug}`?")
+                None => None
+              }
+          }
+          raise DatalogError::make(
+            InvalidJson,
+            "unknown JSON key `\{bk}` for primary key of `\{sch.name}`",
+            hint?,
+          )
+        }
+      }
+      let out : Array[Value] = Array(capacity=klen)
+      for c = 0; c < klen; c = c + 1 {
+        let (cname, cty) = sch.key_cols[c]
+        match obj.get(cname) {
+          Some(v) => out.push(decode_json_col_to_value(cty, v))
+          None =>
+            raise DatalogError::make(
+              InvalidJson,
+              "missing required JSON key `\{cname}` for primary key of `\{sch.name}`",
+            )
+        }
+      }
+      out
+    }
+    _ =>
+      raise DatalogError::make(
+        InvalidJson,
+        "expected JSON array or object for primary key of `\{sch.name}`",
+      )
+  }
 }
