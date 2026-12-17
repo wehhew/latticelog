@@ -534,6 +534,30 @@ test "stage10 wb: Decision 2 ShredExpr::Coalesce iterative validation & Found/Br
   }
   assert_eq(e_nan, Some(FloatNonFinite))
 
+  // Nested non-finite floats inside Const(Set(...)) MUST also be rejected statically before touching JSON
+  for bad_const_set in [
+    Value::Set([Float(0.0 / 0.0)]),
+    Set([Set([Float(1.0 / 0.0)])]),
+  ] {
+    let e_nested_nan = try {
+      ignore(
+        eng.load_json_str_shred(
+          "{\"a\":1}",
+          ShredSpec::new([
+            ShredRule::new(rel="R", cols=[
+              Const(Str("x")),
+              Coalesce([Field("a"), Const(bad_const_set)]),
+            ]),
+          ]),
+        ),
+      )
+      None
+    } catch {
+      e => Some(e.kind())
+    }
+    assert_eq(e_nested_nan, Some(FloatNonFinite))
+  }
+
   let e_d65 = try {
     ignore(
       eng.load_json_str_shred(
@@ -1062,7 +1086,10 @@ test "stage10 wb: Coalesce nested SkipRule, bind/children, lattice col, Path([])
   }
   assert_eq(e_all_miss, Some(InvalidJson))
 
-  // 5. Exact MAX_SHRED_EXPR_NODES boundary: 4096 allowed, 4097 rejected, wide depth-64 DAG rejected O(1)
+  // 5. Exact MAX_SHRED_EXPR_NODES boundary: 4096 allowed, 4097 rejected, and stack-budget
+  //    invariant (`nodes + stack.length() + cands.length() <= 4096`) enforced BEFORE pushing
+  //    children (verified deterministically via a NaN sentinel leaf that would raise
+  //    `FloatNonFinite` instead of `DecodeError` if `- stack.length()` were omitted).
   let cands_4095 : Array[ShredExpr] = Array::make(4095, Const(Int(1L)))
   assert_eq(
     eng.load_json_str_shred(
@@ -1084,7 +1111,37 @@ test "stage10 wb: Coalesce nested SkipRule, bind/children, lattice col, Path([])
     e => Some(e.kind())
   }
   assert_eq(e_4097, Some(DecodeError))
-  let mut wide_dag : ShredExpr = Const(Int(1L))
+  let nested_4093 : Array[ShredExpr] = Array::make(4093, Const(Int(2L)))
+  assert_eq(
+    eng.load_json_str_shred(
+      "{}",
+      ShredSpec::new([
+        ShredRule::new(rel="Num", cols=[
+          Coalesce([Coalesce(nested_4093), Const(Int(2L))]),
+        ]),
+      ]),
+    ),
+    1,
+  )
+  let nested_4094 : Array[ShredExpr] = Array::make(4094, Const(Int(1L)))
+  nested_4094[0] = Const(Float(0.0 / 0.0))
+  let e_nested_4097 = try {
+    ignore(
+      eng.load_json_str_shred(
+        "{}",
+        ShredSpec::new([
+          ShredRule::new(rel="Num", cols=[
+            Coalesce([Coalesce(nested_4094), Const(Int(1L))]),
+          ]),
+        ]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_nested_4097, Some(DecodeError))
+  let mut wide_dag : ShredExpr = Const(Float(0.0 / 0.0))
   for _i = 0; _i < 63; _i = _i + 1 {
     wide_dag = Coalesce(Array::make(4000, wide_dag))
   }
