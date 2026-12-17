@@ -376,6 +376,43 @@ test "stage10 blackbox: 4-target deterministic to_str on all 9 Value variants & 
   assert_eq(got["iv_range"], "[-inf, 99]")
   assert_eq(got["flat_top"], "Top")
   assert_eq(got["custom"], "Custom(7, len=3)")
+
+  // Direct `Show for Value` MUST normalize raw `-0.0 -> "0"` across all 4 targets
+  // (even when bypassing `ValTable::intern_float`'s `canon_float`).
+  assert_eq(@latticelog.Value::Float(-0.0).to_string(), "0")
+  assert_eq(@latticelog.Value::Set([Float(-0.0)]).to_string(), "set[0]")
+
+  // Runtime `TypeMismatch` on `ColType::Any` for all remaining Stage 10 string built-ins
+  let bad_any_exprs : Array[String] = [
+    "str_lower(x)",
+    "str_upper(x)",
+    "str_trim(x)",
+    "str_index_of(x, \"a\")",
+    "str_index_of(\"a\", x)",
+    "str_last_index_of(x, \"a\")",
+    "str_last_index_of(\"a\", x)",
+    "str_slice(x, 0, 1)",
+    "str_slice(\"abc\", s, 1)",
+    "str_slice(\"abc\", 0, s)",
+    "str_split_set(x, \",\")",
+    "str_split_set(\"a,b\", x)",
+  ]
+  for expr in bad_any_exprs {
+    let e_any = @latticelog.Engine::new()
+    let prog =
+      $|rel In(x: Any, s: Any).
+      $|rel Out(v: Any).
+      $|In(123, "not_int").
+      $|Out(\{expr}) :- In(x, s).
+    e_any.load_program(prog)
+    let k = try {
+      ignore(e_any.run())
+      None
+    } catch {
+      e => Some(e.kind())
+    }
+    assert_eq(k, Some(TypeMismatch))
+  }
 }
 
 ///|

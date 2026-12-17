@@ -72,7 +72,7 @@ Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str
 | `Max<Float>` | `Float` | 有限浮点数，越大越优（`max`） | 最高置信度、可靠性、瓶颈带宽 | 与 `Max<Int>` 同向；`to_int` -> `Max<Int>` |
 | `BoolOr` | `Bool` | `false` 可升为 `true`（`\|\|`） | “存在一条路径可达”、污点/告警标记 | 裸用 `b`、`b == true`、`\|\|`、`&&` |
 | `BoolAnd` | `Bool` | `true` 可降为 `false`（`&&`） | “所有路径都满足校验” | `!b`、`b == false`、`&&`、`\|\|`（循环里裸用 `b` **不安全**！） |
-| `SetUnion` | `Set` | 集合只增不减（`union`） | 可达节点、指针指向集、合并角色权限 | `x in s`、`union`、`intersect`、`diff(s, disc)`、`size(s)`（`Mono(MaxInt)`） |
+| `SetUnion` | `Set` | 集合只增不减（`union`） | 可达节点、指针指向集、合并角色权限 | `x in s`、`is_subset(disc, s)`、`union`、`intersect`、`diff(s, disc)`、`size(s)`（`Mono(MaxInt)`） |
 | `Flat<T>` | `T` + `Top` | 同值保持，不同值冲突变 `Top` | 常量传播、配置冲突检测 | `is_top(c)`、`c == Top`、`flat_add`、`flat_sub`、`flat_mul` |
 | `Interval` | `Interval` | 外包区间只扩不缩（外包 + 防死循环截断） | 变量取值范围、循环边界、SLA 耗时区间 | `iv_add`、`iv_sub`、`iv_mul`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` |
 | `CustomName` | 用户 `Value` | 通过 `Engine::register_lattice` 注册 | 自定义阈值截断区间、安全密级、版本向量 | 注册时声明了 `is_monotone=true` 的自定义函数 |
