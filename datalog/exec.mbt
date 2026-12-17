@@ -81,7 +81,11 @@ fn Engine::stage_merge(
     Some(lk) => {
       let klen = tbl.key_arity
       let cand = row.unsafe_get(klen)
-      if existing_tid >= 0 {
+      if ctx.isolated_rhs {
+        if existing_tid < 0 {
+          return
+        }
+      } else if existing_tid >= 0 {
         let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
         if lattice_leq_vid(lk, cand, old_v, self.vt, self.custom_lattices) {
           return
@@ -127,7 +131,7 @@ fn Engine::stage_merge(
         }
         staged.set_val(sidx, klen, merged)
       } else {
-        if existing_tid < 0 {
+        if !ctx.isolated_rhs && existing_tid < 0 {
           if self.total_facts + ctx.staged_novel + 1 > self.config.max_facts {
             raise DatalogError::resource_limit(
               "max_facts",
@@ -143,7 +147,7 @@ fn Engine::stage_merge(
         } else {
           -1
         }
-        if existing_tid < 0 {
+        if !ctx.isolated_rhs && existing_tid < 0 {
           ctx.staged_novel += 1
         }
         staged.insert_new(
@@ -971,7 +975,7 @@ fn Engine::commit_staged_round(
   s : Int32,
   is_rec : Bool,
   staged_list : Array[StagedTable],
-) -> (Bool, Int32) raise DatalogError {
+) -> (Bool, Int32, Int32) raise DatalogError {
   // Always clear stale `delta_tids` on EVERY table in stratum `s` first
   for rid in cp.checked.strata_rels[s] {
     self.tables[rid].delta_tids.clear()
@@ -985,10 +989,11 @@ fn Engine::commit_staged_round(
     }
   }
   if !has_any_staged {
-    return (false, -1)
+    return (false, -1, 0)
   }
   let round_ep = self.next_epoch()
   let mut changed = false
+  let mut round_widened = 0
   for st in staged_list {
     if st.row_count == 0 {
       continue
@@ -1074,14 +1079,18 @@ fn Engine::commit_staged_round(
                   joined,
                   self.vt,
                   self.custom_lattices,
+                  self.config.widen_thresholds,
                 )
                 self.last_widening += 1
                 w
               } else {
                 joined
               }
+              let was_widened = final_v != joined
+              if was_widened {
+                round_widened += 1
+              }
               let new_pid = if tbl.has_proofs {
-                let was_widened = final_v != joined
                 let need = if was_widened || joined != cand { 1 } else { 0 }
                 self.ensure_proof_capacity(need, Some(staged_list))
                 let old_pid = tbl.proofs.get(existing_tid)
@@ -1140,7 +1149,7 @@ fn Engine::commit_staged_round(
     self.proofs.dead_hint > self.proofs.len() / 2 {
     self.compact_proofs(None)
   }
-  (changed, round_ep)
+  (changed, round_ep, round_widened)
 }
 
 ///|
@@ -1148,7 +1157,7 @@ fn Engine::run_stratum(
   self : Engine,
   cp : CompiledProgram,
   s : Int32,
-) -> Bool raise DatalogError {
+) -> (Bool, Bool) raise DatalogError {
   // Re-seed BEFORE the 0-rule skip so 0-rule pure-EDB `lat` retracts re-seed properly!
   let mut did_recompute = false
   if self.strata[s].needs_recompute {
@@ -1159,7 +1168,7 @@ fn Engine::run_stratum(
   if rule_ids.length() == 0 {
     self.strata[s].initialized = true
     self.strata[s].last_seen_epoch = self.global_epoch
-    return did_recompute
+    return (did_recompute, false)
   }
 
   // Unified Round 1 window: `(0, seen]` / `(seen, frozen_limit]` / `(0, frozen_limit]`
@@ -1191,7 +1200,7 @@ fn Engine::run_stratum(
     }
     if !any_active {
       self.strata[s].last_seen_epoch = self.global_epoch
-      return did_recompute
+      return (did_recompute, false)
     }
   }
 
@@ -1234,6 +1243,7 @@ fn Engine::run_stratum(
 
   let mut round_no = 1
   let mut prev_delta_ep = -1
+  let mut stratum_widened = 0
   while true {
     self.last_iterations += 1
     if self.last_iterations > self.config.max_iterations {
@@ -1280,6 +1290,7 @@ fn Engine::run_stratum(
         agg_counts: FixedArray::make(rule.agg_count, 0),
         row_buf: FixedArray::make(head_width, val_bottom),
         enable_provenance: self.config.enable_provenance,
+        isolated_rhs: false,
         dedup_sets: empty_dedups,
         staged_novel: staged_novel_round,
       }
@@ -1309,14 +1320,94 @@ fn Engine::run_stratum(
       staged_novel_round = ctx.staged_novel
     }
 
-    let (changed, committed_ep) = self.commit_staged_round(
+    let (changed, committed_ep, round_widened) = self.commit_staged_round(
       cp, s, is_rec, staged_list,
     )
+    stratum_widened += round_widened
     if !changed || !is_rec {
       break
     }
     prev_delta_ep = committed_ep
     round_no += 1
+  }
+
+  // Optional bounded descending narrowing phase (strictly gated on cumulative `stratum_widened > 0`)
+  let mut did_narrow_run = false
+  if is_rec && self.config.narrow_iterations > 0 && stratum_widened > 0 {
+    let rhs_by_rel : Array[StagedTable?] = Array::make(n_rels, None)
+    let rhs_list : Array[StagedTable] = []
+    for rid in cp.checked.strata_rels[s] {
+      let tbl = self.tables[rid]
+      if self.lattice_has_narrow(tbl.lat_kind) {
+        let st = new_staged_table(tbl)
+        rhs_by_rel[rid] = Some(st)
+        rhs_list.push(st)
+      }
+    }
+    if rhs_list.length() > 0 {
+      did_narrow_run = true
+      for step_no = 1; step_no <= self.config.narrow_iterations; step_no = step_no + 1 {
+        self.last_iterations += 1
+        if self.last_iterations > self.config.max_iterations {
+          raise DatalogError::resource_limit(
+            "max_iterations",
+            self.config.max_iterations,
+          )
+        }
+        // Capture `pre_step_ep` BEFORE allocating `step_ep` inside EVERY step so Step k+1 sees Step k!
+        let pre_step_ep = self.global_epoch
+        let step_ep = self.next_epoch()
+        self.seed_narrow_rhs(rhs_list, step_ep)
+        let full_win : EpochWindow = {
+          lo_excl: 0,
+          hi_incl: pre_step_ep,
+          use_delta_tids: false,
+        }
+        let narrow_windows : BranchWindows = {
+          old_win: full_win,
+          delta_win: full_win,
+          total_win: full_win,
+        }
+        for ri = 0; ri < rule_ids.length(); ri = ri + 1 {
+          let rule = cp.rules[rule_ids[ri]]
+          if rhs_by_rel[rule.head_rel_id] is None {
+            continue
+          }
+          let regs = rule_frames[ri]
+          let head_width = self.tables[rule.head_rel_id].cols.length()
+          let ctx : EvalCtx = {
+            windows: narrow_windows,
+            rule,
+            agg_caches,
+            staged_by_rel: rhs_by_rel,
+            staged_list: rhs_list,
+            matched_tids: FixedArray::make(rule.pos_count, -1),
+            agg_counts: FixedArray::make(rule.agg_count, 0),
+            row_buf: FixedArray::make(head_width, val_bottom),
+            enable_provenance: self.config.enable_provenance,
+            isolated_rhs: true,
+            dedup_sets: empty_dedups,
+            staged_novel: 0,
+          }
+          let br0 = rule.branches.unsafe_get(0)
+          if rule.pos_count == 0 {
+            self.exec_ops(br0.ops, 0, regs, ctx)
+          } else if self.branch_is_active(br0, narrow_windows) {
+            if !self.config.enable_provenance {
+              let dsets = rule_dedups[ri][0]
+              for d in dsets {
+                d.reset_generation()
+              }
+              ctx.dedup_sets = dsets
+            }
+            self.exec_ops(br0.ops, 0, regs, ctx)
+          }
+        }
+        if !self.commit_narrow_step(rhs_list, step_ep, step_no) {
+          break
+        }
+      }
+    }
   }
 
   // End-of-stratum cleanup: clear LazyGroupCaches & reset per-key upgrades
@@ -1335,7 +1426,7 @@ fn Engine::run_stratum(
   }
   self.strata[s].initialized = true
   self.strata[s].last_seen_epoch = self.global_epoch
-  did_recompute
+  (did_recompute, did_narrow_run)
 }
 
 ///|
@@ -1347,6 +1438,7 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
   self.ensure_not_aborted()
   self.last_iterations = 0
   self.last_widening = 0
+  self.last_narrowing = 0
   self.last_strata_evaluated = 0
   match self.compiled {
     None => return self.stats()
@@ -1354,15 +1446,21 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
       self.pre_run_snap = self.vt.snapshot()
       self.aborted = true
       let mut any_recomputed = false
+      let mut any_narrowing_ran = false
       for s = 0; s < cp.checked.strata_rels.length(); s = s + 1 {
-        if self.run_stratum(cp, s) {
+        let (recomp, narrowed) = self.run_stratum(cp, s)
+        if recomp {
           any_recomputed = true
+        }
+        if narrowed {
+          any_narrowing_ran = true
         }
       }
       if self.config.enable_provenance &&
         self.proofs.dead_hint > 0 &&
         (
           any_recomputed ||
+          any_narrowing_ran ||
           self.proofs.len() <= 4096 ||
           (
             self.proofs.len() >= self.proofs.next_gc_at &&

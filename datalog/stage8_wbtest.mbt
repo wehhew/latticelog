@@ -494,6 +494,7 @@ test "stage8: ProbeIntersectMin enforces EpochWindow on BOTH sides in recursive 
     agg_counts: [],
     row_buf: FixedArray::make(3, val_bottom),
     enable_provenance: false,
+    isolated_rhs: false,
     dedup_sets: [],
     staged_novel: 0,
   }

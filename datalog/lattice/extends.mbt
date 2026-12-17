@@ -27,3 +27,12 @@ pub extend ValSet with Eq::{equal}
 
 ///|
 pub extend LawViolation with Eq::{equal}
+
+///|
+pub extend NarrowLawViolation with Eq::{equal}
+
+///|
+pub extend MeetLawViolation with Eq::{equal}
+
+///|
+pub extend ThresholdWidenViolation with Eq::{equal}

@@ -521,6 +521,12 @@ fn compiled_expr_type(
         | "iv_top"
         | "iv"
         | "iv_point"
+        | "iv_le"
+        | "iv_ge"
+        | "iv_lt"
+        | "iv_gt"
+        | "iv_meet"
+        | "iv_join"
         | "iv_add"
         | "iv_sub"
         | "iv_mul" => Scalar(Interval)

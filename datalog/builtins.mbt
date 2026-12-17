@@ -7,6 +7,12 @@ fn lookup_builtin_arity(name : String) -> Int32? {
     "iv_point" => Some(1)
     "iv_empty" => Some(0)
     "iv_top" => Some(0)
+    "iv_le" => Some(1)
+    "iv_ge" => Some(1)
+    "iv_lt" => Some(1)
+    "iv_gt" => Some(1)
+    "iv_meet" => Some(2)
+    "iv_join" => Some(2)
     "iv_lo_le" => Some(2)
     "iv_hi_ge" => Some(2)
     "iv_contains" => Some(2)
@@ -47,7 +53,8 @@ fn lookup_builtin_arity(name : String) -> Int32? {
 ///|
 fn all_builtin_fn_names() -> Array[String] {
   [
-    "iv", "iv_point", "iv_empty", "iv_top", "iv_lo_le", "iv_hi_ge", "iv_contains",
+    "iv", "iv_point", "iv_empty", "iv_top", "iv_le", "iv_ge", "iv_lt", "iv_gt",
+    "iv_meet", "iv_join", "iv_lo_le", "iv_hi_ge", "iv_contains",
     "iv_not_empty", "iv_is_empty", "iv_is_bounded", "iv_lo", "iv_hi", "iv_add", "iv_sub",
     "iv_mul", "union", "intersect", "diff", "size", "is_top", "flat", "flat_unwrap",
     "flat_add", "flat_sub", "flat_mul", "to_float", "to_int", "abs", "min_val", "max_val",

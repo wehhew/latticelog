@@ -411,6 +411,40 @@ pub fn Interval::range(lo~ : Int64?, hi~ : Int64?) -> Interval {
 }
 
 ///|
+/// Constructs the half-unbounded interval `[-infinity, k]`.
+pub fn Interval::le(k : Int64) -> Interval {
+  Range(lo=None, hi=Some(k))
+}
+
+///|
+/// Constructs the half-unbounded interval `[k, +infinity]`.
+pub fn Interval::ge(k : Int64) -> Interval {
+  Range(lo=Some(k), hi=None)
+}
+
+///|
+/// Constructs the strict upper-bounded interval `[-infinity, k - 1]`, returning
+/// `Empty` when `k == @int64.MIN_VALUE` without overflow.
+pub fn Interval::lt(k : Int64) -> Interval {
+  if k == @int64.MIN_VALUE {
+    Empty
+  } else {
+    Range(lo=None, hi=Some(k - 1L))
+  }
+}
+
+///|
+/// Constructs the strict lower-bounded interval `[k + 1, +infinity]`, returning
+/// `Empty` when `k == @int64.MAX_VALUE` without overflow.
+pub fn Interval::gt(k : Int64) -> Interval {
+  if k == @int64.MAX_VALUE {
+    Empty
+  } else {
+    Range(lo=Some(k + 1L), hi=None)
+  }
+}
+
+///|
 /// Returns true if the interval is `Bottom`.
 pub fn Interval::is_bottom(self : Interval) -> Bool {
   self is Bottom
@@ -502,6 +536,176 @@ fn leq_hi(a : Int64?, b : Int64?) -> Bool {
     (_, None) => true
     (None, Some(_)) => false
     (Some(x), Some(y)) => x <= y
+  }
+}
+
+///|
+fn max_lo(a : Int64?, b : Int64?) -> Int64? {
+  match (a, b) {
+    (None, x) | (x, None) => x
+    (Some(x), Some(y)) => Some(if x > y { x } else { y })
+  }
+}
+
+///|
+fn min_hi(a : Int64?, b : Int64?) -> Int64? {
+  match (a, b) {
+    (None, x) | (x, None) => x
+    (Some(x), Some(y)) => Some(if x < y { x } else { y })
+  }
+}
+
+///|
+fn best_threshold_le(thresholds : ArrayView[Int64], bound : Int64) -> Int64? {
+  let mut best : Int64? = None
+  for t in thresholds {
+    if t <= bound {
+      match best {
+        None => best = Some(t)
+        Some(prev) => if t > prev { best = Some(t) }
+      }
+    }
+  }
+  best
+}
+
+///|
+fn best_threshold_ge(thresholds : ArrayView[Int64], bound : Int64) -> Int64? {
+  let mut best : Int64? = None
+  for t in thresholds {
+    if t >= bound {
+      match best {
+        None => best = Some(t)
+        Some(prev) => if t < prev { best = Some(t) }
+      }
+    }
+  }
+  best
+}
+
+///|
+fn thresholds_contain(thresholds : ArrayView[Int64], value : Int64) -> Bool {
+  for t in thresholds {
+    if t == value {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Greatest lower bound (interval intersection): `Bottom < Empty < Range`.
+/// Disjoint ranges normalize to `Empty`.
+pub fn Interval::meet(self : Interval, other : Interval) -> Interval {
+  match (self, other) {
+    (Bottom, _) | (_, Bottom) => Bottom
+    (Empty, _) | (_, Empty) => Empty
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) =>
+      Interval::range(lo=max_lo(l1, l2), hi=min_hi(h1, h2))
+  }
+}
+
+///|
+/// Threshold-guided Cousot widening over an arbitrary (possibly unsorted or
+/// duplicate) `thresholds` slice. When a bound grows beyond `self`, it jumps
+/// to the tightest enclosing threshold in `thresholds`, falling back to `±inf`.
+pub fn Interval::widen_with_thresholds(
+  self : Interval,
+  other : Interval,
+  thresholds : ArrayView[Int64],
+) -> Interval {
+  match (self, other) {
+    (Bottom, x) | (x, Bottom) => x
+    (Empty, x) | (x, Empty) => x
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) => {
+      let new_lo = match (l1, l2) {
+        (None, _) | (_, None) => None
+        (Some(a), Some(b)) =>
+          if b < a {
+            best_threshold_le(thresholds, b)
+          } else {
+            Some(a)
+          }
+      }
+      let new_hi = match (h1, h2) {
+        (None, _) | (_, None) => None
+        (Some(a), Some(b)) =>
+          if b > a {
+            best_threshold_ge(thresholds, b)
+          } else {
+            Some(a)
+          }
+      }
+      Range(lo=new_lo, hi=new_hi)
+    }
+  }
+}
+
+///|
+/// Textbook Cousot interval narrowing: replaces only unbounded (`±inf`) bounds
+/// of `self` with the corresponding bounds of `other` (and collapses `Range` to
+/// `Empty`/`Bottom` when `other` is `Empty`/`Bottom`).
+///
+/// Guarantees `self.meet(other) <= self.narrow(other) <= self` unconditionally
+/// and satisfies the unbounded descending chain condition (at most 3 steps).
+/// Note: `Engine`'s explicitly bounded `narrow_iterations` loop instead applies
+/// bounded descending `Interval::meet` on built-in `Interval` tables so finite
+/// `widen_thresholds` over-approximations and multi-relation SCCs also tighten.
+pub fn Interval::narrow(self : Interval, other : Interval) -> Interval {
+  match (self, other) {
+    (Bottom, _) | (_, Bottom) => Bottom
+    (Empty, _) | (_, Empty) => Empty
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) => {
+      let new_lo = match l1 {
+        None => l2
+        Some(_) => l1
+      }
+      let new_hi = match h1 {
+        None => h2
+        Some(_) => h1
+      }
+      Interval::range(lo=new_lo, hi=new_hi)
+    }
+  }
+}
+
+///|
+/// Threshold-aware Cousot interval narrowing: tightens `self`'s `lo` upward
+/// (`max_lo`) only if `self.lo` is `-inf` or belongs to `thresholds`, and
+/// tightens `self`'s `hi` downward (`min_hi`) only if `self.hi` is `+inf` or
+/// belongs to `thresholds`.
+///
+/// Guarantees `self.meet(other) <= res <= self` unconditionally and satisfies
+/// the unbounded descending chain condition (`<= 2 * |T_dedup| + 4` steps).
+pub fn Interval::narrow_with_thresholds(
+  self : Interval,
+  other : Interval,
+  thresholds : ArrayView[Int64],
+) -> Interval {
+  match (self, other) {
+    (Bottom, _) | (_, Bottom) => Bottom
+    (Empty, _) | (_, Empty) => Empty
+    (Range(lo=l1, hi=h1), Range(lo=l2, hi=h2)) => {
+      let new_lo = match l1 {
+        None => l2
+        Some(a) =>
+          if thresholds_contain(thresholds, a) {
+            max_lo(l1, l2)
+          } else {
+            l1
+          }
+      }
+      let new_hi = match h1 {
+        None => h2
+        Some(b) =>
+          if thresholds_contain(thresholds, b) {
+            min_hi(h1, h2)
+          } else {
+            h1
+          }
+      }
+      Interval::range(lo=new_lo, hi=new_hi)
+    }
   }
 }
 
@@ -761,6 +965,11 @@ pub impl BoundedLattice for Interval with fn top() {
 ///|
 pub impl WideningLattice for Interval with fn widen(self, other) {
   self.widen_values(other)
+}
+
+///|
+pub impl WideningLattice for Interval with fn narrow(self, other) {
+  self.narrow(other)
 }
 
 ///|

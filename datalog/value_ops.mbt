@@ -331,6 +331,9 @@ fn ValTable::interval_join(
   if a == val_interval_empty {
     return b
   }
+  if a == val_interval_top || b == val_interval_top {
+    return val_interval_top
+  }
   let (l1, h1) = self.interval_bounds(a)
   let (l2, h2) = self.interval_bounds(b)
   let lo = match (l1, l2) {
@@ -342,6 +345,86 @@ fn ValTable::interval_join(
     (Some(x), Some(y)) => Some(if x > y { x } else { y })
   }
   self.intern_interval(lo, hi)
+}
+
+///|
+/// Interval intersection (`meet`): disjoint ranges normalize to `val_interval_empty`.
+fn ValTable::interval_meet(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+) -> ValId raise DatalogError {
+  assert_interval_tag(a)
+  assert_interval_tag(b)
+  if a == b {
+    return a
+  }
+  if a == val_interval_empty || b == val_interval_empty {
+    return val_interval_empty
+  }
+  if a == val_interval_top {
+    return b
+  }
+  if b == val_interval_top {
+    return a
+  }
+  let (l1, h1) = self.interval_bounds(a)
+  let (l2, h2) = self.interval_bounds(b)
+  let lo = match (l1, l2) {
+    (None, x) | (x, None) => x
+    (Some(x), Some(y)) => Some(if x > y { x } else { y })
+  }
+  let hi = match (h1, h2) {
+    (None, x) | (x, None) => x
+    (Some(x), Some(y)) => Some(if x < y { x } else { y })
+  }
+  self.intern_interval(lo, hi)
+}
+
+///|
+/// Zero-allocation binary search for the largest `t` in sorted `thresholds` with `t <= bound`.
+fn bsearch_threshold_le(
+  thresholds : FixedArray[Int64],
+  bound : Int64,
+) -> Int64? {
+  let mut lo = 0
+  let mut hi = thresholds.length()
+  while lo < hi {
+    let mid = lo + ((hi - lo) >> 1)
+    if thresholds.unsafe_get(mid) <= bound {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo == 0 {
+    None
+  } else {
+    Some(thresholds.unsafe_get(lo - 1))
+  }
+}
+
+///|
+/// Zero-allocation binary search for the smallest `t` in sorted `thresholds` with `t >= bound`.
+fn bsearch_threshold_ge(
+  thresholds : FixedArray[Int64],
+  bound : Int64,
+) -> Int64? {
+  let mut lo = 0
+  let mut hi = thresholds.length()
+  while lo < hi {
+    let mid = lo + ((hi - lo) >> 1)
+    if thresholds.unsafe_get(mid) < bound {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo >= thresholds.length() {
+    None
+  } else {
+    Some(thresholds.unsafe_get(lo))
+  }
 }
 
 ///|
@@ -369,6 +452,68 @@ fn ValTable::interval_widen(
     (Some(x), Some(y)) => if y > x { None } else { Some(x) }
   }
   self.intern_interval(lo, hi)
+}
+
+///|
+/// Threshold-guided Cousot interval widening using `EngineConfig`'s pre-sorted
+/// deduplicated `thresholds` slice (O(log |T|) zero-allocation binary search).
+fn ValTable::interval_widen_thresholds(
+  self : ValTable,
+  a : ValId,
+  b : ValId,
+  thresholds : FixedArray[Int64],
+) -> ValId raise DatalogError {
+  if thresholds.length() == 0 {
+    return self.interval_widen(a, b)
+  }
+  assert_interval_tag(a)
+  assert_interval_tag(b)
+  if a == b || b == val_interval_empty {
+    return a
+  }
+  if a == val_interval_empty {
+    return b
+  }
+  let (l1, h1) = self.interval_bounds(a)
+  let (l2, h2) = self.interval_bounds(b)
+  let lo = match (l1, l2) {
+    (None, _) | (_, None) => None
+    (Some(x), Some(y)) =>
+      if y < x {
+        bsearch_threshold_le(thresholds, y)
+      } else {
+        Some(x)
+      }
+  }
+  let hi = match (h1, h2) {
+    (None, _) | (_, None) => None
+    (Some(x), Some(y)) =>
+      if y > x {
+        bsearch_threshold_ge(thresholds, y)
+      } else {
+        Some(x)
+      }
+  }
+  self.intern_interval(lo, hi)
+}
+
+///|
+/// Bounded descending interval narrowing (`old.meet(rhs)`): handles
+/// `val_interval_empty` safely before reading bounds so `Empty` never traps.
+fn ValTable::interval_narrow(
+  self : ValTable,
+  old : ValId,
+  rhs : ValId,
+) -> ValId raise DatalogError {
+  assert_interval_tag(old)
+  assert_interval_tag(rhs)
+  if old == rhs {
+    return old
+  }
+  if old == val_interval_empty || rhs == val_interval_empty {
+    return val_interval_empty
+  }
+  self.interval_meet(old, rhs)
 }
 
 ///|

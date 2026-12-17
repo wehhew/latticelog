@@ -33,10 +33,23 @@ pub(open) trait BoundedLattice: Lattice {
 
 ///|
 /// Lattice equipped with a Cousot-style widening operator for enforcing
-/// termination on infinite ascending chains.
+/// termination on infinite ascending chains, plus an optional narrowing
+/// operator for refining post-fixpoints.
 ///
-/// Must satisfy extensiveness: `a.leq(a.widen(b))` and `b.leq(a.widen(b))`.
+/// Laws:
+/// - Widening extensiveness: `a.leq(a.widen(b))` and `b.leq(a.widen(b))`.
+/// - Narrowing sandwich: whenever `b.leq(a)`, `b.leq(a.narrow(b))` and
+///   `a.narrow(b).leq(a)`.
 pub(open) trait WideningLattice: Lattice {
   /// Widens `self` (previous value) toward `other` (newly joined value).
   fn widen(Self, Self) -> Self
+
+  /// Narrows `self` (post-fixpoint value) toward `other` (`F(self) <= self`).
+  /// Defaults to identity (`self`).
+  fn narrow(Self, Self) -> Self = _
+}
+
+///|
+impl WideningLattice with fn narrow(self, _other) {
+  self
 }

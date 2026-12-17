@@ -222,8 +222,8 @@ fn eval_expr_tone(
           } else {
             NonMono
           }
-        // Monotone interval arithmetic
-        "iv_add" | "iv_sub" | "iv_mul" =>
+        // Monotone interval arithmetic & lattice ops
+        "iv_add" | "iv_sub" | "iv_mul" | "iv_meet" | "iv_join" =>
           match combine_same_mono(tones[0], tones[1]) {
             Mono(Interval) => Mono(Interval)
             _ => NonMono
@@ -231,6 +231,10 @@ fn eval_expr_tone(
         // Discrete-only interval / flat / scalar functions
         "iv"
         | "iv_point"
+        | "iv_le"
+        | "iv_ge"
+        | "iv_lt"
+        | "iv_gt"
         | "iv_lo"
         | "iv_hi"
         | "iv_is_empty"
