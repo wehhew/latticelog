@@ -5,6 +5,211 @@ priv enum EvalOutcome {
 }
 
 ///|
+/// Per-branch soft-capped flat open-addressing deduplication set for `PlanOp::DedupCut`.
+///
+/// Uses generation stamping (`gens[slot] == gen`) so top-level branch resets are O(1),
+/// starts empty (lazy `0 -> 64 -> ... -> max_cap`), trips an adaptive 0%-hit circuit
+/// breaker at `cap >= 16_384`, and passes through cleanly on saturation (never errors).
+priv struct DedupSet {
+  width : Int32
+  max_cap : Int32
+  mut cap : Int32
+  mut mask : Int32
+  mut gen : Int32
+  mut zero_seen_gen : Int32
+  mut count : Int32
+  mut hits : Int32
+  mut saturated : Bool
+  mut gens : FixedArray[Int32]
+  mut keys : FixedArray[ValId]
+  // Optional lazy 1024-slot direct-mapped semi-join probe cache for fused 1-col `ProbeIndex + DedupCut`
+  mut pc_gens : FixedArray[Int32]
+  mut pc_keys : FixedArray[ValId]
+  mut pc_starts : FixedArray[Int32]
+  mut pc_lens : FixedArray[Int32]
+  pc_vals : Array[ValId]
+}
+
+///|
+fn new_dedup_set(width : Int32, max_index_entries : Int32) -> DedupSet {
+  let max_cap = if width <= 0 {
+    0
+  } else {
+    let slot_cost = width + 1
+    let limit = max_index_entries / slot_cost
+    let mut mc = 64
+    while mc < 262_144 &&
+          mc * 2 <= limit &&
+          (mc * 2).to_int64() * width.to_int64() <= 16_777_216L {
+      mc = mc * 2
+    }
+    mc
+  }
+  {
+    width,
+    max_cap,
+    cap: 0,
+    mask: -1,
+    gen: 0,
+    zero_seen_gen: -1,
+    count: 0,
+    hits: 0,
+    saturated: false,
+    gens: [],
+    keys: [],
+    pc_gens: [],
+    pc_keys: [],
+    pc_starts: [],
+    pc_lens: [],
+    pc_vals: [],
+  }
+}
+
+///|
+/// Advances generation at top-level branch entry (handles `Int32` wrap safely).
+fn DedupSet::reset_generation(self : DedupSet) -> Unit {
+  if self.gen == 0x7FFF_FFFF {
+    for i = 0; i < self.cap; i = i + 1 {
+      self.gens.unsafe_set(i, 0)
+    }
+    for i = 0; i < self.pc_gens.length(); i = i + 1 {
+      self.pc_gens.unsafe_set(i, 0)
+    }
+    self.gen = 1
+    self.zero_seen_gen = 0
+  } else {
+    self.gen = self.gen + 1
+  }
+  self.count = 0
+  self.hits = 0
+  self.saturated = false
+  self.pc_vals.clear()
+}
+
+///|
+fn DedupSet::ensure_pc_tables(self : DedupSet) -> Unit {
+  if self.pc_gens.length() == 0 {
+    self.pc_gens = FixedArray::make(1024, 0)
+    self.pc_keys = FixedArray::make(1024, val_bottom)
+    self.pc_starts = FixedArray::make(1024, 0)
+    self.pc_lens = FixedArray::make(1024, 0)
+  }
+}
+
+///|
+fn DedupSet::rehash_to(self : DedupSet, new_cap : Int32) -> Unit {
+  let old_cap = self.cap
+  let old_gens = self.gens
+  let old_keys = self.keys
+  let w = self.width
+  let cur_gen = self.gen
+  let new_gens = FixedArray::make(new_cap, 0)
+  let new_keys = FixedArray::make(new_cap * w, val_bottom)
+  let new_mask = new_cap - 1
+  for s = 0; s < old_cap; s = s + 1 {
+    if old_gens.unsafe_get(s) != cur_gen {
+      continue
+    }
+    let base = s * w
+    let mut h = HASH_SEED
+    for j = 0; j < w; j = j + 1 {
+      h = mix_u32(h, old_keys.unsafe_get(base + j).0)
+    }
+    h = finalize_hash(h)
+    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
+    while new_gens.unsafe_get(pos) == cur_gen {
+      pos = (pos + 1) & new_mask
+    }
+    new_gens.unsafe_set(pos, cur_gen)
+    let nbase = pos * w
+    for j = 0; j < w; j = j + 1 {
+      new_keys.unsafe_set(nbase + j, old_keys.unsafe_get(base + j))
+    }
+  }
+  self.cap = new_cap
+  self.mask = new_mask
+  self.gens = new_gens
+  self.keys = new_keys
+}
+
+///|
+/// Returns `true` if the tuple `regs[live_regs[..]]` was already seen in this
+/// branch generation (caller should prune); otherwise inserts it (or passes
+/// through on saturation) and returns `false`.
+fn DedupSet::seen_or_insert(
+  self : DedupSet,
+  regs : FixedArray[ValId],
+  live_regs : FixedArray[Int32],
+) -> Bool {
+  let w = self.width
+  if w == 0 {
+    if self.zero_seen_gen == self.gen {
+      return true
+    }
+    self.zero_seen_gen = self.gen
+    return false
+  }
+  if self.saturated {
+    return false
+  }
+  if self.cap == 0 {
+    let init_cap = 64
+    self.cap = init_cap
+    self.mask = init_cap - 1
+    self.gens = FixedArray::make(init_cap, 0)
+    self.keys = FixedArray::make(init_cap * w, val_bottom)
+  }
+  let h = hash_regs_by_idx(regs, live_regs)
+  let cur_gen = self.gen
+  let mask = self.mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while self.gens.unsafe_get(pos) == cur_gen {
+    let base = pos * w
+    let mut eq = true
+    for j = 0; j < w; j = j + 1 {
+      if self.keys.unsafe_get(base + j) !=
+        regs.unsafe_get(live_regs.unsafe_get(j)) {
+        eq = false
+        break
+      }
+    }
+    if eq {
+      self.hits = self.hits + 1
+      return true
+    }
+    pos = (pos + 1) & mask
+  }
+  let next_count = self.count + 1
+  if next_count >= self.cap - (self.cap >> 2) {
+    if self.cap >= 16_384 && self.hits == 0 {
+      self.saturated = true
+      return false
+    }
+    if self.cap >= self.max_cap {
+      self.saturated = true
+      return false
+    }
+    let mut next_cap = self.cap * 4
+    if next_cap > self.max_cap {
+      next_cap = self.max_cap
+    }
+    self.rehash_to(next_cap)
+    let nmask = self.mask
+    pos = (h & nmask.reinterpret_as_uint()).reinterpret_as_int()
+    while self.gens.unsafe_get(pos) == cur_gen {
+      pos = (pos + 1) & nmask
+    }
+  }
+  self.gens.unsafe_set(pos, cur_gen)
+  let base = pos * w
+  for j = 0; j < w; j = j + 1 {
+    self.keys.unsafe_set(base + j, regs.unsafe_get(live_regs.unsafe_get(j)))
+  }
+  self.count = next_count
+  false
+}
+
+///|
 /// Exclusive per-`AggBind` lazy group cache (`06` P0-7 + Red-Team Bug 8A/8B/8C).
 ///
 /// Partitions matching `tid`s on first hit (zero arithmetic/type evaluation),

@@ -99,7 +99,8 @@ pub fn Engine::load_program(
       key_arity: w,
       total_cols: w,
       lat_kind: None,
-      rows: [],
+      data: [],
+      row_count: 0,
       proofs: [],
       slots: [],
       mask: -1,
@@ -118,7 +119,8 @@ pub fn Engine::load_program(
       key_arity: klen,
       total_cols: w,
       lat_kind: lk,
-      rows: [],
+      data: [],
+      row_count: 0,
       proofs: [],
       slots: [],
       mask: -1,
@@ -193,7 +195,7 @@ pub fn Engine::load_program(
         Some((_, lk)) => {
           let cand = row[klen]
           if sidx >= 0 {
-            let prev = batch_pk_seen[rid].rows[sidx].unsafe_get(klen)
+            let prev = batch_pk_seen[rid].get_val(sidx, klen)
             let merged = lattice_join_vid(
               lk,
               prev,
@@ -202,7 +204,7 @@ pub fn Engine::load_program(
               self.custom_lattices,
             )
             if merged != prev {
-              batch_pk_seen[rid].rows[sidx].unsafe_set(klen, merged)
+              batch_pk_seen[rid].set_val(sidx, klen, merged)
               if self.config.enable_provenance {
                 pre_proof_needed += if merged == cand { 1 } else { 2 }
               }
@@ -254,7 +256,7 @@ pub fn Engine::load_program(
     let tbl = self.tables[rid]
     if topology_changed {
       for idx in tbl.indexes {
-        freed_idx += idx.buckets.length() + idx.next_cap
+        freed_idx += idx.charged_entries()
       }
     }
     if rules_added && has_rule_head[rid] {
@@ -427,6 +429,7 @@ pub fn Engine::load_program(
         self.lattice_has_widen(lat_k),
         self.config.enable_provenance,
         !has_rule_head[rid],
+        key_cols=sch.key_cols,
       )
       self.tables.push(tbl)
     }
@@ -435,7 +438,11 @@ pub fn Engine::load_program(
     for rid = 0; rid < new_rel_count; rid = rid + 1 {
       for spec in cp.index_reg.per_rel[rid] {
         self.tables[rid].indexes.push(
-          new_flat_hash_index(spec.cols, spec.includes_val_col),
+          new_flat_hash_index(
+            spec.cols,
+            spec.includes_val_col,
+            track_counts=spec.track_counts,
+          ),
         )
       }
     }
@@ -791,7 +798,8 @@ fn Engine::commit_fact_batch(
           key_arity: w,
           total_cols: w,
           lat_kind: None,
-          rows: [],
+          data: [],
+          row_count: 0,
           proofs: [],
           slots: [],
           mask: -1,
@@ -855,7 +863,7 @@ fn Engine::commit_fact_batch(
         Some(lk) => {
           let cand = row[klen]
           if sidx >= 0 {
-            let prev = pk_seen[slot].rows[sidx].unsafe_get(klen)
+            let prev = pk_seen[slot].get_val(sidx, klen)
             let merged = lattice_join_vid(
               lk,
               prev,
@@ -864,7 +872,7 @@ fn Engine::commit_fact_batch(
               self.custom_lattices,
             )
             if merged != prev {
-              pk_seen[slot].rows[sidx].unsafe_set(klen, merged)
+              pk_seen[slot].set_val(sidx, klen, merged)
               if tbl.has_proofs {
                 pre_proof_needed += if merged == cand { 1 } else { 2 }
               }
