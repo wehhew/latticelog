@@ -282,6 +282,12 @@ fn PagedI32::shrink_to(
 ///|
 /// Exact hash helpers reusing `arith.mbt`'s `HASH_SEED` / `mix_u32` / `finalize_hash`.
 fn hash_valids(xs : ArrayView[ValId], len : Int32) -> UInt32 {
+  if len == 2 {
+    return finalize_hash(mix_u32(mix_u32(HASH_SEED, xs[0].0), xs[1].0))
+  }
+  if len == 1 {
+    return finalize_hash(mix_u32(HASH_SEED, xs[0].0))
+  }
   let mut h = HASH_SEED
   for i = 0; i < len; i = i + 1 {
     h = mix_u32(h, xs[i].0)
@@ -291,6 +297,14 @@ fn hash_valids(xs : ArrayView[ValId], len : Int32) -> UInt32 {
 
 ///|
 fn hash_valids_fixed(xs : FixedArray[ValId], len : Int32) -> UInt32 {
+  if len == 2 {
+    return finalize_hash(
+      mix_u32(mix_u32(HASH_SEED, xs.unsafe_get(0).0), xs.unsafe_get(1).0),
+    )
+  }
+  if len == 1 {
+    return finalize_hash(mix_u32(HASH_SEED, xs.unsafe_get(0).0))
+  }
   let mut h = HASH_SEED
   for i = 0; i < len; i = i + 1 {
     h = mix_u32(h, xs.unsafe_get(i).0)
@@ -571,12 +585,67 @@ fn EdbStore::remove_key(
 }
 
 ///|
+/// Comparison operator for page-level Min/Max Zone Map pruning on `ScanFull`.
+priv enum ZoneOp {
+  ZLt
+  ZLe
+  ZGt
+  ZGe
+}
+
+///|
+/// Page-level Min/Max predicate `(col <op> regs[bound_reg])` attached to `ScanFull`.
+priv struct ZonePred {
+  col : Int32
+  op : ZoneOp
+  bound_reg : Int32
+}
+
+///|
+/// Per-column page-level Min/Max summary aligned with `Table`'s 1024-slot pages.
+priv enum PageZoneMap {
+  IntZone(Array[Int64], Array[Int64], Array[Bool])
+  FloatZone(Array[Double], Array[Double], Array[Bool])
+}
+
+///|
+/// Returns `1` for concrete `Int`, `2` for concrete `Float`, `0` otherwise.
+/// Strictly excludes `Any`, `Flat(_)`, `Custom(_)`, `Str`, `Bool`, `Set`, `Interval`.
+fn schema_col_zone_kind(sch : RelSchema, col : Int32) -> Int32 {
+  let klen = sch.key_cols.length()
+  if col < klen {
+    match sch.key_cols[col].1 {
+      Int => 1
+      Float => 2
+      _ => 0
+    }
+  } else {
+    match sch.lattice {
+      Some((_, MinInt | MaxInt)) => 1
+      Some((_, MinFloat | MaxFloat)) => 2
+      _ => 0
+    }
+  }
+}
+
+///|
+fn PageZoneMap::clone(self : PageZoneMap) -> PageZoneMap {
+  match self {
+    IntZone(mins, maxs, valid) =>
+      IntZone(mins.copy(), maxs.copy(), valid.copy())
+    FloatZone(mins, maxs, valid) =>
+      FloatZone(mins.copy(), maxs.copy(), valid.copy())
+  }
+}
+
+///|
 /// Unified columnar SoA relation/lattice table (`Cut 2`).
 ///
 /// - For `rel`: `cols.length() == key_arity`, `lat_kind == None`.
 /// - For `lat`: `cols.length() == key_arity + 1`, `cols[key_arity]` IS the lattice value column.
 /// - `pk_slots` ALWAYS hashes strictly `0 ..< key_arity`; `key_arity == 0` allocates 0 `pk_slots`.
 /// - `upgrades` is ONLY grown/used when `has_widen == true`.
+/// - `zone_maps[c]` is `Some(...)` ONLY for concrete `Int`/`Float` columns (`None` otherwise).
 priv struct Table {
   id : Int32
   name : String
@@ -586,6 +655,7 @@ priv struct Table {
   has_proofs : Bool
   mut is_pure_edb : Bool
   cols : Array[PagedU32]
+  zone_maps : Array[PageZoneMap?]
   epochs : PagedI32
   upgrades : PagedI32
   proofs : PagedI32
@@ -610,12 +680,32 @@ fn new_table(
   has_widen : Bool,
   has_proofs : Bool,
   is_pure_edb : Bool,
+  key_cols~ : ArrayView[(String, ColType)] = [],
 ) -> Table {
   let total_cols = match lat_kind {
     None => key_arity
     Some(_) => key_arity + 1
   }
   let cols = Array::makei(total_cols, _ => new_paged_u32())
+  let zone_maps : Array[PageZoneMap?] = Array::makei(total_cols, c => {
+    if c < key_arity {
+      if c < key_cols.length() {
+        match key_cols[c].1 {
+          Int => Some(IntZone([], [], []))
+          Float => Some(FloatZone([], [], []))
+          _ => None
+        }
+      } else {
+        None
+      }
+    } else {
+      match lat_kind {
+        Some(MinInt | MaxInt) => Some(IntZone([], [], []))
+        Some(MinFloat | MaxFloat) => Some(FloatZone([], [], []))
+        _ => None
+      }
+    }
+  })
   let edb : EdbStore? = if is_pure_edb && lat_kind is None {
     None
   } else {
@@ -630,6 +720,7 @@ fn new_table(
     has_proofs,
     is_pure_edb,
     cols,
+    zone_maps,
     epochs: new_paged_i32(),
     upgrades: new_paged_i32(),
     proofs: new_paged_i32(),
@@ -644,6 +735,290 @@ fn new_table(
     edb,
     indexes: [],
   }
+}
+
+///|
+fn Table::zone_update_row(
+  self : Table,
+  tid : Int32,
+  row : ArrayView[ValId],
+  vt : ValTable,
+) -> Unit {
+  let p = tid >> PAGE_SHIFT
+  let is_first = (tid & PAGE_MASK) == 0
+  for c = 0; c < self.zone_maps.length(); c = c + 1 {
+    match self.zone_maps.unsafe_get(c) {
+      None => ()
+      Some(IntZone(mins, maxs, valid)) =>
+        match vt.as_int(row[c]) {
+          Some(v) =>
+            if is_first {
+              if p == valid.length() {
+                mins.push(v)
+                maxs.push(v)
+                valid.push(true)
+              } else {
+                mins[p] = v
+                maxs[p] = v
+                valid[p] = true
+              }
+            } else if valid[p] {
+              if v < mins[p] {
+                mins[p] = v
+              }
+              if v > maxs[p] {
+                maxs[p] = v
+              }
+            }
+          None =>
+            if is_first {
+              if p == valid.length() {
+                mins.push(0L)
+                maxs.push(0L)
+                valid.push(false)
+              } else {
+                valid[p] = false
+              }
+            } else {
+              valid[p] = false
+            }
+        }
+      Some(FloatZone(mins, maxs, valid)) =>
+        match vt.as_float(row[c]) {
+          Some(v) =>
+            if is_first {
+              if p == valid.length() {
+                mins.push(v)
+                maxs.push(v)
+                valid.push(true)
+              } else {
+                mins[p] = v
+                maxs[p] = v
+                valid[p] = true
+              }
+            } else if valid[p] {
+              if v < mins[p] {
+                mins[p] = v
+              }
+              if v > maxs[p] {
+                maxs[p] = v
+              }
+            }
+          None =>
+            if is_first {
+              if p == valid.length() {
+                mins.push(0.0)
+                maxs.push(0.0)
+                valid.push(false)
+              } else {
+                valid[p] = false
+              }
+            } else {
+              valid[p] = false
+            }
+        }
+    }
+  }
+}
+
+///|
+fn Table::zone_invalidate_page(self : Table, col : Int32, page : Int32) -> Unit {
+  if col < 0 || col >= self.zone_maps.length() {
+    return
+  }
+  match self.zone_maps.unsafe_get(col) {
+    Some(IntZone(_, _, valid)) | Some(FloatZone(_, _, valid)) =>
+      if page >= 0 && page < valid.length() {
+        valid[page] = false
+      }
+    None => ()
+  }
+}
+
+///|
+fn Table::zone_on_remove(self : Table, tid : Int32, last : Int32) -> Unit {
+  let p_tid = tid >> PAGE_SHIFT
+  let p_last = last >> PAGE_SHIFT
+  let live_pages = if self.len == 0 {
+    0
+  } else {
+    ((self.len - 1) >> PAGE_SHIFT) + 1
+  }
+  for c = 0; c < self.zone_maps.length(); c = c + 1 {
+    match self.zone_maps.unsafe_get(c) {
+      None => ()
+      Some(IntZone(mins, maxs, valid)) => {
+        if p_tid < valid.length() {
+          valid[p_tid] = false
+        }
+        if p_last < valid.length() {
+          valid[p_last] = false
+        }
+        while valid.length() > live_pages {
+          ignore(mins.pop())
+          ignore(maxs.pop())
+          ignore(valid.pop())
+        }
+      }
+      Some(FloatZone(mins, maxs, valid)) => {
+        if p_tid < valid.length() {
+          valid[p_tid] = false
+        }
+        if p_last < valid.length() {
+          valid[p_last] = false
+        }
+        while valid.length() > live_pages {
+          ignore(mins.pop())
+          ignore(maxs.pop())
+          ignore(valid.pop())
+        }
+      }
+    }
+  }
+}
+
+///|
+fn Table::zone_clear_all(self : Table) -> Unit {
+  for c = 0; c < self.zone_maps.length(); c = c + 1 {
+    match self.zone_maps.unsafe_get(c) {
+      None => ()
+      Some(IntZone(mins, maxs, valid)) => {
+        mins.clear()
+        maxs.clear()
+        valid.clear()
+      }
+      Some(FloatZone(mins, maxs, valid)) => {
+        mins.clear()
+        maxs.clear()
+        valid.clear()
+      }
+    }
+  }
+}
+
+///|
+/// Returns `true` iff every row on `page` is guaranteed to violate at least one
+/// `ZonePred` in `preds`. Lazily recomputes dirty pages on demand.
+fn Table::zone_page_excluded(
+  self : Table,
+  page : Int32,
+  preds : FixedArray[ZonePred],
+  regs : FixedArray[ValId],
+  vt : ValTable,
+) -> Bool {
+  let start = page << PAGE_SHIFT
+  let end_raw = start + PAGE_SIZE
+  let end = if end_raw < self.len { end_raw } else { self.len }
+  if start >= end {
+    return true
+  }
+  for i = 0; i < preds.length(); i = i + 1 {
+    let pred = preds.unsafe_get(i)
+    match self.zone_maps.unsafe_get(pred.col) {
+      None => ()
+      Some(IntZone(mins, maxs, valid)) =>
+        if page < valid.length() {
+          if !valid[page] {
+            let col_data = self.cols.unsafe_get(pred.col)
+            match vt.as_int(col_data.get(start)) {
+              None => continue
+              Some(v0) => {
+                let mut lo = v0
+                let mut hi = v0
+                let mut all_ok = true
+                for t = start + 1; t < end; t = t + 1 {
+                  match vt.as_int(col_data.get(t)) {
+                    Some(v) => {
+                      if v < lo {
+                        lo = v
+                      }
+                      if v > hi {
+                        hi = v
+                      }
+                    }
+                    None => {
+                      all_ok = false
+                      break
+                    }
+                  }
+                }
+                if !all_ok {
+                  continue
+                }
+                mins[page] = lo
+                maxs[page] = hi
+                valid[page] = true
+              }
+            }
+          }
+          match vt.as_int(regs.unsafe_get(pred.bound_reg)) {
+            None => ()
+            Some(b) => {
+              let excl = match pred.op {
+                ZLt => mins[page] >= b
+                ZLe => mins[page] > b
+                ZGt => maxs[page] <= b
+                ZGe => maxs[page] < b
+              }
+              if excl {
+                return true
+              }
+            }
+          }
+        }
+      Some(FloatZone(mins, maxs, valid)) =>
+        if page < valid.length() {
+          if !valid[page] {
+            let col_data = self.cols.unsafe_get(pred.col)
+            match vt.as_float(col_data.get(start)) {
+              None => continue
+              Some(v0) => {
+                let mut lo = v0
+                let mut hi = v0
+                let mut all_ok = true
+                for t = start + 1; t < end; t = t + 1 {
+                  match vt.as_float(col_data.get(t)) {
+                    Some(v) => {
+                      if v < lo {
+                        lo = v
+                      }
+                      if v > hi {
+                        hi = v
+                      }
+                    }
+                    None => {
+                      all_ok = false
+                      break
+                    }
+                  }
+                }
+                if !all_ok {
+                  continue
+                }
+                mins[page] = lo
+                maxs[page] = hi
+                valid[page] = true
+              }
+            }
+          }
+          match vt.as_float(regs.unsafe_get(pred.bound_reg)) {
+            None => ()
+            Some(b) => {
+              let excl = match pred.op {
+                ZLt => mins[page] >= b
+                ZLe => mins[page] > b
+                ZGt => maxs[page] <= b
+                ZGe => maxs[page] < b
+              }
+              if excl {
+                return true
+              }
+            }
+          }
+        }
+    }
+  }
+  false
 }
 
 ///|
@@ -803,6 +1178,26 @@ fn Table::ensure_row_cap(
 }
 
 ///|
+/// Pre-sizes `pk_slots` once before a batch commit of distinct new rows (avoids cascading rehashes).
+fn Table::reserve_pk_for(
+  self : Table,
+  target_len : Int32,
+  budget : IndexBudget,
+) -> Unit raise DatalogError {
+  if self.key_arity == 0 || target_len <= 0 {
+    return
+  }
+  let cur_cap = self.pk_slots.length()
+  if cur_cap > 0 && target_len < cur_cap - (cur_cap >> 2) {
+    return
+  }
+  let req_cap = needed_pow2_cap(target_len, budget)
+  if req_cap > cur_cap {
+    self.rebuild_pk_slots(req_cap, budget)
+  }
+}
+
+///|
 /// Appends a brand-new primary key row (`row.length() == cols.length()`) with
 /// `ep >= 1`, `upgrades = 0` (when `has_widen`), and `proof_id` (when `has_proofs`).
 fn Table::insert_new_row(
@@ -814,10 +1209,15 @@ fn Table::insert_new_row(
   budget : IndexBudget,
 ) -> Int32 raise DatalogError {
   // Pre-check pk_slots growth BEFORE growing row pages so failures stay atomic!
-  if self.key_arity > 0 {
-    let req_cap = needed_pow2_cap(self.len + 1, budget)
-    if req_cap > self.pk_slots.length() {
-      budget.check_delta(req_cap - self.pk_slots.length())
+  let next_len = self.len + 1
+  let cur_pk_cap = self.pk_slots.length()
+  let need_pk_grow = self.key_arity > 0 &&
+    (cur_pk_cap == 0 || next_len >= cur_pk_cap - (cur_pk_cap >> 2))
+  let mut req_pk_cap = cur_pk_cap
+  if need_pk_grow {
+    req_pk_cap = needed_pow2_cap(next_len, budget)
+    if req_pk_cap > cur_pk_cap {
+      budget.check_delta(req_pk_cap - cur_pk_cap)
     }
   }
   self.ensure_row_cap(vt)
@@ -832,15 +1232,15 @@ fn Table::insert_new_row(
   if self.has_proofs {
     self.proofs.set(tid, proof_id)
   }
-  self.len = tid + 1
+  self.len = next_len
+  self.zone_update_row(tid, row, vt)
   if ep > self.max_epoch {
     self.max_epoch = ep
   }
   self.val_version += 1
   if self.key_arity > 0 {
-    let req_cap = needed_pow2_cap(self.len, budget)
-    if req_cap > self.pk_slots.length() {
-      self.rebuild_pk_slots(req_cap, budget)
+    if req_pk_cap > cur_pk_cap {
+      self.rebuild_pk_slots(req_pk_cap, budget)
     } else {
       let h = hash_valids(row, self.key_arity)
       let mask = self.pk_mask
@@ -865,6 +1265,7 @@ fn Table::overwrite_lat_val(
   proof_id : Int32,
 ) -> Unit {
   self.cols.unsafe_get(self.key_arity).set(tid, new_val)
+  self.zone_invalidate_page(self.key_arity, tid >> PAGE_SHIFT)
   self.epochs.set(tid, ep)
   if self.has_widen {
     self.upgrades.set(tid, next_up)
@@ -943,17 +1344,19 @@ fn Table::remove_tid(
     }
   }
   self.len = last
-  // Step 4: Shrink `pk_slots` to exact canonical power-of-2 (guarantees 0-drift in 20-round gate)
-  let mut target_cap = 0
-  if self.len > 0 {
-    target_cap = 16
-    while self.len >= target_cap - (target_cap >> 2) &&
-          target_cap < MAX_SLOT_CAP {
-      target_cap = target_cap * 2
+  // Invalidate affected Zone Map pages BEFORE truncating to exact `live_pages`
+  self.zone_on_remove(tid, last)
+  // Step 4: Shrink `pk_slots` with 25% hysteresis (`len <= cap / 4`, or 0 when empty)
+  let old_cap = self.pk_slots.length()
+  let mut target_cap = old_cap
+  if self.len == 0 {
+    target_cap = 0
+  } else {
+    while target_cap > 16 && self.len <= target_cap >> 2 {
+      target_cap = target_cap >> 1
     }
   }
-  if target_cap < self.pk_slots.length() {
-    let old_cap = self.pk_slots.length()
+  if target_cap < old_cap {
     if target_cap == 0 {
       self.pk_slots = []
       self.pk_mask = -1
@@ -1028,6 +1431,7 @@ fn Table::clear_release(
     self.pk_mask = -1
   }
   self.len = 0
+  self.zone_clear_all()
   self.max_epoch = 0
   self.delta_tids.clear()
   self.delta_epoch = -1
@@ -1082,6 +1486,12 @@ fn Table::clone(self : Table) -> Table {
     has_proofs: self.has_proofs,
     is_pure_edb: self.is_pure_edb,
     cols: Array::makei(self.cols.length(), i => self.cols[i].clone()),
+    zone_maps: Array::makei(self.zone_maps.length(), i => {
+      match self.zone_maps[i] {
+        Some(zm) => Some(zm.clone())
+        None => None
+      }
+    }),
     epochs: self.epochs.clone(),
     upgrades: self.upgrades.clone(),
     proofs: self.proofs.clone(),

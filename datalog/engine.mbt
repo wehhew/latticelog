@@ -31,12 +31,14 @@ fn StratumState::clone(self : StratumState) -> StratumState {
 
 ///|
 /// Round-barrier staging buffer deduplicating candidate facts per primary key within one round.
+/// Uses flat contiguous `data` storage (`stride = total_cols`) for zero per-row heap allocations.
 priv struct StagedTable {
   rel_id : Int32
   key_arity : Int32
   total_cols : Int32
   lat_kind : LatticeKind?
-  rows : Array[FixedArray[ValId]]
+  data : Array[ValId]
+  mut row_count : Int32
   proofs : Array[Int32]
   mut slots : FixedArray[Int32]
   mut mask : Int32
@@ -49,7 +51,8 @@ fn new_staged_table(tbl : Table) -> StagedTable {
     key_arity: tbl.key_arity,
     total_cols: tbl.cols.length(),
     lat_kind: tbl.lat_kind,
-    rows: [],
+    data: [],
+    row_count: 0,
     proofs: [],
     slots: [],
     mask: -1,
@@ -58,18 +61,50 @@ fn new_staged_table(tbl : Table) -> StagedTable {
 
 ///|
 fn StagedTable::clear(self : StagedTable) -> Unit {
-  self.rows.clear()
+  self.data.clear()
+  self.row_count = 0
   self.proofs.clear()
   self.slots = []
   self.mask = -1
 }
 
 ///|
+fn StagedTable::row_view(self : StagedTable, ri : Int32) -> ArrayView[ValId] {
+  let base = ri * self.total_cols
+  self.data[base:base + self.total_cols]
+}
+
+///|
+fn StagedTable::get_val(self : StagedTable, ri : Int32, col : Int32) -> ValId {
+  self.data.unsafe_get(ri * self.total_cols + col)
+}
+
+///|
+fn StagedTable::set_val(
+  self : StagedTable,
+  ri : Int32,
+  col : Int32,
+  v : ValId,
+) -> Unit {
+  self.data.unsafe_set(ri * self.total_cols + col, v)
+}
+
+///|
+fn StagedTable::hash_staged_key(self : StagedTable, ri : Int32) -> UInt32 {
+  let base = ri * self.total_cols
+  let mut h = HASH_SEED
+  for c = 0; c < self.key_arity; c = c + 1 {
+    h = mix_u32(h, self.data.unsafe_get(base + c).0)
+  }
+  finalize_hash(h)
+}
+
+///|
 fn StagedTable::rebuild_slots(self : StagedTable, cap : Int32) -> Unit {
   let mask = cap - 1
   let slots = FixedArray::make(cap, -1)
-  for i = 0; i < self.rows.length(); i = i + 1 {
-    let h = hash_valids_fixed(self.rows[i], self.key_arity)
+  for i = 0; i < self.row_count; i = i + 1 {
+    let h = self.hash_staged_key(i)
     let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
     while slots.unsafe_get(pos) != -1 {
       pos = (pos + 1) & mask
@@ -82,7 +117,7 @@ fn StagedTable::rebuild_slots(self : StagedTable, cap : Int32) -> Unit {
 
 ///|
 fn StagedTable::find_key(self : StagedTable, row : FixedArray[ValId]) -> Int32 {
-  if self.rows.length() == 0 {
+  if self.row_count == 0 {
     return -1
   }
   if self.key_arity == 0 {
@@ -96,10 +131,10 @@ fn StagedTable::find_key(self : StagedTable, row : FixedArray[ValId]) -> Int32 {
     if idx == -1 {
       return -1
     }
-    let existing = self.rows[idx]
+    let base = idx * self.total_cols
     let mut eq = true
     for c = 0; c < self.key_arity; c = c + 1 {
-      if existing.unsafe_get(c) != row.unsafe_get(c) {
+      if self.data.unsafe_get(base + c) != row.unsafe_get(c) {
         eq = false
         break
       }
@@ -120,7 +155,7 @@ fn StagedTable::check_can_insert(
   if self.key_arity == 0 || self.slots.length() == 0 {
     return
   }
-  let next_len = self.rows.length() + 1
+  let next_len = self.row_count + 1
   let cap = self.slots.length()
   if next_len >= cap - (cap >> 2) && cap >= MAX_SLOT_CAP {
     raise DatalogError::resource_limit("max_index_entries", max_index_entries)
@@ -136,12 +171,11 @@ fn StagedTable::insert_new(
   max_index_entries : Int32,
 ) -> Unit raise DatalogError {
   self.check_can_insert(max_index_entries)
-  let cp = FixedArray::make(self.total_cols, val_bottom)
+  let idx = self.row_count
   for c = 0; c < self.total_cols; c = c + 1 {
-    cp.unsafe_set(c, row.unsafe_get(c))
+    self.data.push(row.unsafe_get(c))
   }
-  let idx = self.rows.length()
-  self.rows.push(cp)
+  self.row_count = idx + 1
   if has_proofs {
     self.proofs.push(proof_id)
   }
@@ -158,7 +192,7 @@ fn StagedTable::insert_new(
     self.rebuild_slots(cap * 2)
     return
   }
-  let h = hash_valids_fixed(cp, self.key_arity)
+  let h = hash_valids_fixed(row, self.key_arity)
   let mask = self.mask
   let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
   while self.slots.unsafe_get(pos) != -1 {
@@ -179,6 +213,7 @@ priv struct EvalCtx {
   agg_counts : FixedArray[Int32]
   row_buf : FixedArray[ValId]
   enable_provenance : Bool
+  mut dedup_sets : Array[DedupSet]
   mut staged_novel : Int32
 }
 
