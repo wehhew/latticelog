@@ -225,25 +225,59 @@ test "stage10 blackbox: E006 dual polarity matrix for is_subset and 10 string/co
     assert_eq(k, Some(NonMonotoneLatticeRead))
   }
 
-  // Negative same-SCC for ALL 10 string/conversion builtins (all strictly discrete-only)
+  // Negative same-SCC for ALL 10 string/conversion builtins (all strictly discrete-only).
+  // Use a direct monotone custom function `mono_id` (returning Scalar(Any) with tone Mono(MaxInt))
+  // so NO builtin is masked by `to_str(s)`; test `to_str(s)` directly on `Mono(SetUnion)`.
+  let mono_ok =
+    #|lat M(k: Str; n: Max<Int>).
+    #|M(k; mono_id(n)) :- M(k; n).
+  assert_eq(
+    @latticelog.validate_program_with(
+      mono_ok,
+      custom_fns=[("mono_id", 1, true)],
+    ).rule_count,
+    1,
+  )
+  let to_str_bad = try {
+    ignore(
+      @latticelog.validate_program(
+        (
+          #|lat S(k: Str; s: SetUnion).
+          #|S(k; set["x"]) :- S(k; s), str_len(to_str(s)) > 0.
+        ),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(to_str_bad, Some(NonMonotoneLatticeRead))
+
   let bad_str_rules = [
-    "L(k; s) :- L(k; s), str_ends_with(to_str(s), \"x\").",
-    "L(k; s) :- L(k; s), str_lower(to_str(s)) == \"x\".",
-    "L(k; s) :- L(k; s), str_upper(to_str(s)) == \"X\".",
-    "L(k; s) :- L(k; s), str_trim(to_str(s)) == \"x\".",
-    "L(k; s) :- L(k; s), str_index_of(to_str(s), \"x\") >= 0.",
-    "L(k; s) :- L(k; s), str_last_index_of(to_str(s), \"x\") >= 0.",
-    "L(k; s) :- L(k; s), str_slice(to_str(s), 0, 1) == \"x\".",
-    "L(k; s) :- L(k; s), size(str_split_set(to_str(s), \",\")) > 0.",
-    "L(k; s) :- L(k; s), str_len(to_str(s)) > 0.",
-    "L(k; s) :- L(k; s), parse_int(to_str(s)) > 0.",
+    "M(k; n) :- M(k; n), str_ends_with(mono_id(n), \"x\").",
+    "M(k; n) :- M(k; n), str_ends_with(\"x\", mono_id(n)).",
+    "M(k; n) :- M(k; n), str_lower(mono_id(n)) == \"x\".",
+    "M(k; n) :- M(k; n), str_upper(mono_id(n)) == \"X\".",
+    "M(k; n) :- M(k; n), str_trim(mono_id(n)) == \"x\".",
+    "M(k; n) :- M(k; n), str_index_of(mono_id(n), \"x\") >= 0.",
+    "M(k; n) :- M(k; n), str_last_index_of(mono_id(n), \"x\") >= 0.",
+    "M(k; n) :- M(k; n), str_slice(\"abc\", n, 2) == \"a\".",
+    "M(k; n) :- M(k; n), str_slice(\"abc\", 0, n) == \"a\".",
+    "M(k; n) :- M(k; n), str_slice(mono_id(n), 0, 1) == \"x\".",
+    "M(k; n) :- M(k; n), size(str_split_set(mono_id(n), \",\")) > 0.",
+    "M(k; n) :- M(k; n), parse_int(mono_id(n)) > 0.",
   ]
   for rule in bad_str_rules {
     let prog =
-      $|lat L(k: Str; s: Flat<Str>).
+      $|lat M(k: Str; n: Max<Int>).
       $|\{rule}
     let k = try {
-      ignore(@latticelog.validate_program(prog))
+      ignore(
+        @latticelog.validate_program_with(
+          prog,
+          custom_fns=[("mono_id", 1, true)],
+        ),
+      )
       None
     } catch {
       e => Some(e.kind())
@@ -278,6 +312,15 @@ test "stage10 blackbox: 4-target deterministic to_str on all 9 Value variants & 
   ignore(eng.add_fact("Box", [Str("f_frac"), Float(1.5)]))
   ignore(eng.add_fact("Box", [Str("f_neg"), Float(-2.25)]))
   ignore(eng.add_fact("Box", [Str("f_eighth"), Float(0.125)]))
+  ignore(eng.add_fact("Box", [Str("f_sub"), Float(5.0e-324)]))
+  ignore(eng.add_fact("Box", [Str("f_nsub"), Float(-5.0e-324)]))
+  ignore(eng.add_fact("Box", [Str("f_min_norm"), Float(2.2250738585072014e-308)]))
+  ignore(eng.add_fact("Box", [Str("f_max"), Float(1.7976931348623157e308)]))
+  ignore(eng.add_fact("Box", [Str("f_e20"), Float(1.0e20)]))
+  ignore(eng.add_fact("Box", [Str("f_e21"), Float(1.0e21)]))
+  ignore(eng.add_fact("Box", [Str("f_e_6"), Float(1.0e-6)]))
+  ignore(eng.add_fact("Box", [Str("f_e_7"), Float(1.0e-7)]))
+  ignore(eng.add_fact("Box", [Str("f_pt3"), Float(0.1 + 0.2)]))
   ignore(eng.add_fact("Box", [Str("bool_t"), Bool(true)]))
   ignore(eng.add_fact("Box", [Str("bool_f"), Bool(false)]))
   ignore(eng.add_fact("Box", [Str("str_plain"), Str("hello \"world\"")]))
@@ -314,6 +357,15 @@ test "stage10 blackbox: 4-target deterministic to_str on all 9 Value variants & 
   assert_eq(got["f_frac"], "1.5")
   assert_eq(got["f_neg"], "-2.25")
   assert_eq(got["f_eighth"], "0.125")
+  assert_eq(got["f_sub"], "5e-324")
+  assert_eq(got["f_nsub"], "-5e-324")
+  assert_eq(got["f_min_norm"], "2.2250738585072014e-308")
+  assert_eq(got["f_max"], "1.7976931348623157e+308")
+  assert_eq(got["f_e20"], "100000000000000000000")
+  assert_eq(got["f_e21"], "1e+21")
+  assert_eq(got["f_e_6"], "0.000001")
+  assert_eq(got["f_e_7"], "1e-7")
+  assert_eq(got["f_pt3"], "0.30000000000000004")
   assert_eq(got["bool_t"], "true")
   assert_eq(got["bool_f"], "false")
   // Top-level Str is unquoted identity!
@@ -450,5 +502,20 @@ test "stage10 blackbox: agg count_distinct/collect_set stratification E003 & unb
       e => Some(e.kind())
     }
     assert_eq(k, Some(UnboundVariable))
+  }
+
+  // E001: 0-arg count_distinct() / collect_set() rejected by parser
+  for op in ["count_distinct()", "collect_set()"] {
+    let bad_syn =
+      $|rel A(x: Int, y: Int).
+      $|rel B(x: Int, r: Any).
+      $|B(x, r) :- A(x, _), let r = agg \{op} over A(x, _).
+    let k = try {
+      ignore(@latticelog.validate_program(bad_syn))
+      None
+    } catch {
+      e => Some(e.kind())
+    }
+    assert_eq(k, Some(Syntax))
   }
 }
