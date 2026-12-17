@@ -37,15 +37,19 @@ pub fn DatalogError::type_mismatch(String, hint? : String) -> Self
 pub impl Show for DatalogError
 
 // Types and methods
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum AggOp {
   Count
   Sum
   Min
   Max
+  CountDistinct
+  CollectSet
 }
 pub fn AggOp::equal(Self, Self) -> Bool
 
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum ColType {
   Int
@@ -140,6 +144,7 @@ pub(all) enum JsonIntEncoding {
 }
 pub fn JsonIntEncoding::equal(Self, Self) -> Bool
 
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum LatticeKind {
   MinInt
@@ -206,6 +211,7 @@ pub fn RunStats::string_bytes(Self) -> Int32
 pub fn RunStats::total_facts(Self) -> Int32
 pub fn RunStats::widening_applied(Self) -> Int32
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ShredExpr {
   SelfVal
@@ -213,6 +219,7 @@ pub(all) enum ShredExpr {
   Path(Array[String])
   Ctx(String)
   Const(Value)
+  Coalesce(Array[ShredExpr])
 }
 pub fn ShredExpr::equal(Self, Self) -> Bool
 
@@ -226,6 +233,7 @@ pub struct ShredSpec {
 }
 pub fn ShredSpec::new(ArrayView[ShredRule], max_depth? : Int32) -> Self
 
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum ShredStep {
   Field(String)

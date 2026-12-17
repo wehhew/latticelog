@@ -2133,6 +2133,7 @@ fn RefOracle::eval_agg(
   }
   match op {
     Count => Val(Int(count))
+    CountDistinct | CollectSet => abort("implemented in test commit")
     Sum => {
       if matched_vals.length() == 0 {
         return match col_decl_ty {

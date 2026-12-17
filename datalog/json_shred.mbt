@@ -21,27 +21,40 @@ fn lookup_shred_ctx(
 }
 
 ///|
-fn eval_shred_expr_raw(
+const MAX_SHRED_EXPR_DEPTH : Int32 = 64
+
+///|
+const MAX_SHRED_EXPR_NODES : Int32 = 4096
+
+///|
+/// Three-way evaluation outcome distinguishing a present non-null value,
+/// a fallback-eligible missing/null branch (`BranchMiss`), and a structural
+/// `cur == Null` mismatch under `Field`/`Path` (`SkipRule`, which aborts all
+/// enclosing `Coalesce` fallbacks so defaults are never fabricated).
+priv enum ShredEvalResult {
+  Found(BoundVal)
+  BranchMiss
+  SkipRule
+}
+
+///|
+fn eval_shred_leaf(
   expr : ShredExpr,
   cur : Json,
   ctx : Array[(String, BoundVal)],
   optional : Bool,
-) -> BoundVal? raise DatalogError {
+) -> ShredEvalResult raise DatalogError {
   match expr {
     SelfVal =>
       if cur is Null {
-        if optional {
-          None
-        } else {
-          raise DatalogError::make(InvalidJson, "unexpected `null` at SelfVal")
-        }
+        BranchMiss
       } else {
-        Some(JsonNode(cur))
+        Found(JsonNode(cur))
       }
-    Const(v) => Some(ExactVal(v))
+    Const(v) => Found(ExactVal(v))
     Ctx(name) =>
       match lookup_shred_ctx(ctx, name) {
-        Some(b) => Some(b)
+        Some(b) => Found(b)
         None =>
           raise DatalogError::make(
             DecodeError,
@@ -52,18 +65,18 @@ fn eval_shred_expr_raw(
       match cur {
         Object(m) =>
           match m.get(k) {
-            None | Some(Null) =>
-              if optional {
-                None
-              } else {
-                raise DatalogError::make(
-                  InvalidJson,
-                  "missing or null JSON field `\{k}` in ShredRule",
-                )
-              }
-            Some(v) => Some(JsonNode(v))
+            None | Some(Null) => BranchMiss
+            Some(v) => Found(JsonNode(v))
           }
-        Null if optional => None
+        Null =>
+          if optional {
+            SkipRule
+          } else {
+            raise DatalogError::make(
+              InvalidJson,
+              "expected JSON object to read field `\{k}` in ShredRule",
+            )
+          }
         _ =>
           raise DatalogError::make(
             InvalidJson,
@@ -71,23 +84,27 @@ fn eval_shred_expr_raw(
           )
       }
     Path(keys) => {
+      if keys.length() == 0 {
+        return if cur is Null { BranchMiss } else { Found(JsonNode(cur)) }
+      }
       let mut node = cur
-      for k in keys {
+      for i = 0; i < keys.length(); i = i + 1 {
+        let k = keys[i]
         match node {
           Object(m) =>
             match m.get(k) {
-              None | Some(Null) =>
-                if optional {
-                  return None
-                } else {
-                  raise DatalogError::make(
-                    InvalidJson,
-                    "missing or null JSON field `\{k}` in ShredExpr::Path",
-                  )
-                }
+              None | Some(Null) => return BranchMiss
               Some(v) => node = v
             }
-          Null if optional => return None
+          Null if i == 0 =>
+            if optional {
+              return SkipRule
+            } else {
+              raise DatalogError::make(
+                InvalidJson,
+                "expected JSON object along ShredExpr::Path at `\{k}`",
+              )
+            }
           _ =>
             raise DatalogError::make(
               InvalidJson,
@@ -95,20 +112,76 @@ fn eval_shred_expr_raw(
             )
         }
       }
-      if node is Null {
-        if optional {
-          None
-        } else {
+      Found(JsonNode(node))
+    }
+    Coalesce(_) => abort("unreachable: Coalesce handled iteratively")
+  }
+}
+
+///|
+fn shred_miss_error_msg(expr : ShredExpr) -> String {
+  match expr {
+    SelfVal => "unexpected `null` at SelfVal"
+    Field(k) => "missing or null JSON field `\{k}` in ShredRule"
+    Path(_) => "missing or null JSON field in ShredExpr::Path"
+    Coalesce(_) => "all ShredExpr::Coalesce candidates were missing or null"
+    _ => "missing or null JSON value in ShredRule"
+  }
+}
+
+///|
+/// Zero-recursion iterative evaluator for `ShredExpr` (including nested `Coalesce`).
+fn eval_shred_expr_raw(
+  expr : ShredExpr,
+  cur : Json,
+  ctx : Array[(String, BoundVal)],
+  optional : Bool,
+) -> BoundVal? raise DatalogError {
+  let stack : Array[(Array[ShredExpr], Int32)] = []
+  let mut cur_expr : ShredExpr? = Some(expr)
+  while true {
+    match cur_expr {
+      Some(Coalesce(cands)) => {
+        if cands.length() == 0 {
           raise DatalogError::make(
-            InvalidJson,
-            "unexpected `null` at ShredExpr::Path",
+            DecodeError,
+            "ShredExpr::Coalesce must contain at least one candidate expression",
           )
         }
-      } else {
-        Some(JsonNode(node))
+        stack.push((cands, 1))
+        cur_expr = Some(cands[0])
+      }
+      Some(leaf) =>
+        match eval_shred_leaf(leaf, cur, ctx, optional) {
+          Found(bv) => return Some(bv)
+          SkipRule => return None
+          BranchMiss => cur_expr = None
+        }
+      None => {
+        let mut found_next = false
+        while stack.length() > 0 {
+          let top = stack.length() - 1
+          let (cands, next_i) = stack[top]
+          if next_i < cands.length() {
+            stack[top] = (cands, next_i + 1)
+            cur_expr = Some(cands[next_i])
+            found_next = true
+            break
+          } else {
+            ignore(stack.pop())
+          }
+        }
+        if !found_next {
+          if optional {
+            return None
+          } else {
+            raise DatalogError::make(InvalidJson, shred_miss_error_msg(expr))
+          }
+        }
       }
     }
   }
+  None
 }
 
 ///|
@@ -146,6 +219,103 @@ fn intern_bound_for_lat(
 }
 
 ///|
+/// Iterative validator for `ShredExpr::Const(v)` enforcing finite floats and `MAX_SET_DEPTH`.
+fn validate_shred_const_value(root : Value) -> Unit raise DatalogError {
+  let stack : Array[(Array[Value], Int32)] = []
+  match root {
+    Float(d) => ignore(canon_float(d))
+    Set(xs) => stack.push((xs, 0))
+    _ => return
+  }
+  while stack.length() > 0 {
+    let top = stack.length() - 1
+    let (elems, pos) = stack[top]
+    if pos < elems.length() {
+      let elem = elems[pos]
+      stack[top] = (elems, pos + 1)
+      match elem {
+        Float(d) => ignore(canon_float(d))
+        Set(sub) => {
+          if stack.length() >= MAX_SET_DEPTH {
+            raise DatalogError::make(
+              ResourceLimitExceeded,
+              "nested Set depth exceeds limit \{MAX_SET_DEPTH}",
+              hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
+            )
+          }
+          stack.push((sub, 0))
+        }
+        _ => ()
+      }
+    } else {
+      ignore(stack.pop())
+    }
+  }
+}
+
+///|
+/// Iterative static validator for `ShredExpr` rejecting empty `Coalesce([])`,
+/// nesting depth > `MAX_SHRED_EXPR_DEPTH`, expanded node count > `MAX_SHRED_EXPR_NODES`,
+/// unbound nested `Ctx(name)`, and invalid nested `Const(v)`.
+fn validate_shred_expr(
+  root : ShredExpr,
+  env : Map[String, Bool],
+) -> Unit raise DatalogError {
+  let stack : Array[(ShredExpr, Int32)] = [(root, 0)]
+  let mut nodes = 0
+  while stack.length() > 0 {
+    let (e, depth) = stack.pop().unwrap()
+    nodes += 1
+    if nodes > MAX_SHRED_EXPR_NODES {
+      raise DatalogError::make(
+        DecodeError,
+        "ShredExpr expanded node count exceeded limit (\{MAX_SHRED_EXPR_NODES})",
+      )
+    }
+    if depth > MAX_SHRED_EXPR_DEPTH {
+      raise DatalogError::make(
+        DecodeError,
+        "ShredExpr nesting depth exceeded limit (\{MAX_SHRED_EXPR_DEPTH})",
+      )
+    }
+    match e {
+      Ctx(name) =>
+        if !env.contains(name) {
+          raise DatalogError::make(
+            DecodeError,
+            "ShredExpr::Ctx(\"\{name}\") is not bound in enclosing ShredRule scope",
+          )
+        }
+      Const(v) => validate_shred_const_value(v)
+      Coalesce(cands) => {
+        if cands.length() == 0 {
+          raise DatalogError::make(
+            DecodeError,
+            "ShredExpr::Coalesce must contain at least one candidate expression",
+          )
+        }
+        if depth >= MAX_SHRED_EXPR_DEPTH {
+          raise DatalogError::make(
+            DecodeError,
+            "ShredExpr nesting depth exceeded limit (\{MAX_SHRED_EXPR_DEPTH})",
+          )
+        }
+        if cands.length() > MAX_SHRED_EXPR_NODES - nodes {
+          raise DatalogError::make(
+            DecodeError,
+            "ShredExpr expanded node count exceeded limit (\{MAX_SHRED_EXPR_NODES})",
+          )
+        }
+        for i = cands.length() - 1; i >= 0; i = i - 1 {
+          stack.push((cands[i], depth + 1))
+        }
+      }
+      SelfVal | Field(_) | Path(_) => ()
+    }
+  }
+}
+
+///|
 /// Iterative static validation of `ShredSpec` before touching JSON input.
 fn Engine::validate_shred_spec(
   self : Engine,
@@ -161,17 +331,6 @@ fn Engine::validate_shred_spec(
   let empty_env : Map[String, Bool] = Map([])
   for i = spec.rules.length() - 1; i >= 0; i = i - 1 {
     work.push((spec.rules[i], empty_env))
-  }
-  let check_expr_ctx = fn(
-    e : ShredExpr,
-    env : Map[String, Bool],
-  ) -> Unit raise DatalogError {
-    if e is Ctx(name) && !env.contains(name) {
-      raise DatalogError::make(
-        DecodeError,
-        "ShredExpr::Ctx(\"\{name}\") is not bound in enclosing ShredRule scope",
-      )
-    }
   }
   while work.length() > 0 {
     let (rule, parent_env) = work.pop().unwrap()
@@ -191,7 +350,7 @@ fn Engine::validate_shred_spec(
       }
     }
     for pair in rule.bind {
-      check_expr_ctx(pair.1, env)
+      validate_shred_expr(pair.1, env)
       env[pair.0] = true
     }
     match rule.rel {
@@ -211,7 +370,7 @@ fn Engine::validate_shred_spec(
           )
         }
         for ce in rule.cols {
-          check_expr_ctx(ce, env)
+          validate_shred_expr(ce, env)
         }
       }
     }

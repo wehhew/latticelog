@@ -21,6 +21,7 @@ pub(all) enum JsonIntEncoding {
 
 ///|
 /// One navigation step in a `ShredRule` path over nested JSON values.
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum ShredStep {
   /// Descend into object field by exact key (safe for keys containing `.`, `/`, `@`, `:`).
@@ -37,6 +38,7 @@ pub(all) enum ShredStep {
 
 ///|
 /// Column or context binding expression evaluated at the current JSON node during `ShredSpec` traversal.
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ShredExpr {
   /// The current JSON node itself.
@@ -49,6 +51,8 @@ pub(all) enum ShredExpr {
   Ctx(String)
   /// Constant `Value`.
   Const(Value)
+  /// Evaluates candidate expressions left-to-right and returns the first present non-null value.
+  Coalesce(Array[ShredExpr])
 }
 
 ///|

@@ -381,3 +381,55 @@ fn interval_mul_bounds(
     ext_to_hi(ext_max(ext_max(p0, p1), ext_max(p2, p3))),
   )
 }
+
+///|
+/// Zero-allocation strict pure-ASCII decimal `Int64` parser (`^[+-]?[0-9]+$`).
+/// Rejects surrounding whitespace, underscores, hex/octal prefixes, empty inputs,
+/// and values outside `[INT64_MIN, INT64_MAX]`, returning `None`.
+fn parse_int64_ascii(s : String) -> Int64? {
+  let n = s.length()
+  if n == 0 {
+    return None
+  }
+  let mut i = 0
+  let mut neg = false
+  let first = s.unsafe_get(0)
+  if first == '-' {
+    neg = true
+    i = 1
+  } else if first == '+' {
+    i = 1
+  }
+  if i >= n {
+    return None
+  }
+  let limit : UInt64 = if neg {
+    0x8000_0000_0000_0000UL
+  } else {
+    0x7FFF_FFFF_FFFF_FFFFUL
+  }
+  let cutoff_div : UInt64 = limit / 10UL
+  let cutoff_rem : UInt64 = limit % 10UL
+  let mut acc : UInt64 = 0UL
+  while i < n {
+    let u = s.unsafe_get(i)
+    if u < '0' || u > '9' {
+      return None
+    }
+    let d = (u.to_int() - 48).to_uint64()
+    if acc > cutoff_div || (acc == cutoff_div && d > cutoff_rem) {
+      return None
+    }
+    acc = acc * 10UL + d
+    i += 1
+  }
+  if neg {
+    if acc == 0x8000_0000_0000_0000UL {
+      Some(@int64.MIN_VALUE)
+    } else {
+      Some(-acc.reinterpret_as_int64())
+    }
+  } else {
+    Some(acc.reinterpret_as_int64())
+  }
+}
