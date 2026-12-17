@@ -438,3 +438,211 @@ test "quickcheck 300U: Interval add/sub/mul monotonicity" {
     seed=0x7777_8888_9999_AAAAUL,
   )
 }
+
+///|
+#derive(@debug.Debug)
+priv struct IntervalThreshCase {
+  a : @lattice.Interval
+  b : @lattice.Interval
+  c : @lattice.Interval
+  thresholds : Array[Int64]
+}
+
+///|
+fn gen_thresholds(rs : @splitmix.RandomState) -> Array[Int64] {
+  let n = (rs.next_uint() % 6U).reinterpret_as_int()
+  let out : Array[Int64] = Array(capacity=n)
+  for _i = 0; _i < n; _i = _i + 1 {
+    out.push(gen_int64_interesting(rs))
+  }
+  out
+}
+
+///|
+impl @quickcheck.Arbitrary for IntervalThreshCase with fn arbitrary(_size, rs) {
+  {
+    a: gen_interval(rs),
+    b: gen_interval(rs),
+    c: gen_interval(rs),
+    thresholds: gen_thresholds(rs),
+  }
+}
+
+///|
+impl @shrink.Shrink for IntervalThreshCase
+
+///|
+test "quickcheck 300U: Interval meet laws (idempotence, commutativity, associativity, absorption)" {
+  @quickcheck.check(
+    fn(t : IntervalTriple) {
+      @lattice.check_meet_laws([t.a, t.b, t.c], (x, y) => x.meet(y)) is None
+    },
+    count=300U,
+    seed=0x8888_9999_AAAA_BBBBUL,
+  )
+}
+
+///|
+test "quickcheck 300U: Interval narrow & narrow_with_thresholds sandwich + unconditional meet-bound" {
+  @quickcheck.check(
+    fn(t : IntervalThreshCase) {
+      let xs = [t.a, t.b, t.c]
+      let ok_laws = @lattice.check_narrowing_laws(xs) is None &&
+        @lattice.check_narrow_fn_laws(xs, (old, rhs) => {
+          old.narrow_with_thresholds(rhs, t.thresholds)
+        }) is None
+      if !ok_laws {
+        return false
+      }
+      // Unconditional meet-bound for arbitrary (old, rhs) even when !(rhs <= old)
+      for old in xs {
+        for rhs in xs {
+          let n1 = old.narrow(rhs)
+          let n2 = old.narrow_with_thresholds(rhs, t.thresholds)
+          let m = old.meet(rhs)
+          if !@lattice.Lattice::leq(m, n1) || !@lattice.Lattice::leq(n1, old) {
+            return false
+          }
+          if !@lattice.Lattice::leq(m, n2) || !@lattice.Lattice::leq(n2, old) {
+            return false
+          }
+        }
+      }
+      true
+    },
+    count=300U,
+    seed=0x9999_AAAA_BBBB_CCCCUL,
+  )
+}
+
+///|
+test "quickcheck 300U: Interval widen_with_thresholds extensiveness, right-monotonicity, refinement & ACC" {
+  @quickcheck.check(
+    fn(t : IntervalThreshCase) {
+      let xs = [t.a, t.b, t.c]
+      if @lattice.check_threshold_widening_laws(xs, t.thresholds) is Some(_) {
+        return false
+      }
+      if @lattice.check_widen_fn_laws(xs, (x, y) => {
+        x.widen_with_thresholds(y, t.thresholds)
+      }) is Some(_) {
+        return false
+      }
+      // Finite ACC check: repeatedly widening a growing chain terminates in <= 2*|T| + 4 steps
+      let mut cur = t.a
+      let step_iv = @lattice.Interval::range(lo=Some(-1L), hi=Some(1L))
+      let limit = 2 * t.thresholds.length() + 4
+      let mut stabilized = false
+      for _k = 0; _k < limit; _k = _k + 1 {
+        let cand = @lattice.Lattice::join(cur, cur.add(step_iv))
+        let next = cur.widen_with_thresholds(cand, t.thresholds)
+        if next == cur {
+          stabilized = true
+          break
+        }
+        cur = next
+      }
+      stabilized
+    },
+    count=300U,
+    seed=0xAAAA_BBBB_CCCC_DDDDUL,
+  )
+}
+
+///|
+test "hand-calculated: Interval le/ge/lt/gt/meet/narrow/widen_with_thresholds & violation detectors" {
+  let bot = @lattice.Interval::bottom()
+  let emp = @lattice.Interval::empty()
+  let top = @lattice.Interval::top()
+
+  // Half-unbounded constructors & INT64_MIN/MAX boundaries (no overflow)
+  assert_eq(
+    @lattice.Interval::le(@int64.MIN_VALUE),
+    @lattice.Interval::range(lo=None, hi=Some(@int64.MIN_VALUE)),
+  )
+  assert_true(@lattice.Interval::le(@int64.MIN_VALUE).contains(@int64.MIN_VALUE))
+  assert_eq(@lattice.Interval::lt(@int64.MIN_VALUE), emp)
+  assert_eq(
+    @lattice.Interval::ge(@int64.MAX_VALUE),
+    @lattice.Interval::range(lo=Some(@int64.MAX_VALUE), hi=None),
+  )
+  assert_true(@lattice.Interval::ge(@int64.MAX_VALUE).contains(@int64.MAX_VALUE))
+  assert_eq(@lattice.Interval::gt(@int64.MAX_VALUE), emp)
+  assert_eq(
+    @lattice.Interval::lt(100L),
+    @lattice.Interval::range(lo=None, hi=Some(99L)),
+  )
+  assert_eq(
+    @lattice.Interval::gt(-1L),
+    @lattice.Interval::range(lo=Some(0L), hi=None),
+  )
+
+  // Meet edge cases
+  let r1 = @lattice.Interval::range(lo=Some(0L), hi=Some(10L))
+  let r2 = @lattice.Interval::range(lo=Some(5L), hi=Some(20L))
+  let r3 = @lattice.Interval::range(lo=Some(11L), hi=Some(20L))
+  assert_eq(r1.meet(r2), @lattice.Interval::range(lo=Some(5L), hi=Some(10L)))
+  assert_eq(r1.meet(r3), emp)
+  assert_eq(r1.meet(top), r1)
+  assert_eq(r1.meet(emp), emp)
+  assert_eq(emp.meet(bot), bot)
+
+  // Threshold widening with unsorted/duplicate/extreme thresholds
+  let ts : Array[Int64] = [100L, 10L, 10L, @int64.MIN_VALUE, @int64.MAX_VALUE, -5L]
+  let i0 = @lattice.Interval::range(lo=Some(0L), hi=Some(3L))
+  let i1 = @lattice.Interval::range(lo=Some(0L), hi=Some(4L))
+  assert_eq(
+    i0.widen_with_thresholds(i1, ts),
+    @lattice.Interval::range(lo=Some(0L), hi=Some(10L)),
+  )
+  let i2 = @lattice.Interval::range(lo=Some(-1L), hi=Some(10L))
+  assert_eq(
+    @lattice.Interval::range(lo=Some(0L), hi=Some(10L)).widen_with_thresholds(
+      i2, ts,
+    ),
+    @lattice.Interval::range(lo=Some(-5L), hi=Some(10L)),
+  )
+  // Crossing past max finite threshold falls back to +inf (using smaller threshold set)
+  assert_eq(
+    @lattice.Interval::range(lo=Some(0L), hi=Some(10L)).widen_with_thresholds(
+      @lattice.Interval::range(lo=Some(0L), hi=Some(101L)),
+      [10L, 100L],
+    ),
+    @lattice.Interval::range(lo=Some(0L), hi=None),
+  )
+
+  // Textbook Cousot narrow vs threshold-aware narrow
+  let inf_pos = @lattice.Interval::range(lo=Some(0L), hi=None)
+  let bounded = @lattice.Interval::range(lo=Some(0L), hi=Some(100L))
+  let thresh_hi = @lattice.Interval::range(lo=Some(0L), hi=Some(128L))
+  assert_eq(inf_pos.narrow(bounded), bounded)
+  assert_eq(inf_pos.narrow(emp), emp)
+  // Arbitrary non-<= input normalizes cleanly instead of creating lo > hi
+  assert_eq(
+    @lattice.Interval::range(lo=None, hi=Some(5L)).narrow(
+      @lattice.Interval::range(lo=Some(10L), hi=Some(20L)),
+    ),
+    emp,
+  )
+  // Textbook Cousot narrow keeps finite 128; narrow_with_thresholds tightens 128 -> 100
+  assert_eq(thresh_hi.narrow(bounded), thresh_hi)
+  assert_eq(thresh_hi.narrow_with_thresholds(bounded, [0L, 128L]), bounded)
+
+  // Negative law checker verification (ensure checkers actually detect broken ops!)
+  assert_true(
+    @lattice.check_narrow_fn_laws([emp, bounded, inf_pos], (_, _) => emp)
+    is Some(NarrowBelowRhs(_, _)),
+  )
+  assert_true(
+    @lattice.check_narrow_fn_laws([emp, bounded, inf_pos], (_, _) => top)
+    is Some(NarrowAboveOld(_, _)),
+  )
+  assert_true(
+    @lattice.check_meet_laws([r1, r2], (x, _y) => x)
+    is Some(MeetNotCommutative(_, _)),
+  )
+  assert_true(
+    @lattice.check_widen_fn_laws([r1, r2], (_, _) => emp)
+    is Some(WidenNotExtensive(_, _)),
+  )
+}

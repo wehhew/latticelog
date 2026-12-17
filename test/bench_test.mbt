@@ -471,3 +471,87 @@ test "B5-query-typed: 1,000-row typed query via JSON query_typed" (b : @bench.T)
     }
   })
 }
+
+///|
+fn build_b7_guarded_interval_program(vars : Int32) -> String {
+  let buf = StringBuilder()
+  buf.write_string("rel Guard(v: Int, cap: Int).\n")
+  buf.write_string("rel Next(u: Int, v: Int).\n")
+  buf.write_string("lat Range(v: Int; iv_val: Interval).\n")
+  for i = 0; i < vars; i = i + 1 {
+    let cap = 20 + i * 3
+    buf.write_string("Guard(\{i}, \{cap}).\n")
+    if i + 1 < vars {
+      buf.write_string("Next(\{i}, \{i + 1}).\n")
+    }
+  }
+  buf.write_string("Range(0; iv(0, 0)).\n")
+  buf.write_string(
+    "Range(v; iv_add(iv_meet(r, iv_le(c)), iv(1, 1))) :- Range(v; r), Guard(v, c).\n",
+  )
+  buf.write_string(
+    "Range(dst; iv_meet(r, iv_le(c))) :- Next(src, dst), Range(src; r), Guard(dst, c).\n",
+  )
+  buf.to_string()
+}
+
+///|
+test "B7-widen-only: 50-var guarded interval analysis (narrow_iterations=0)" (
+  b : @bench.T,
+) {
+  let prog = build_b7_guarded_interval_program(50)
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(widen_delay=3, narrow_iterations=0),
+  )
+  eng.load_program(prog) catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(() => {
+    eng.clear_derived()
+    b.keep(eng.run().widening_applied()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "B7-narrow: 50-var guarded interval analysis (narrow_iterations=4)" (
+  b : @bench.T,
+) {
+  let prog = build_b7_guarded_interval_program(50)
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(widen_delay=3, narrow_iterations=4),
+  )
+  eng.load_program(prog) catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(() => {
+    eng.clear_derived()
+    b.keep(eng.run().narrowing_applied()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "B7-thresh-narrow: 50-var guarded interval (thresholds + narrow_iterations=4)" (
+  b : @bench.T,
+) {
+  let prog = build_b7_guarded_interval_program(50)
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      widen_delay=3,
+      narrow_iterations=4,
+      widen_thresholds=[0L, 16L, 64L, 256L],
+    ),
+  )
+  eng.load_program(prog) catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(() => {
+    eng.clear_derived()
+    b.keep(eng.run().narrowing_applied()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}

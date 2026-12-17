@@ -67,6 +67,7 @@ fn make_threshold_iv_ops() -> OracleLatticeOps {
         }
       }
     }),
+    narrow: None,
   }
 }
 
@@ -886,6 +887,7 @@ test "Layer 2 adversarial error & boundary corpus: exact ErrorKind and atomic ro
     },
     leq: None,
     widen: Some((_, _) => Int(0L)), // NOT extensive when joined > 0!
+    narrow: None,
   })
   o_badw.load_program(
     "lat B(k: Str; v: BrokenW). B(\"a\"; 1). B(\"a\"; v + 1) :- B(\"a\"; v).",
