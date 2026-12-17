@@ -158,11 +158,14 @@ let rows : Array[AuditRowJson] = eng.query_typed(
 | `Field(key)` | 当前 JSON 对象的直接字段 `key`。 |
 | `Path(["a", "b"])` | 从当前对象出发的嵌套对象键链（不做数组展开）。 |
 | `Ctx(var_name)` | 外层 `bind`、`EachElemIndexed` 或 `EachEntry` 绑定的上下文变量。 |
-| `Const(val)` | 常量 `@latticelog.Value`。 |
+| `Const(val)` | 常量 `@latticelog.Value`（加载前静态校验有限浮点数与 `MAX_SET_DEPTH = 64`）。 |
+| `Coalesce([e1, e2, ...])` | 非递归从左到右求值候选表达式，返回首个存在且非 `null` 的值（`BranchMiss` 回退下一分支；当前节点 `cur == null` 遇 `Field`/`Path` 判结构不匹配：`optional=true` 返回 `SkipRule` 跳过、`optional=false` 报 `InvalidJson`，绝不伪造默认值；真实对象上的 `Path` 中间步命中 `null` 视为 `BranchMiss` 正常回退，命中非 `null` 错类型或发生 `TypeMismatch`/`JsonPrecisionError` 绝不吞错）。 |
+
+> **`#non_exhaustive` 枚举边界（`v0.2.0`）**：`ShredStep` 与 `ShredExpr`（以及 `AggOp`、`ColType`、`LatticeKind`、`ErrorKind`）已标记 `#non_exhaustive` 以保证后续新增变体不破坏 SemVer；`Value`（9 变体）与 `JsonIntEncoding` 保持穷举匹配。
 
 ### 静态预检与 `optional=true` 的严格边界
 
-在读 JSON 之前，`load_json_shred` 会先静态校验整份 `ShredSpec`：`max_depth > 0`、`Index >= 0`、每个 `Ctx(...)` 都在词法作用域内、`rel=None` 不能配 `cols`、每个 `rel=Some(r)` 都已声明（`UnknownRelation` 带拼写提示）且列数匹配（`TypeMismatch`）。
+在读 JSON 之前，`load_json_shred` 会先迭代静态校验整份 `ShredSpec`：`max_depth > 0`、`Index >= 0`、`Coalesce` 非空且嵌套深度 `<= 64`、展开节点总数 `<= 4096`、每个 `Ctx(...)`（含 `Coalesce` 内部）都在词法作用域内、每个 `Const(v)` 均通过有限浮点与 `Set` 深度 `<= 64` 校验、`rel=None` 不能配 `cols`、每个 `rel=Some(r)` 都已声明（`UnknownRelation` 带拼写提示）且列数匹配（`TypeMismatch`）。
 
 给 `ShredRule` 设置 `optional=true` 后，**仅**在缺键、数组越界或字段值为 `null` 时静默跳过当前规则/行；**真正的类型或精度错误照样大声报错**（例如给 `Int` 列传了 `"NOT_INT"` 会报 `InvalidJson`，并干净回滚整批导入）。
 

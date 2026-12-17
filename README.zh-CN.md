@@ -21,7 +21,7 @@
 | [04. 溯源证据图、JSON 导入与 `FromRow`](docs/zh/04-provenance-json-rowview.md) | 看懂 `explain()` 的 5 种证据节点、用 `ShredSpec` 从嵌套 JSON 挑字段、4 表无损拆任意 JSON、精确 `Int64` 与零 JSON 读取 | [EN](docs/04-provenance-json-rowview.md) |
 | [05. 四大工业实战范例（Cookbook）](docs/zh/05-cookbook.md) | 直接抄用的 4 个完整案例：企业 RBAC 权限、CycloneDX SBOM 漏洞与协议审计、微服务故障自动切路由、SSA 常量与循环区间 | [EN](docs/05-cookbook.md) |
 | [06. 内核架构、Wasm32 预算与故障恢复](docs/zh/06-architecture-and-budgets.md) | 一页看懂底层值编码/分页存储/增量循环/证据回收、6 项内存与防死循环上限怎么调，以及出错解锁重跑步骤 | [EN](docs/06-architecture-and-budgets.md) |
-| [中文包总览与速查手册](docs/zh/datalog-reference.md) | DSL 语法表、10 种格、34 个内置函数、四端基准与生态对比 | [EN](datalog/README.md) |
+| [中文包总览与速查手册](docs/zh/datalog-reference.md) | DSL 语法表、10 种格、51 个内置函数、四端基准与生态对比 | [EN](datalog/README.md) |
 | [独立格包指南（`lattice`）](docs/zh/lattice-reference.md) | 脱离规则引擎单独复用 9 种格、`Interval` 防溢出算术与定律自检 | [EN](datalog/lattice/README.md) |
 
 ---
@@ -94,7 +94,7 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 | 能力维度 | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
 | :--- | :--- | :--- | :--- |
 | **核心模型** | 通用 **Lattice Datalog**（9 种内置统一提升格 + 自定义 `LatticeOps` + Cousot 加宽） | 经典批处理 Datalog（纯集合，无格运算） | 字符串元组正 Datalog |
-| **语言与检查能力** | 运行期 DSL + `^~~~` 诊断、E006 单调性分层、分层 `not`、无环 `let`、`agg`（`count`/`sum`/`min`/`max`）、34 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、含 `moon prove` 辅助引理 | 编程 API 构图（不支持 DSL、`not`、算术、聚合或动态改规则） |
+| **语言与检查能力** | 运行期 DSL + `^~~~` 诊断、E006 单调性分层、分层 `not`、无环 `let`、`agg`（`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`）、51 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、含 `moon prove` 辅助引理 | 编程 API 构图（不支持 DSL、`not`、算术、聚合或动态改规则） |
 | **增量与回撤策略** | 非加宽层半朴素增量 `add_fact`；`retract` 与可加宽递归层采用受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive）增量删除 |
 | **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（`explain()` + 压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `load_json_doc`） | 无 | 无 |
 | **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`），零第三方依赖 | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |

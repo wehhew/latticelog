@@ -201,6 +201,8 @@ Peak(d, hi) :- Dept(d), let hi = agg max(amt) over Salary(d, _, amt).
 - **必须跨阶段**：`agg` 总是要求被聚合的表先在更早的阶段彻底算完（把聚合结果直接喂回自己会报 `E003`）。
 - **分组为空时的行为**：
   - `count()` -> `Int(0L)`（不接受参数；写成 `count(x)` 会报语法错 `E001`）。
+  - `count_distinct(col)` -> `Int(0L)`（支持任意列类型；溯源 `AggProofSummary` 记录 `op: "count_distinct"` 与全部命中行数 `matched_count`）。
+  - `collect_set(col)` -> `Set([])`（支持任意列类型；去重后的 `Set` 计入 `max_arena_cells` 预算并受 `MAX_SET_DEPTH = 64` 限制；溯源记录 `op: "collect_set"`）。
   - `sum(col)` -> 对 `Int`/`Min<Int>`/`Max<Int>`/未绑定 `Any` 返回 `Int(0L)`；对 `Float`/`Min<Float>`/`Max<Float>`（或与外层 `Float` 统一的 `Any`）返回 `Float(0.0)`。
   - `min(col)` / `max(col)` -> 返回 `Skip`（安静跳过这一条匹配，绝不会胡编一个 `0` 或 `INT64_MAX`）。
 - **顺序无关的精度与类型安全**：
@@ -210,10 +212,11 @@ Peak(d, hi) :- Dept(d), let hi = agg max(amt) over Salary(d, _, amt).
 
 ### 跳过当前匹配（`Skip` / Kleene 三值逻辑）真值表与三个坑
 
-有四个操作在拿不到具体值时**不会报错，而是返回 `Skip`**，安静跳过当前这一条匹配：
+有五个操作在拿不到具体值时**不会报错，而是返回 `Skip`**，安静跳过当前这一条匹配：
 - **`iv_lo(r)`**（当 `r` 是 `IntervalEmpty` 或无下界 `-infinity`）
 - **`iv_hi(r)`**（当 `r` 是 `IntervalEmpty` 或无上界 `+infinity`）
 - **`flat_unwrap(x)`**（当 `x` 是 `Top`）
+- **`parse_int(s)`**（当 `s` 不严格匹配纯 ASCII 十进制 `^[+-]?[0-9]+$`（不自动去空白）或超出 `Int64` 范围时返回 `Skip`；但若从 `Any` 列传入非 `Str` 值仍会报 `TypeMismatch`）
 - **空分组上的 `agg min` / `agg max`**
 
 在过滤条件和布尔表达式里，`Skip` 遵循从左到右短路的 **Kleene 三值逻辑**：
