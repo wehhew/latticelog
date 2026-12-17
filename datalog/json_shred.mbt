@@ -300,7 +300,7 @@ fn validate_shred_expr(
             "ShredExpr nesting depth exceeded limit (\{MAX_SHRED_EXPR_DEPTH})",
           )
         }
-        if cands.length() > MAX_SHRED_EXPR_NODES - nodes {
+        if cands.length() > MAX_SHRED_EXPR_NODES - nodes - stack.length() {
           raise DatalogError::make(
             DecodeError,
             "ShredExpr expanded node count exceeded limit (\{MAX_SHRED_EXPR_NODES})",

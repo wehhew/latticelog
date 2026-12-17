@@ -22,7 +22,7 @@ lat Score(u: Str; Max<Float>).                 // Omitted value name defaults to
 
 - **Built-in column types (`ColType`)**: use the exact names `Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, or `Any`. Aliases such as `String`, `Int?`, or lowercase `set` are rejected with `E001`.
 - **One value column per `lat`**: v0.1 allows exactly one auto-merging value column after `;`.
-- **No name collisions (`E009`)**: column names must be unique within a table, and table names cannot reuse any of the 34 built-in or registered custom function names.
+- **No name collisions (`E009`)**: column names must be unique within a table, and table names cannot reuse any of the 51 built-in or registered custom function names.
 
 ### 2. Input Facts & Special Values
 

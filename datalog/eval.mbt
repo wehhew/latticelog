@@ -644,7 +644,7 @@ fn eval_agg_step(
 
 ///|
 /// Evaluates a `CompiledExpr` over `regs` and `vt` with Kleene 3VL `Skip` semantics,
-/// 4-target checked arithmetic, and all 40 built-in + custom functions.
+/// 4-target checked arithmetic, and all 51 built-in + custom functions.
 fn eval_compiled_expr(
   expr : CompiledExpr,
   regs : FixedArray[ValId],

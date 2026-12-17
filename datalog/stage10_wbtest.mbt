@@ -356,6 +356,11 @@ test "stage10 wb: P0-5 str_lower/str_upper/str_trim pure ASCII, identity, cache-
   let non_ascii_ws = "\u{000B}\u{000C}\u{00A0}\u{3000}hi\u{00A0}"
   let nws_id = vt.intern_str(non_ascii_ws)
   assert_eq(vt.str_trim_ascii(nws_id).0, nws_id.0)
+
+  // Exact ASCII case boundaries: '@'(0x40), 'A', 'Z', '['(0x5B), '`'(0x60), 'a', 'z', '{'(0x7B)
+  let bounds_id = vt.intern_str("@AZ[`az{")
+  assert_eq(vt.as_str(vt.str_ascii_case(bounds_id, false)), Some("@az[`az{"))
+  assert_eq(vt.as_str(vt.str_ascii_case(bounds_id, true)), Some("@AZ[`AZ{"))
 }
 
 ///|
@@ -397,10 +402,10 @@ test "stage10 wb: Decision 1 str_split_set empty sep, surrogate pairs, lone surr
     Set([Str(""), Str("a")]),
   )
 
-  // Engine == RefOracle across all cases
+  // Engine == RefOracle across all cases (including lone surrogates & splitting inside surrogate pairs)
   let src =
     #|rel In(k: Str, s: Str, sep: Str).
-    #|rel Out(k: Str, parts: Set).
+    #|rel Out(k: Str, parts: Set, idx: Int, lidx: Int, ew: Bool).
     #|In("ee", "", "").
     #|In("ec", "", ",").
     #|In("cc", ",", ",").
@@ -408,8 +413,31 @@ test "stage10 wb: Decision 1 str_split_set empty sep, surrogate pairs, lone surr
     #|In("overlap", "aaa", "aa").
     #|In("emoji", "a😀b😀", "").
     #|In("nomatch", "hello", "::").
-    #|Out(k, str_split_set(s, sep)) :- In(k, s, sep).
+    #|Out(k, str_split_set(s, sep), str_index_of(s, sep), str_last_index_of(s, sep), str_ends_with(s, sep)) :- In(k, s, sep).
   assert_engine_eq_oracle_s10(src, ["Out"])
+
+  let eng_surr = Engine::new()
+  let ora_surr = new_ref_oracle()
+  let surr_prog =
+    #|rel In(k: Str, s: Str, sep: Str).
+    #|rel Out(k: Str, parts: Set, idx: Int, lidx: Int, ew: Bool).
+    #|Out(k, str_split_set(s, sep), str_index_of(s, sep), str_last_index_of(s, sep), str_ends_with(s, sep)) :- In(k, s, sep).
+  eng_surr.load_program(surr_prog)
+  ora_surr.load_program(surr_prog)
+  let surr_rows : Array[Array[Value]] = [
+    [Str("pair_hi"), Str("a😀b😀"), Str(hi)],
+    [Str("pair_lo"), Str("a😀b😀"), Str(lo)],
+    [Str("end_lo"), Str("😀"), Str(lo)],
+    [Str("hi_hi_lo"), Str(hi + hi + lo), Str("")],
+    [Str("lo_hi"), Str(lo + hi), Str("")],
+  ]
+  for row in surr_rows {
+    ignore(eng_surr.add_fact("In", row))
+    ignore(ora_surr.add_fact("In", row))
+  }
+  ignore(eng_surr.run())
+  ignore(ora_surr.run())
+  assert_eq(eng_surr.query("Out"), ora_surr.query("Out"))
 }
 
 ///|
@@ -839,6 +867,399 @@ test "stage10 wb: count_distinct Tier-0 scheduling, collect_set Tier-1, ZonePred
     #|Row(100, "baz.mbt", set["a", "b", "c"]).
     #|Hit(id) :- Row(id, s, tags), id >= 10, str_ends_with(s, ".mbt"), is_subset(set["a", "b"], tags).
   assert_engine_eq_oracle_s10(opt_src, ["Hit"])
+}
+
+///|
+test "stage10 wb: Coalesce nested SkipRule, bind/children, lattice col, Path([]), 4096/4097 & rollback" {
+  // 1. Nested Coalesce: inner Field on cur == Null returns SkipRule and MUST abort outer Coalesce fallback!
+  let eng = Engine::new()
+  eng.load_program("rel Single(s: Str). rel Out(p: Str, t: Str). rel Num(n: Int). lat Scores(k: Str; s: Max<Int>).")
+  let spec_nested = ShredSpec::new([
+    ShredRule::new(
+      path=[EachElem],
+      rel="Single",
+      cols=[
+        Coalesce([
+          Coalesce([SelfVal, Field("k")]),
+          Const(Str("OUTER_FALLBACK")),
+        ]),
+      ],
+      optional=true,
+    ),
+  ])
+  // cur == Null -> SelfVal is BranchMiss, then Field("k") is SkipRule -> aborts OUTER_FALLBACK!
+  assert_eq(eng.load_json_str_shred("[null, \"direct\"]", spec_nested), 1)
+  ignore(eng.run())
+  assert_eq(eng.query("Single"), [[Str("direct")]])
+  // Nested all-BranchMiss on real object {} DOES fall back to outer Coalesce!
+  let spec_nested_obj = ShredSpec::new([
+    ShredRule::new(
+      path=[EachElem],
+      rel="Single",
+      cols=[
+        Coalesce([
+          Coalesce([Field("a"), Field("b")]),
+          Const(Str("OUTER_OK")),
+        ]),
+      ],
+      optional=true,
+    ),
+  ])
+  assert_eq(eng.load_json_str_shred("[{}]", spec_nested_obj), 1)
+  ignore(eng.run())
+  assert_eq(eng.query("Single"), [[Str("OUTER_OK")], [Str("direct")]])
+
+  // 2. ShredRule.bind STATIC validation (path=[Field("never_present")] never runs at runtime!)
+  //    AND runtime Coalesce + children
+  let e_bind_empty = try {
+    ignore(
+      eng.load_json_str_shred(
+        "{}",
+        ShredSpec::new([
+          ShredRule::new(
+            path=[Field("never_present")],
+            bind=[("p", Coalesce([]))],
+            optional=true,
+          ),
+        ]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_bind_empty, Some(DecodeError))
+
+  let e_bind_ctx = try {
+    ignore(
+      eng.load_json_str_shred(
+        "{}",
+        ShredSpec::new([
+          ShredRule::new(
+            path=[Field("never_present")],
+            bind=[("p", Coalesce([Field("id"), Ctx("missing_var")]))],
+            optional=true,
+          ),
+        ]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_bind_ctx, Some(DecodeError))
+
+  let spec_bind = ShredSpec::new([
+    ShredRule::new(
+      path=[EachElem],
+      bind=[("pid", Coalesce([Field("id"), Const(Str("anon"))]))],
+      children=[
+        ShredRule::new(
+          path=[Field("tags"), EachElem],
+          rel="Out",
+          cols=[Ctx("pid"), SelfVal],
+          optional=true,
+        ),
+      ],
+      optional=true,
+    ),
+  ])
+  assert_eq(
+    eng.load_json_str_shred(
+      "[null, {\"tags\":[\"t1\"]}, {\"id\":\"u1\",\"tags\":[\"t2\"]}]",
+      spec_bind,
+    ),
+    2,
+  )
+  ignore(eng.run())
+  assert_eq(eng.query("Out"), [[Str("anon"), Str("t1")], [Str("u1"), Str("t2")]])
+
+  // 3. Coalesce in lattice value column (fallback, SkipRule, TypeMismatch, JsonPrecisionError)
+  let spec_lat = ShredSpec::new([
+    ShredRule::new(
+      path=[EachElem],
+      rel="Scores",
+      cols=[
+        Field("k"),
+        Coalesce([Field("score"), Const(Int(0L))]),
+      ],
+      optional=true,
+    ),
+  ])
+  assert_eq(
+    eng.load_json_str_shred(
+      "[null, {\"k\":\"a\",\"score\":null}, {\"k\":\"a\",\"score\":7}]",
+      spec_lat,
+    ),
+    2,
+  )
+  ignore(eng.run())
+  assert_eq(eng.query("Scores"), [[Str("a"), Int(7L)]])
+  let e_lat_ij = try {
+    ignore(eng.load_json_str_shred("[{\"k\":\"b\",\"score\":\"oops\"}]", spec_lat))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_lat_ij, Some(InvalidJson))
+  let spec_lat_const_tm = ShredSpec::new([
+    ShredRule::new(
+      rel="Scores",
+      cols=[
+        Const(Str("b")),
+        Coalesce([Field("missing"), Const(Str("wrong_lat_type"))]),
+      ],
+      optional=true,
+    ),
+  ])
+  let e_lat_tm = try {
+    ignore(eng.load_json_str_shred("{}", spec_lat_const_tm))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_lat_tm, Some(TypeMismatch))
+  let e_lat_prec = try {
+    ignore(
+      eng.load_json_str_shred(
+        "[{\"k\":\"b\",\"score\":99999999999999999999}]",
+        spec_lat,
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_lat_prec, Some(JsonPrecisionError))
+
+  // 4. Coalesce([Path([]), Const(99)]) on [null, 42] + all-miss optional=false -> InvalidJson
+  let spec_path_empty = ShredSpec::new([
+    ShredRule::new(
+      path=[EachElem],
+      rel="Num",
+      cols=[Coalesce([Path([]), Const(Int(99L))])],
+    ),
+  ])
+  assert_eq(eng.load_json_str_shred("[null, 42]", spec_path_empty), 2)
+  ignore(eng.run())
+  assert_eq(eng.query("Num"), [[Int(42L)], [Int(99L)]])
+  let e_all_miss = try {
+    ignore(
+      eng.load_json_str_shred(
+        "{}",
+        ShredSpec::new([
+          ShredRule::new(
+            rel="Single",
+            cols=[Coalesce([Field("a"), Path(["b", "c"])])],
+            optional=false,
+          ),
+        ]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_all_miss, Some(InvalidJson))
+
+  // 5. Exact MAX_SHRED_EXPR_NODES boundary: 4096 allowed, 4097 rejected, wide depth-64 DAG rejected O(1)
+  let cands_4095 : Array[ShredExpr] = Array::make(4095, Const(Int(1L)))
+  assert_eq(
+    eng.load_json_str_shred(
+      "{}",
+      ShredSpec::new([ShredRule::new(rel="Num", cols=[Coalesce(cands_4095)])]),
+    ),
+    1,
+  )
+  let cands_4096 : Array[ShredExpr] = Array::make(4096, Const(Int(1L)))
+  let e_4097 = try {
+    ignore(
+      eng.load_json_str_shred(
+        "{}",
+        ShredSpec::new([ShredRule::new(rel="Num", cols=[Coalesce(cands_4096)])]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_4097, Some(DecodeError))
+  let mut wide_dag : ShredExpr = Const(Int(1L))
+  for _i = 0; _i < 63; _i = _i + 1 {
+    wide_dag = Coalesce(Array::make(4000, wide_dag))
+  }
+  let e_wide = try {
+    ignore(
+      eng.load_json_str_shred(
+        "{}",
+        ShredSpec::new([ShredRule::new(rel="Num", cols=[wide_dag])]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_wide, Some(DecodeError))
+
+  // 6. Atomic ValTable rollback on mid-doc Coalesce error
+  let bytes_before = eng.vt.string_bytes
+  let cells_before = eng.vt.arena_cells
+  let e_rb = try {
+    ignore(
+      eng.load_json_str_shred(
+        "[{\"k\":\"brand_new_rollback_str\",\"score\":1}, {\"k\":\"bad\",\"score\":\"not_int\"}]",
+        spec_lat,
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_rb, Some(InvalidJson))
+  assert_eq(eng.vt.string_bytes, bytes_before)
+  assert_eq(eng.vt.arena_cells, cells_before)
+}
+
+///|
+test "stage10 wb: Tier-0 count_distinct reorder, Tier-1 collect_set/Any ZoneMap fences & empty agg proofs" {
+  // 1. Real Tier-0 reordering: `let q = 10 / d` appears BEFORE `count_distinct` in source order!
+  //    Tier-0 MUST promote `count_distinct` + `cd != 0` before `10 / d` so `K("b", 0)` does NOT divide by zero.
+  let cd_reorder_src =
+    #|rel K(k: Str, d: Int).
+    #|rel Items(k: Str, rid: Int, tag: Str).
+    #|rel ResCD(k: Str, cd: Int, q: Int).
+    #|K("a", 2). K("b", 0).
+    #|Items("a", 1, "x"). Items("a", 2, "x"). Items("a", 3, "y").
+    #|ResCD(k, cd, q) :-
+    #|  K(k, d),
+    #|  let q = 10 / d,
+    #|  let cd = agg count_distinct(t) over Items(k, _, t),
+    #|  cd != 0.
+  assert_engine_eq_oracle_s10(cd_reorder_src, ["ResCD"])
+
+  // 2. CollectSet MUST remain Tier-1: `let q = 10 / d` before `collect_set` MUST raise DivisionByZero!
+  let cs_tier1_src =
+    #|rel K(k: Str, d: Int).
+    #|rel Items(k: Str, rid: Int, tag: Str).
+    #|rel ResCS(k: Str, cs: Set, q: Int).
+    #|K("a", 2). K("b", 0).
+    #|Items("a", 1, "x").
+    #|ResCS(k, cs, q) :-
+    #|  K(k, d),
+    #|  let q = 10 / d,
+    #|  let cs = agg collect_set(t) over Items(k, _, t),
+    #|  cs != set[].
+  let eng_cs1 = Engine::new()
+  eng_cs1.load_program(cs_tier1_src)
+  let e_cs1 = try {
+    ignore(eng_cs1.run())
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_cs1, Some(DivisionByZero))
+  let ora_cs1 = new_ref_oracle()
+  ora_cs1.load_program(cs_tier1_src)
+  let o_cs1 = try {
+    ignore(ora_cs1.run())
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(o_cs1, Some(DivisionByZero))
+
+  // 3. 2-page ZoneMap (>1024 rows) fence for `is_subset` & `str_ends_with` on `Any` columns:
+  //    Other arg is a typed infallible column (`s: Set` / `st: Str`) AND page 1 (`id=2000`) has
+  //    a VALID matching type so ONLY scanning page 0 (`id=0..1023`, `x=123`) can raise TypeMismatch!
+  let zm_cases : Array[(String, Value)] = [
+    ("is_subset(s, x)", Set([])),
+    ("is_subset(x, s)", Set([])),
+    ("str_ends_with(st, x)", Str("ok.mbt")),
+    ("str_ends_with(x, st)", Str("ok.mbt")),
+  ]
+  for pair in zm_cases {
+    let (rule_filter, valid_p1) = pair
+    let eng_zm = Engine::new()
+    eng_zm.load_program(
+      (
+        $|rel Row(id: Int, s: Set, st: Str, x: Any).
+        $|rel Hit(id: Int).
+        $|Hit(id) :- Row(id, s, st, x), \{rule_filter}, id >= 2000.
+      ),
+    )
+    for i = 0; i < 1024; i = i + 1 {
+      ignore(
+        eng_zm.add_fact("Row", [Int(i.to_int64()), Set([]), Str(".mbt"), Int(123L)]),
+      )
+    }
+    ignore(
+      eng_zm.add_fact("Row", [Int(2000L), Set([]), Str(".mbt"), valid_p1]),
+    )
+    let e_zm = try {
+      ignore(eng_zm.run())
+      None
+    } catch {
+      e => Some(e.kind())
+    }
+    assert_eq(e_zm, Some(TypeMismatch))
+  }
+
+  // 4. 2-page ZoneMap (>1024 rows) fence for Tier-1 `collect_set`:
+  //    Page 0 has key `"deep"` triggering depth-65 `ResourceLimitExceeded`; MUST NOT be skipped by `id >= 2000`!
+  let eng_cs_zm = Engine::new()
+  eng_cs_zm.load_program(
+    (
+      #|rel Row(id: Int, k: Str).
+      #|rel Deep(k: Str, s: Set).
+      #|rel Out(id: Int, cs: Set).
+      #|Out(id, cs) :- Row(id, k), let cs = agg collect_set(s) over Deep(k, s), id >= 2000.
+    ),
+  )
+  ignore(eng_cs_zm.add_fact("Deep", [Str("deep"), make_deep_set_val(64)]))
+  ignore(eng_cs_zm.add_fact("Deep", [Str("ok"), Set([Int(1L)])]))
+  for i = 0; i < 1024; i = i + 1 {
+    ignore(eng_cs_zm.add_fact("Row", [Int(i.to_int64()), Str("deep")]))
+  }
+  ignore(eng_cs_zm.add_fact("Row", [Int(2000L), Str("ok")]))
+  let e_cs_zm = try {
+    ignore(eng_cs_zm.run())
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(e_cs_zm, Some(ResourceLimitExceeded))
+
+  // 5. Ungrouped empty-relation `count_distinct` (0) & `collect_set` (set[]), empty-group `count_distinct`
+  //    `AggProofSummary`, group-by var as agg col, and lattice-column (`Flat<Int>` incl. `Top`) aggregation!
+  let agg_edge_src =
+    #|rel Empty(x: Str).
+    #|rel Base(k: Str).
+    #|lat L(k: Str; v: Flat<Int>).
+    #|rel Ungrouped(cd: Int, cs: Set).
+    #|rel GroupedEmpty(k: Str, cd: Int, cs: Set).
+    #|rel LatAgg(k: Str, cd: Int, cs: Set).
+    #|Base("a"). Base("b").
+    #|L("a"; 1). L("a"; 2).
+    #|Ungrouped(cd, cs) :- let cd = agg count_distinct(x) over Empty(x), let cs = agg collect_set(x) over Empty(x).
+    #|GroupedEmpty(k, cd, cs) :- Base(k), let cd = agg count_distinct(k) over Empty(k), let cs = agg collect_set(k) over Empty(k).
+    #|LatAgg(k, cd, cs) :- Base(k), let cd = agg count_distinct(v) over L(k; v), let cs = agg collect_set(v) over L(k; v).
+  assert_engine_eq_oracle_s10(
+    agg_edge_src,
+    ["Ungrouped", "GroupedEmpty", "LatAgg"],
+  )
+  assert_engine_eq_oracle_s10(
+    agg_edge_src,
+    ["Ungrouped", "GroupedEmpty", "LatAgg"],
+    cfg=EngineConfig::new(enable_provenance=true),
+  )
+  let eng_p = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  eng_p.load_program(agg_edge_src)
+  ignore(eng_p.run())
+  let dag_empty_cd = eng_p.explain("GroupedEmpty", [Str("b"), Int(0L), Set([])]).unwrap()
+  let dag_s = dag_empty_cd.stringify()
+  assert_true(dag_s.contains("\"op\":\"count_distinct\""))
+  assert_true(dag_s.contains("\"matched_count\":0"))
+  assert_true(dag_s.contains("\"result\":\"0\""))
 }
 
 ///|
