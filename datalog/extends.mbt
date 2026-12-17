@@ -14,6 +14,9 @@ pub extend DatalogError with Show::{to_string}
 pub extend Value with Eq::{equal}
 
 ///|
+pub extend Value with Show::{to_string}
+
+///|
 pub extend ColType with Eq::{equal}
 
 ///|

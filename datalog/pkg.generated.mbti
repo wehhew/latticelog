@@ -9,6 +9,8 @@ import {
 // Values
 pub fn validate_program(StringView) -> PlanSummary raise DatalogError
 
+pub fn validate_program_with(StringView, custom_lattices? : ArrayView[String], custom_fns? : ArrayView[(String, Int32, Bool)]) -> PlanSummary raise DatalogError
+
 pub fn version() -> String
 
 // Errors
@@ -62,7 +64,10 @@ pub struct Engine {
 pub fn Engine::add_fact(Self, String, ArrayView[Value]) -> Bool raise DatalogError
 pub fn Engine::clear_derived(Self) -> Unit
 pub fn Engine::explain(Self, String, ArrayView[Value]) -> @json.Json? raise DatalogError
+pub fn Engine::explain_json(Self, String, @json.Json, strict_keys? : Bool) -> @json.Json? raise DatalogError
+pub fn Engine::explain_json_str(Self, String, StringView, strict_keys? : Bool) -> @json.Json? raise DatalogError
 pub fn Engine::explain_plan(Self) -> PlanSummary
+pub fn Engine::fork(Self) -> Self raise DatalogError
 pub fn Engine::is_aborted(Self) -> Bool
 pub fn Engine::load_json_doc(Self, @json.Json, prefix? : String, max_depth? : Int32) -> Int64 raise DatalogError
 pub fn Engine::load_json_rows(Self, String, @json.Json, strict_keys? : Bool) -> Int32 raise DatalogError
@@ -82,6 +87,8 @@ pub fn Engine::register_lattice(Self, String, LatticeOps) -> Unit raise DatalogE
 pub fn Engine::reset(Self) -> Unit
 pub fn Engine::retract(Self, String, ArrayView[Value]) -> Bool raise DatalogError
 pub fn Engine::retract_key(Self, String, ArrayView[Value]) -> Bool raise DatalogError
+pub fn Engine::retract_key_json(Self, String, @json.Json, strict_keys? : Bool) -> Bool raise DatalogError
+pub fn Engine::retract_key_json_str(Self, String, StringView, strict_keys? : Bool) -> Bool raise DatalogError
 pub fn Engine::run(Self) -> RunStats raise DatalogError
 pub fn Engine::stats(Self) -> RunStats
 
@@ -257,6 +264,8 @@ pub(all) enum Value {
   Custom(tag~ : Int32, payload~ : Bytes)
 }
 pub fn Value::equal(Self, Self) -> Bool
+pub fn Value::to_string(Self) -> String
+pub impl Show for Value
 
 // Type aliases
 

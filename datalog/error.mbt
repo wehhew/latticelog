@@ -399,6 +399,9 @@ fn suggest_closest(target : String, candidates : ArrayView[String]) -> String? {
   let mut best_name : String? = None
   let mut best_dist = 3
   for c in candidates {
+    if c.length() == 0 {
+      continue
+    }
     let d = edit_distance(target, c)
     if d < best_dist {
       best_dist = d

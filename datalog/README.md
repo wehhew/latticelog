@@ -79,6 +79,8 @@ test "validate embedded policy rules" {
 }
 ```
 
+For programs referencing custom lattices or custom functions, use `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` without needing runtime closures. Every `Value` also implements `Show` (`val.to_string()`).
+
 ---
 
 ## DSL Quick Reference
@@ -198,6 +200,7 @@ Enable via `EngineConfig::new(enable_provenance=true)` (default `false` has zero
 ```
 
 - **Node kinds**: `EdbFact`, `RuleDerivation` (with O(1) `aggregates` summaries), flattened `LatticeJoin`, `Widened` (`prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k`), and 3-state `NegatedAbsence` (`absent_in_stratum` with `"_"` wildcards, `bottom_value`, `value_mismatch` with `expected`/`actual`).
+- **JSON-keyed explanation (`v0.1.1`)**: `Engine::explain_json(rel, key_json, strict_keys=false)` and `Engine::explain_json_str(rel, key_json_str, strict_keys=false)` decode positional JSON arrays (`[...]`) or named objects (`{"col": ...}`, including full `query_json` rows when `strict_keys=false`) strictly read-only with zero `ValTable` allocation.
 - **Memory safety**: append-only integer `ProofNodeId` arena (zero RC cycles) with reserve-before-read on-demand Mark-and-Compact GC.
 
 ---
@@ -237,7 +240,8 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 `EngineConfig::new(...)` enforces 6 Wasm32-safe hard budgets (`max_iterations`, `max_facts`, `max_arena_cells`, `max_index_entries`, `max_string_bytes`, `max_proof_nodes`) plus `widen_delay` and `enable_provenance`:
 
 - **Atomic load/ingest**: failures in `load_program`, `add_fact`, `load_json_*` roll back `ValTable` cleanly without setting `aborted`.
-- **Runtime transaction lock**: arithmetic faults (`/ 0`, `% 0`, `INT64_MIN / -1`, overflow, `NaN`/`±Inf`) or budget hits inside `run()` set `engine.is_aborted() == true`; remove offending EDB facts via `retract`/`retract_key` and call `clear_derived()` to unlock and re-run cleanly.
+- **Runtime transaction lock**: arithmetic faults (`/ 0`, `% 0`, `INT64_MIN / -1`, overflow, `NaN`/`±Inf`) or budget hits inside `run()` set `engine.is_aborted() == true`; remove offending EDB facts via `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str` (all read-only on `ValTable` and permitted while aborted) and call `clear_derived()` to unlock and re-run cleanly.
+- **Isolated What-If branching (`v0.1.1`)**: `Engine::fork()` deep-copies all mutable tables, hash-consing pools, indexes, strata, proof nodes, and registries (raising `EngineAborted` if aborted), enabling concurrent/speculative `retract_key_json` + `run()` simulations without mutating the parent engine.
 - **Incremental & widening contract**: non-widening strata perform true semi-naive incremental updates on `add_fact` and skip unaffected lower strata (`RunStats::strata_evaluated()`). Because Cousot widening is not associative across incremental rounds, widenable recursive strata (`Interval` or custom `widen`) automatically recompute the stratum and its downstream closure on upstream changes to guarantee exact equivalence `e0 + add_fact -> e1 == fresh(E0 ∪ E1)`.
 
 ---

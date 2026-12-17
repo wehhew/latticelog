@@ -184,7 +184,7 @@ def _build_api_mbti_zh() -> str:
         [
             "# 公开 API 接口速查（`.mbti`）",
             "",
-            "下面是由 `moon -C datalog info` 自动生成的 `v0.1.0` 冻结公开接口签名，所有外部项目只需要看这里就能知道全部可调用的方法与类型。",
+            "下面是由 `moon -C datalog info` 自动生成的冻结公开接口签名，所有外部项目只需要看这里就能知道全部可调用的方法与类型。",
             "",
             "- **本地交互式 API 文档**：运行 `moon -C datalog doc --serve` 在浏览器打开预览（发布后也可在 [mooncakes.io](https://mooncakes.io/docs/wehhew/latticelog) 查阅）",
             "- **中文包总览**：[包使用总览（`wehhew/latticelog`）](datalog.md)",

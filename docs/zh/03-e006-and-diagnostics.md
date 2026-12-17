@@ -80,7 +80,7 @@ Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
 ```
 
 ```text
-error[E006]: E006: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Dist` and `Dist`)
+error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Dist` and `Dist`)
   --> line 4, column 52
   |
 4 | Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
@@ -109,7 +109,7 @@ Dist(d; d + 1) :- Dist(x; d).
 ```
 
 ```text
-error[E006]: E006: lattice variable escapes into key column of head `Dist` (cycle between `Dist` and `Dist`)
+error[E006]: lattice variable escapes into key column of head `Dist` (cycle between `Dist` and `Dist`)
   --> line 2, column 6
   |
 2 | Dist(d; d + 1) :- Dist(x; d).
@@ -140,7 +140,7 @@ AllOk(k; false) :- AllOk(k; b), b.
 ```
 
 ```text
-error[E006]: E006: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `AllOk` and `AllOk`)
+error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `AllOk` and `AllOk`)
   --> line 2, column 33
   |
 2 | AllOk(k; false) :- AllOk(k; b), b.
@@ -174,7 +174,7 @@ Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
 ```
 
 ```text
-error[E006]: E006: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Bounds` and `Bounds`)
+error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Bounds` and `Bounds`)
   --> line 2, column 49
   |
 2 | Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.

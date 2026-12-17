@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/json",
+  "wehhew/latticelog",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "js": {
+      "format": "esm",
+    },
+  },
+)

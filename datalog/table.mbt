@@ -21,6 +21,11 @@ fn new_index_budget(max_entries : Int32) -> IndexBudget {
 }
 
 ///|
+fn IndexBudget::clone(self : IndexBudget) -> IndexBudget {
+  { max_entries: self.max_entries, used_entries: self.used_entries, }
+}
+
+///|
 fn IndexBudget::check_delta(
   self : IndexBudget,
   delta : Int32,
@@ -90,6 +95,19 @@ fn next_paged_delta(cur_cap : Int32) -> Int32 {
 }
 
 ///|
+/// Computes exact canonical paged capacity for `target_len` (`0, 16, 64, 256, 1024, 2048, ...`).
+fn compute_paged_cap_for(target_len : Int32) -> Int32 {
+  if target_len <= 0 {
+    return 0
+  }
+  let mut cap = 0
+  while cap < target_len {
+    cap = cap + next_paged_delta(cap)
+  }
+  cap
+}
+
+///|
 /// Tiered Page-0 (`16 -> 64 -> 256 -> 1024`) + fixed 1024-slot (`4 KB`) `UInt32` column.
 priv struct PagedU32 {
   pages : Array[FixedArray[UInt32]]
@@ -133,6 +151,45 @@ fn PagedU32::grow_unchecked(
 ///|
 fn PagedU32::clear(self : PagedU32) -> Unit {
   self.pages.clear()
+}
+
+///|
+fn PagedU32::clone(self : PagedU32) -> PagedU32 {
+  { pages: Array::makei(self.pages.length(), i => self.pages[i].copy()), }
+}
+
+///|
+/// Shrinks pages to canonical `target_cap`, copying `0 ..< live_len` if Page-0 downshifts.
+fn PagedU32::shrink_to(
+  self : PagedU32,
+  target_cap : Int32,
+  live_len : Int32,
+) -> Unit {
+  if target_cap <= 0 {
+    self.pages.clear()
+    return
+  }
+  if self.pages.length() == 0 {
+    return
+  }
+  if target_cap < PAGE_SIZE {
+    while self.pages.length() > 1 {
+      ignore(self.pages.pop())
+    }
+    let old_p = self.pages.unsafe_get(0)
+    if old_p.length() != target_cap {
+      let next_p = FixedArray::make(target_cap, 0U)
+      for i = 0; i < live_len; i = i + 1 {
+        next_p.unsafe_set(i, old_p.unsafe_get(i))
+      }
+      self.pages.unsafe_set(0, next_p)
+    }
+  } else {
+    let keep_pages = target_cap >> PAGE_SHIFT
+    while self.pages.length() > keep_pages {
+      ignore(self.pages.pop())
+    }
+  }
 }
 
 ///|
@@ -180,6 +237,46 @@ fn PagedI32::grow_unchecked(
 ///|
 fn PagedI32::clear(self : PagedI32) -> Unit {
   self.pages.clear()
+}
+
+///|
+fn PagedI32::clone(self : PagedI32) -> PagedI32 {
+  { pages: Array::makei(self.pages.length(), i => self.pages[i].copy()), }
+}
+
+///|
+/// Shrinks pages to canonical `target_cap`, copying `0 ..< live_len` if Page-0 downshifts.
+fn PagedI32::shrink_to(
+  self : PagedI32,
+  target_cap : Int32,
+  live_len : Int32,
+  fill : Int32,
+) -> Unit {
+  if target_cap <= 0 {
+    self.pages.clear()
+    return
+  }
+  if self.pages.length() == 0 {
+    return
+  }
+  if target_cap < PAGE_SIZE {
+    while self.pages.length() > 1 {
+      ignore(self.pages.pop())
+    }
+    let old_p = self.pages.unsafe_get(0)
+    if old_p.length() != target_cap {
+      let next_p = FixedArray::make(target_cap, fill)
+      for i = 0; i < live_len; i = i + 1 {
+        next_p.unsafe_set(i, old_p.unsafe_get(i))
+      }
+      self.pages.unsafe_set(0, next_p)
+    }
+  } else {
+    let keep_pages = target_cap >> PAGE_SHIFT
+    while self.pages.length() > keep_pages {
+      ignore(self.pages.pop())
+    }
+  }
 }
 
 ///|
@@ -252,6 +349,16 @@ priv struct EdbStore {
 ///|
 fn new_edb_store(row_width : Int32) -> EdbStore {
   { row_width, entries: [], slots: [], mask: -1, }
+}
+
+///|
+fn EdbStore::clone(self : EdbStore) -> EdbStore {
+  {
+    row_width: self.row_width,
+    entries: Array::makei(self.entries.length(), i => self.entries[i].copy()),
+    slots: self.slots.copy(),
+    mask: self.mask,
+  }
 }
 
 ///|
@@ -866,22 +973,24 @@ fn Table::remove_tid(
     }
     budget.refund(old_cap - target_cap)
   }
-  if self.len == 0 {
-    // Release empty SoA pages too for zero-drift arena accounting
-    if self.row_cap > 0 {
-      vt.refund_ext(self.row_cap * self.col_count_for_arena())
-      for c = 0; c < self.cols.length(); c = c + 1 {
-        self.cols.unsafe_get(c).clear()
-      }
-      self.epochs.clear()
-      if self.has_widen {
-        self.upgrades.clear()
-      }
-      if self.has_proofs {
-        self.proofs.clear()
-      }
-      self.row_cap = 0
+  // Step 5: Shrink SoA pages to exact canonical paged capacity (prevents arena_cells drift)
+  let target_row_cap = compute_paged_cap_for(self.len)
+  if target_row_cap < self.row_cap {
+    let freed_rows = self.row_cap - target_row_cap
+    for c = 0; c < self.cols.length(); c = c + 1 {
+      self.cols.unsafe_get(c).shrink_to(target_row_cap, self.len)
     }
+    self.epochs.shrink_to(target_row_cap, self.len, 0)
+    if self.has_widen {
+      self.upgrades.shrink_to(target_row_cap, self.len, 0)
+    }
+    if self.has_proofs {
+      self.proofs.shrink_to(target_row_cap, self.len, -1)
+    }
+    vt.refund_ext(freed_rows * self.col_count_for_arena())
+    self.row_cap = target_row_cap
+  }
+  if self.len == 0 {
     self.max_epoch = 0
   }
 }
@@ -954,6 +1063,39 @@ fn Table::snapshot_row(self : Table, tid : Int32) -> FixedArray[ValId] {
     out.unsafe_set(c, self.cols.unsafe_get(c).get(tid))
   }
   out
+}
+
+///|
+/// Deep-clones all columnar pages, `pk_slots`, `delta_tids`, `EdbStore`, and
+/// secondary `FlatHashIndex`es so forked engines share zero mutable storage.
+fn Table::clone(self : Table) -> Table {
+  let edb_cp : EdbStore? = match self.edb {
+    None => None
+    Some(e) => Some(e.clone())
+  }
+  {
+    id: self.id,
+    name: self.name,
+    key_arity: self.key_arity,
+    lat_kind: self.lat_kind,
+    has_widen: self.has_widen,
+    has_proofs: self.has_proofs,
+    is_pure_edb: self.is_pure_edb,
+    cols: Array::makei(self.cols.length(), i => self.cols[i].clone()),
+    epochs: self.epochs.clone(),
+    upgrades: self.upgrades.clone(),
+    proofs: self.proofs.clone(),
+    len: self.len,
+    row_cap: self.row_cap,
+    max_epoch: self.max_epoch,
+    val_version: self.val_version,
+    pk_slots: self.pk_slots.copy(),
+    pk_mask: self.pk_mask,
+    delta_tids: self.delta_tids.copy(),
+    delta_epoch: self.delta_epoch,
+    edb: edb_cp,
+    indexes: Array::makei(self.indexes.length(), i => self.indexes[i].clone()),
+  }
 }
 
 ///|

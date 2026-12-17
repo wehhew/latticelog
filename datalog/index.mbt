@@ -36,6 +36,20 @@ fn new_flat_hash_index(
 }
 
 ///|
+fn FlatHashIndex::clone(self : FlatHashIndex) -> FlatHashIndex {
+  {
+    cols: self.cols.copy(),
+    includes_val_col: self.includes_val_col,
+    buckets: self.buckets.copy(),
+    bucket_mask: self.bucket_mask,
+    next_tid: self.next_tid.clone(),
+    next_cap: self.next_cap,
+    indexed_rows: self.indexed_rows,
+    built_val_version: self.built_val_version,
+  }
+}
+
+///|
 fn FlatHashIndex::clear_release(
   self : FlatHashIndex,
   budget : IndexBudget,
@@ -50,18 +64,6 @@ fn FlatHashIndex::clear_release(
   self.next_cap = 0
   self.indexed_rows = 0
   self.built_val_version = -1
-}
-
-///|
-fn compute_paged_cap_for(target_len : Int32) -> Int32 {
-  if target_len <= 0 {
-    return 0
-  }
-  let mut cap = 0
-  while cap < target_len {
-    cap = cap + next_paged_delta(cap)
-  }
-  cap
 }
 
 ///|

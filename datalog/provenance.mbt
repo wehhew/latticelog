@@ -118,6 +118,16 @@ fn ProofArena::clear(self : ProofArena) -> Unit {
 }
 
 ///|
+fn ProofArena::clone(self : ProofArena) -> ProofArena {
+  {
+    max_nodes: self.max_nodes,
+    nodes: self.nodes.copy(),
+    dead_hint: self.dead_hint,
+    next_gc_at: self.next_gc_at,
+  }
+}
+
+///|
 fn push_proof_children(node : ProofNode, stack : Array[Int32]) -> Unit {
   match node {
     EdbFact(_) | NegatedAbsence(_) => ()

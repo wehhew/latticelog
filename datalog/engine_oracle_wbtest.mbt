@@ -1156,3 +1156,107 @@ test "Stage 4 Exit Gate Dim 5: skewed Hub 2000 rows, incremental locality, index
     assert_false(idx_sig == "Dist[u, v, c]")
   }
 }
+
+///|
+/// Stage 7A regression (#25): `Table::remove_tid` shrinks SoA pages across every
+/// capacity tier (`2048 -> 1024 -> 256 -> 64 -> 16 -> 0`), refunds exact
+/// `ext_arena_cells`, and achieves 0-drift across 20 cross-page `3 -> 1,203 -> 3` rounds.
+test "Stage 7A: Table::remove_tid multi-tier SoA shrink & cross-page 20-round zero-drift" {
+  // 1. Direct multi-tier shrink & re-growth integrity
+  let eng = Engine::new()
+  eng.load_program("rel Item(k: Int, v: Int).")
+  for i = 0; i < 1203; i = i + 1 {
+    assert_true(
+      eng.add_fact("Item", [Int(i.to_int64()), Int((i * 7).to_int64())]),
+    )
+  }
+  let tbl = eng.tables[0]
+  assert_eq(tbl.len, 1203)
+  assert_eq(tbl.row_cap, 2048)
+  assert_eq(tbl.cols[0].pages.length(), 2)
+  assert_eq(eng.vt.ext_arena_cells, 2048 * tbl.col_count_for_arena())
+
+  // Shrink across every boundary: 1203 -> 1024 -> 256 -> 64 -> 16 -> 3 -> 0
+  let checkpoints : Array[(Int32, Int32, Int32)] = [
+    (1024, 1024, 1),
+    (256, 256, 1),
+    (64, 64, 1),
+    (16, 16, 1),
+    (3, 16, 1),
+    (0, 0, 0),
+  ]
+  let mut cur = 1203
+  for cp in checkpoints {
+    let (target_len, exp_cap, exp_pages) = cp
+    while cur > target_len {
+      cur = cur - 1
+      assert_true(
+        eng.retract("Item", [Int(cur.to_int64()), Int((cur * 7).to_int64())]),
+      )
+    }
+    assert_eq(tbl.len, target_len)
+    assert_eq(tbl.row_cap, exp_cap)
+    assert_eq(tbl.cols[0].pages.length(), exp_pages)
+    assert_eq(tbl.epochs.pages.length(), exp_pages)
+    if exp_pages == 1 {
+      assert_eq(tbl.cols[0].pages[0].length(), exp_cap)
+      assert_eq(tbl.epochs.pages[0].length(), exp_cap)
+    }
+    assert_eq(eng.vt.ext_arena_cells, exp_cap * tbl.col_count_for_arena())
+    if target_len == 3 {
+      // Verify surviving rows remain intact after Page-0 downshift
+      assert_eq(eng.query("Item"), [
+        [Int(0L), Int(0L)],
+        [Int(1L), Int(7L)],
+        [Int(2L), Int(14L)],
+      ])
+    }
+  }
+
+  // Re-grow cleanly after full shrink
+  for i = 0; i < 300; i = i + 1 {
+    assert_true(
+      eng.add_fact("Item", [Int(i.to_int64()), Int((i * 3).to_int64())]),
+    )
+  }
+  assert_eq(tbl.len, 300)
+  assert_eq(tbl.row_cap, 1024)
+  assert_eq(eng.query("Item").length(), 300)
+
+  // 2. Cross-page 20-round zero-drift gate (3 anchor rows -> burst +1,200 -> retract -> 3)
+  let prog =
+    #|rel Edge(u: Int, v: Int).
+    #|rel Reach(u: Int, v: Int).
+    #|Edge(1, 2). Edge(2, 3). Edge(3, 4).
+    #|Reach(u, v) :- Edge(u, v).
+    #|Reach(u, w) :- Reach(u, v), Edge(v, w), u < 10.
+  let fresh = Engine::new()
+  fresh.load_program(prog)
+  let fresh_st = fresh.run()
+
+  let live = Engine::new()
+  live.load_program(prog)
+  ignore(live.run())
+
+  for round = 0; round < 20; round = round + 1 {
+    for i = 100; i < 1300; i = i + 1 {
+      assert_true(
+        live.add_fact("Edge", [Int(i.to_int64()), Int((i + 10000).to_int64())]),
+      )
+    }
+    assert_eq(live.tables[0].row_cap, 2048)
+    ignore(live.run())
+    for i = 100; i < 1300; i = i + 1 {
+      assert_true(
+        live.retract("Edge", [Int(i.to_int64()), Int((i + 10000).to_int64())]),
+      )
+    }
+    assert_eq(live.tables[0].row_cap, 16)
+    let st = live.run()
+    assert_eq(st.arena_cells(), fresh_st.arena_cells())
+    assert_eq(st.index_entries(), fresh_st.index_entries())
+    assert_eq(st.total_facts(), fresh_st.total_facts())
+    assert_eq(st.string_bytes(), fresh_st.string_bytes())
+  }
+  assert_eq(live.query("Reach"), fresh.query("Reach"))
+}

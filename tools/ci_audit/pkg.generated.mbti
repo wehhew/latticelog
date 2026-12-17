@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "wehhew/ci_audit"
+
+import {
+  "wehhew/latticelog",
+}
+
+// Values
+pub fn audit_engine_version() -> String
+
+pub fn audit_rules_dsl() -> String
+
+pub fn run_ci_audit(String) -> String
+
+pub fn validate_audit_rules() -> @latticelog.PlanSummary raise @latticelog.DatalogError
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
