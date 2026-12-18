@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena (Append-Only Int32 DAG + Mark-and-Compact GC)"]
 ```
 
-- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`wasm-gc --release --strip`: **405.8 KB raw / 152.3 KB gzip**; `wasm --release --strip`: **480.1 KB raw / 202.0 KB gzip**).
+- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`wasm-gc --release --strip`: **514.6 KB raw / 190.8 KB gzip**; `wasm --release --strip`: **618.9 KB raw / 261.0 KB gzip**).
 - **Zero reference-counting memory cycles (zero Perceus RC cycles)**: every internal graph (`ValTable`, `Table`, `FlatHashIndex`, `ProofArena`) connects records using plain integer array indices (`UInt32` / `Int32`), never cyclic heap object pointers — so reference-counted targets (`wasm` / `native`) never leak memory.
 
 ---
@@ -56,11 +56,12 @@ Both `rel` and `lat` relations use one **column-oriented paged table** (Structur
 - **Small start, zero-copy growth (`PagedU32` / `PagedI32`)**: Page 0 starts tiny and grows `0 -> 16 -> 64 -> 256 -> 1024` slots so small tables never waste 4 KB upfront. Every page after that is a fixed `1024`-slot (`4 KB`) block addressed by `tid >> 10` and `tid & 1023`, so growing a large table never reallocates or copies existing pages.
 - **Pay-as-you-go metadata columns**: `epochs: PagedI32` is always present to track when each row changed; `upgrades: PagedI32` is allocated **only** for widenable lattices (`Interval` or custom `widen`); `proofs: PagedI32` is allocated **only** when `enable_provenance=true`.
 - **Zero-slot fast path for 0-key tables**: flag tables (`rel HasLeak().`, `lat Alert(; f: BoolOr).`) allocate **0** `pk_slots` and check existence in O(1) directly from `tbl.len`.
-- **Pure input tables vs mixed tables (`EdbStore`)**: pure-EDB `rel` tables (never written by a rule head) keep no duplicate `EdbStore` (`edb == None`) and delete in place via Knuth Algorithm R backward-shift + swap-remove + `pk_slots` shrink. Mixed EDB+IDB `rel` tables and all `lat` tables keep a deduplicated `EdbStore` so `clear_derived()` and recomputation always re-seed exact original input facts.
+- **Pure input tables vs mixed tables (`EdbStore`)**: pure-EDB `rel` tables (never written by a rule head) keep no duplicate `EdbStore` (`edb == None`) and delete in place via Knuth Algorithm R backward-shift + swap-remove + 25%-hysteresis `pk_slots` shrink (halving capacity only once `len <= cap / 4`, or clearing when `len == 0`, to prevent boundary rehash thrashing). Mixed EDB+IDB `rel` tables and all `lat` tables keep a deduplicated `EdbStore` so `clear_derived()` and recomputation always re-seed exact original input facts.
+- **Page-level Min/Max Zone Maps (`v0.2.0`)**: for `Int` and `Float` columns, each 1024-slot page maintains a lazy `(min, max, valid)` summary (zero overhead for non-numeric columns; kept synchronized across inserts, `remove_tid` swap-removes, `overwrite_lat_val`, and clears) so range-filtered `ScanFull` loops skip non-overlapping pages in O(1).
 
 ### Flat Array Indexes (`FlatHashIndex`) & Freshness
 
-Secondary indexes are built lazily on demand using a **flat array layout** (`buckets: FixedArray[Int32]` + `next_tid: PagedI32` — zero per-bucket heap arrays). `IndexRegistry` shares one index per `(rel_id, sorted_cols)` across all rules (skipping 0-key tables and full primary-key lookups already served by `pk_slots`):
+Secondary indexes are built lazily on demand using a **flat array layout** (`buckets: FixedArray[Int32]` + `next_tid: PagedI32`, plus optional `bucket_counts: FixedArray[Int32]` for O(1) cardinality estimation in `ProbeIntersectMin` — zero per-bucket heap arrays). `IndexRegistry` shares one index per `(rel_id, sorted_cols)` across all rules (skipping 0-key tables and full primary-key lookups already served by `pk_slots`):
 
 - **Key-only indexes** (`includes_val_col == false`): catch up incrementally by indexing only newly appended rows `[indexed_rows ..< tbl.len)`.
 - **Value-column indexes** (`includes_val_col == true`): compare `built_val_version` against `Table.val_version` (bumped on every insert, lattice overwrite, delete, or clear) and rebuild cleanly only when stale.
@@ -76,7 +77,7 @@ Secondary indexes are built lazily on demand using a **flat array layout** (`buc
 | **Round 2+** (recursive SCC after committing `prev_delta_ep`) | `(0, prev_delta_ep - 1]` | `(prev_delta_ep - 1, prev_delta_ep]` (`use_delta_tids=true`) | `(0, prev_delta_ep]` | Only `drive_in_stratum == true` branches; iterates `tbl.delta_tids` directly |
 
   Each rule compiles one `CompiledBranch` per positive body atom (`Old` / `Delta` / `Total` roles assigned by canonical AST order **before** Delta-First greedy join reordering, guaranteeing zero duplicate derivations). If a previously converged stage has zero active branches in Round 1, the entire stage is skipped in O(1).
-- **Flat 9-op executor (`PlanOp`)**: rules compile into 9 flat instructions (`ScanFull`, `ProbePk`, `ProbeIndex`, `NegCheck`, `Filter`, `EvalLet`, `CheckLetEq`, `Agg`, `EmitHead`). Non-looping steps run in a straight `while` loop; recursion happens only on looping scans (`ScanFull`/`ProbeIndex`), capping Wasm32 stack depth at the number of looping positive atoms.
+- **Flat 11-op executor (`PlanOp`)**: rules compile into 11 flat instructions (`ScanFull`, `ProbePk`, `ProbeIndex`, `ProbeIntersectMin`, `DedupCut`, `NegCheck`, `Filter`, `EvalLet`, `CheckLetEq`, `Agg`, `EmitHead`). Non-looping steps run in a straight `while` loop; recursion happens only on looping scans (`ScanFull`/`ProbeIndex`/`ProbeIntersectMin`), capping Wasm32 stack depth at the number of looping positive atoms. `DedupCut` uses compile-time backward live-variable analysis to deduplicate fan-out subtrees when sound (no lattice-head influence, no `agg`, zero runtime-error subtree; disabled when `enable_provenance=true`), while `ProbeIntersectMin` dynamically picks the shorter index bucket on 2-way shared-variable joins while verifying both `EpochWindow` bounds.
 - **Safe guards run before risky math (two-tier `can_error` scheduling)**: during join planning, only infallible, zero-allocation checks (`NegAtom`, guaranteed-Bool `Filter`, infallible `CheckLetEq`) are pushed early between joins. After joins finish, **Tier 0** runs ready infallible steps (`!plan_item_can_error`, including `agg count()`) before **Tier 1** runs steps that could fault (arithmetic `/`, `%`, `+`, `-`, `*`, `sum`/`min`/`max`, custom functions) in strict source order — so a guard like `d != 0` always protects `100 / d`.
 - **Automatic cleanup of obsolete proofs (`ProofArena` reserve-before-read GC)**: before reading any `Table.proofs` / `StagedTable.proofs` ID, callers invoke `ensure_proof_capacity(need, extra_staged)`. When capacity runs low — or opportunistically at round/run boundaries once `len >= next_gc_at` (`PROOF_GC_MIN_THRESHOLD = 65_536`, then `2 * live`) and `dead_hint > len / 2` — an iterative, order-preserving Mark-and-Compact pass discards dead proof records and slides live ones down in place (`dst <= old`), preserving `0 <= child < parent` without ever dangling a local `ProofNodeId`.
 
@@ -97,6 +98,7 @@ Because untrusted rules or data can easily blow up memory in a browser or edge w
 
 Other `EngineConfig` & `RunStats` knobs:
 - `widen_delay` (default **`3`**): how many times a key's lattice value may upgrade inside a recursive stage before `widen(old, joined)` fires (count visible via `stats.widening_applied()`).
+- `widen_thresholds` (default **`[]`**) & `narrow_iterations` (default **`0`**): optional sorted threshold landmarks for `Interval` widening and bounded post-widening narrowing passes (count visible via `stats.narrowing_applied()`).
 - `enable_provenance` (default **`false`**): turns `ProofArena` explanation tracking on or off.
 - `stats.strata_evaluated()`: number of stages actually evaluated (not O(1)-skipped) during the last `run()`.
 
@@ -177,6 +179,10 @@ if eng.is_aborted() {
 // Alternative: `eng.reset()` wipes schemas, rules, facts, and allocates a fresh `ValTable`
 // while preserving `EngineConfig`, custom lattices, and custom functions.
 ```
+
+> **Memory Lifecycle Best Practice (`fork()` vs `clear_derived()` vs `reset()`)**:
+> - For **transient What-If queries** (e.g. simulating a CVE exemption or link failure without mutating the primary engine), call **`Engine::fork()`** — it performs an isolated full deep copy of all mutable pages and pools in sub-millisecond time (~0.5 ms on 52k rows) and is cleanly reclaimed when dropped.
+> - For **long-lived streaming services** that continuously ingest unique strings, sets, or large ints across many `clear_derived()` cycles, call **`Engine::reset()`** periodically (e.g. when `stats.arena_cells()` or `stats.string_bytes()` crosses a watermark) to reclaim monotonic `ValTable` pools. Normal non-aborted `clear_derived()` intentionally keeps `ValTable` monotonic so escaped `RowView` handles remain valid.
 
 ### Incremental Updates, Widenable Loops & `retract` Equivalence
 

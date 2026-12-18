@@ -1,7 +1,7 @@
 ///|
 /// Returns the library version string.
 pub fn version() -> String {
-  "0.1.1"
+  "0.2.0"
 }
 
 ///|
