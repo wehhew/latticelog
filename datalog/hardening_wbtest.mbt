@@ -139,9 +139,7 @@ test "hardening wb [P0-1]: left-deep binary chains bounded by MAX_PARSE_DEPTH & 
   assert_eq(sccs_dag[n_dag - 1], [0])
 
   let n_cyc = 2000
-  let adj_cyc : Array[Array[Int32]] = Array::makei(n_cyc, i => {
-    [(i + 1) % n_cyc]
-  })
+  let adj_cyc : Array[Array[Int32]] = Array::makei(n_cyc, i => [(i + 1) % n_cyc])
   let sccs_cyc = tarjan_scc(n_cyc, adj_cyc)
   assert_eq(sccs_cyc.length(), 1)
   assert_eq(sccs_cyc[0].length(), n_cyc)
@@ -322,9 +320,7 @@ test "hardening wb [P0-3 & P1-4]: ShredRule DAG cap, online budgets, and optiona
     r_wide = ShredRule::new(children=Array::make(4000, r_wide))
   }
   let err_wide = try {
-    ignore(
-      eng.load_json_shred(Json::object(Map([])), ShredSpec::new([r_wide])),
-    )
+    ignore(eng.load_json_shred(Json::object(Map([])), ShredSpec::new([r_wide])))
     None
   } catch {
     e => Some(e.kind())
@@ -388,10 +384,11 @@ test "hardening wb [P0-3 & P1-4]: ShredRule DAG cap, online budgets, and optiona
 ///|
 test "hardening wb [P0-4]: Tier-0 never hoists LitSet above preceding guards (Engine == RefOracle)" {
   let s64 = hardening_build_nested_set(64)
-  for dsl in [
-    "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, let s2 = set[s].",
-    "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, set[s] == set[].",
-  ] {
+  for
+    dsl in [
+      "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, let s2 = set[s].",
+      "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, set[s] == set[].",
+    ] {
     // Rejected by `v < 10`: BOTH Engine and RefOracle MUST succeed with 0 rows!
     let eng = Engine::new()
     eng.load_program(dsl)
@@ -429,7 +426,10 @@ test "hardening wb [P1-1]: safe_json_string sanitizes lone surrogates without pa
   assert_eq(sanitize_json_str(lone_hi), "\u{FFFD}")
   assert_eq(sanitize_json_str(lone_lo), "\u{FFFD}")
   assert_eq(sanitize_json_str(lone_lo + lone_hi), "\u{FFFD}\u{FFFD}")
-  assert_eq(sanitize_json_str(lone_hi + "😀" + lone_lo), "\u{FFFD}😀\u{FFFD}")
+  assert_eq(
+    sanitize_json_str(lone_hi + "😀" + lone_lo),
+    "\u{FFFD}😀\u{FFFD}",
+  )
   assert_eq(sanitize_json_str("\"" + lone_lo), "\"\u{FFFD}")
 
   // End-to-end query_json().stringify() & explain().stringify() never panic, while RowView/query() remain lossless
@@ -558,12 +558,12 @@ test "hardening wb [P1-2 & P1-3]: bidirectional Float(1.0) round-trip & repr=Non
 ///|
 test "hardening wb [F1_B1, F3_2, F6_4d, F6_7a]: E006 Flat<Any>, no-op widening telemetry, lexer/parser" {
   // 1. [F1_B1] Same-SCC Mono(Flat(Any)) blocked in flat_add/sub/mul (including mixed Flat<Any>+Flat<Int>)
-  for bad_prog in [
-    "lat A(k: Int; v: Flat<Any>). lat C(k: Int; v: Flat<Int>). C(1; flat_mul(a, 0)) :- A(1; a). A(1; c) :- C(1; c).",
-    "lat A(k: Int; v: Flat<Any>). A(1; flat_add(a, 1)) :- A(1; a).",
-    "lat A(k: Int; v: Flat<Any>). A(1; flat_sub(a, 1)) :- A(1; a).",
-    "lat A(k: Int; v: Flat<Any>). lat B(k: Int; v: Flat<Int>). B(1; flat_mul(a, b)) :- A(1; a), B(1; b). A(1; b) :- B(1; b).",
-  ] {
+  for
+    bad_prog in [
+      "lat A(k: Int; v: Flat<Any>). lat C(k: Int; v: Flat<Int>). C(1; flat_mul(a, 0)) :- A(1; a). A(1; c) :- C(1; c).",
+      "lat A(k: Int; v: Flat<Any>). A(1; flat_add(a, 1)) :- A(1; a).", "lat A(k: Int; v: Flat<Any>). A(1; flat_sub(a, 1)) :- A(1; a).",
+      "lat A(k: Int; v: Flat<Any>). lat B(k: Int; v: Flat<Int>). B(1; flat_mul(a, b)) :- A(1; a), B(1; b). A(1; b) :- B(1; b).",
+    ] {
     let err = try {
       ignore(validate_program(bad_prog))
       None
@@ -643,10 +643,11 @@ test "hardening wb [F1_B1, F3_2, F6_4d, F6_7a]: E006 Flat<Any>, no-op widening t
   assert_eq(err_pos_lz, Some(IntegerOverflow))
 
   // 4. [P3 F6_7a] Wildcard `_` rejected as relation name or column name
-  for bad_u in [
-    "rel _(x: Int).", "lat _(x: Int; v: Min<Int>).", "rel A(_: Int).", "lat A(k: Int; _: Min<Int>).",
-    "rel A(x: Int). _(1).",
-  ] {
+  for
+    bad_u in [
+      "rel _(x: Int).", "lat _(x: Int; v: Min<Int>).", "rel A(_: Int).", "lat A(k: Int; _: Min<Int>).",
+      "rel A(x: Int). _(1).",
+    ] {
     let err_u = try {
       ignore(validate_program(bad_u))
       None
@@ -657,4 +658,268 @@ test "hardening wb [F1_B1, F3_2, F6_4d, F6_7a]: E006 Flat<Any>, no-op widening t
   }
   // Unnamed columns and pattern wildcards stay legal
   ignore(validate_program("rel A(Int, Str). rel B(x: Int). B(x) :- A(x, _)."))
+}
+
+///|
+test "hardening wb [followup]: ShredSpec multiplicative DAG cap, monotone steps, single-pass lat/0-arity shred" {
+  // 1. Multiplicative Coalesce x Const(Set) DAG blocked by shared Const NodeBudget (E017)
+  let eng_dag = Engine::new()
+  eng_dag.load_program("rel S(s: Set).")
+  let big_set = hardening_build_shared_set_dag(11) // ~8k nodes <= 262_144
+  let mut ce = ShredExpr::Const(big_set)
+  for _i = 0; _i < 10; _i = _i + 1 {
+    ce = Coalesce([ce, ce]) // 2047 nodes <= 4096, 1024 Const leaves => ~8M Set nodes!
+  }
+  let err_const_mul = try {
+    ignore(
+      eng_dag.load_json_shred(
+        Json::object(Map([])),
+        ShredSpec::new([ShredRule::new(rel="S", cols=[ce])]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_const_mul, Some(ResourceLimitExceeded))
+
+  // 2. Multiplicative ShredRule x Coalesce DAG blocked by spec-wide expr cap (65,536 -> E015)
+  let eng_r = Engine::new()
+  eng_r.load_program("rel R(a: Int).")
+  let mut expr_255 = ShredExpr::Const(Int(1L))
+  for _i = 0; _i < 7; _i = _i + 1 {
+    expr_255 = Coalesce([expr_255, expr_255]) // 255 expr nodes <= 4096
+  }
+  let mut rule_dag = ShredRule::new(rel="R", cols=[expr_255])
+  for _i = 0; _i < 10; _i = _i + 1 {
+    rule_dag = ShredRule::new(children=[rule_dag, rule_dag]) // 1024 leaves * 255 = 261,120 > 65,536!
+  }
+  let err_expr_mul = try {
+    ignore(
+      eng_r.load_json_shred(Json::object(Map([])), ShredSpec::new([rule_dag])),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_expr_mul, Some(DecodeError))
+
+  // 3. Exact 65,536/65,537 spec-wide expr node boundary + stack-budget sentinel leaf
+  let expr_4096 = ShredExpr::Coalesce(Array::make(4095, Const(Int(1L))))
+  let rules_ok = Array::make(16, ShredRule::new(rel="R", cols=[expr_4096])) // 16 * 4096 = 65,536
+  assert_eq(
+    eng_r.load_json_shred(Json::object(Map([])), ShredSpec::new(rules_ok)),
+    1,
+  )
+  let rules_over = Array::make(16, ShredRule::new(rel="R", cols=[expr_4096]))
+  rules_over.push(ShredRule::new(rel="R", cols=[Const(Float(0.0 / 0.0))])) // 65,537th expr node!
+  let err_spec_over = try {
+    ignore(
+      eng_r.load_json_shred(Json::object(Map([])), ShredSpec::new(rules_over)),
+    )
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_spec_over, Some(DecodeError))
+
+  // 4. Monotone shred_step_limit across boundaries (no cliff at 1_000_000, no overflow)
+  let limits = [
+    0, 100, 1024, 1025, 1_000_000, 1_000_001, 4_000_000, 500_000_000, 2_147_483_647,
+  ]
+  for i = 1; i < limits.length(); i = i + 1 {
+    assert_true(shred_step_limit(limits[i]) >= shred_step_limit(limits[i - 1]))
+  }
+  assert_eq(shred_step_limit(1_000_000), 4_000_000)
+  assert_eq(shred_step_limit(1_000_001), 4_000_004)
+  let nulls = Json::array(Array::make(400_000, Json::null()))
+  let spec_skip = ShredSpec::new([
+    ShredRule::new(
+      path=[EachElemIndexed("i")],
+      rel="P",
+      cols=[Ctx("i"), Field("a")],
+      optional=true,
+    ),
+  ])
+  for cap in [1_000_000, 1_000_001] {
+    let eng_m = Engine::new(config=EngineConfig::new(max_arena_cells=cap))
+    eng_m.load_program("rel P(i: Int, a: Int).")
+    assert_eq(eng_m.load_json_shred(nulls, spec_skip), 0)
+  }
+
+  // 5. 0-arity relation shred under exact minimal budget (4 ValTable + 16 epoch = 20 cells) & idempotent reload of existing rows
+  let eng0 = Engine::new(
+    config=EngineConfig::new(max_arena_cells=20, max_facts=1),
+  )
+  eng0.load_program("rel Flag().")
+  assert_eq(
+    eng0.load_json_shred(
+      Json::object(Map([])),
+      ShredSpec::new([ShredRule::new(rel="Flag")]),
+    ),
+    1,
+  )
+  assert_eq(eng0.query("Flag"), [[]])
+  assert_eq(
+    eng0.load_json_shred(
+      Json::object(Map([])),
+      ShredSpec::new([ShredRule::new(rel="Flag")]),
+    ),
+    0,
+  )
+  assert_eq(eng0.stats().arena_cells(), 20)
+
+  let eng_ex = Engine::new(
+    config=EngineConfig::new(max_facts=51, max_arena_cells=55),
+  )
+  eng_ex.load_program(
+    "rel X(v: Int). X(x) :- X(x). rel Flag(). Flag() :- Flag().",
+  )
+  eng_ex.clear_derived()
+  let xs : Array[Json] = Array(capacity=50)
+  for i = 0; i < 50; i = i + 1 {
+    ignore(eng_ex.add_fact("X", [Int(i.to_int64())]))
+    xs.push(Json::number(i.to_double()))
+  }
+  assert_eq(eng_ex.stats().arena_cells(), 54)
+  let reload_spec = ShredSpec::new([
+    ShredRule::new(path=[EachElem], rel="X", cols=[SelfVal]),
+    ShredRule::new(rel="Flag"),
+  ])
+  assert_eq(eng_ex.load_json_shred(Json::array(xs), reload_spec), 1)
+  assert_eq(eng_ex.stats().arena_cells(), 55)
+
+  // 6. Tight max_facts=1 lat same-key multi-update merge (new key + existing key + 2nd key rejection)
+  let eng_lat = Engine::new(
+    config=EngineConfig::new(max_facts=1, enable_provenance=true),
+  )
+  eng_lat.load_program("lat Cost(k: Int; v: Min<Int>).")
+  let lat_spec = ShredSpec::new([
+    ShredRule::new(path=[EachElem], rel="Cost", cols=[Field("k"), Field("v")]),
+  ])
+  let n_lat = eng_lat.load_json_str_shred(
+    "[{\"k\":1,\"v\":10},{\"k\":1,\"v\":5},{\"k\":1,\"v\":20},{\"k\":1,\"v\":5}]",
+    lat_spec,
+  )
+  assert_eq(n_lat, 3)
+  assert_eq(eng_lat.stats().total_facts(), 1)
+  assert_eq(eng_lat.query("Cost"), [[Int(1L), Int(5L)]])
+  assert_true(eng_lat.explain("Cost", [Int(1L)]) is Some(_))
+  // Further updates to existing key k=1 under max_facts=1 still succeed
+  assert_eq(
+    eng_lat.load_json_str_shred(
+      "[{\"k\":1,\"v\":3},{\"k\":1,\"v\":8}]", lat_spec,
+    ),
+    2,
+  )
+  assert_eq(eng_lat.query("Cost"), [[Int(1L), Int(3L)]])
+  // Adding a 2nd distinct key k=2 trips max_facts=1 atomically
+  let err_lat2 = try {
+    ignore(eng_lat.load_json_str_shred("[{\"k\":2,\"v\":1}]", lat_spec))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_lat2, Some(ResourceLimitExceeded))
+  assert_eq(eng_lat.stats().total_facts(), 1)
+}
+
+///|
+test "hardening wb [followup]: float fast-path round-trip, rule_name lone surrogate, materialize limit & bounded_cap" {
+  // 1. Fractional fast-path omits repr; 0.0 uses static "0.0"; exotic floats round-trip both ways
+  assert_true(encode_float_json(0.25) is Number(0.25, repr=None))
+  assert_true(encode_float_json(0.0) is Number(0.0, repr=Some("0.0")))
+  assert_true(encode_float_json(-0.0) is Number(0.0, repr=Some("0.0")))
+  assert_true(encode_float_json(1.0) is Number(1.0, repr=Some("1.0")))
+
+  let eng_f = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  eng_f.load_program("rel R(k: Any).")
+  let floats = [
+    0.0, 1.0, -5.0, 0.25, -0.5, 1.0e-7, 5.0e-324, 4503599627370495.5, 9007199254740992.0,
+    -9007199254740992.0, 1.0e20, 1.0e21, 1.7976931348623157e+308,
+  ]
+  for d in floats {
+    assert_true(eng_f.add_fact("R", [Float(d)]))
+  }
+  ignore(eng_f.run())
+  let qj = eng_f.query_json("R", int_encoding=AsNumber)
+  guard qj is Array(rows) else { abort("expected array") }
+  assert_eq(rows.length(), floats.length())
+  let qj_txt = qj.stringify()
+  assert_eq(eng_f.load_json_rows("R", qj), 0)
+  assert_eq(eng_f.load_json_str_rows("R", qj_txt), 0)
+  let f_mem = eng_f.fork()
+  let f_txt = eng_f.fork()
+  for r in rows {
+    assert_true(eng_f.explain_json("R", r) is Some(_))
+    assert_true(eng_f.explain_json_str("R", r.stringify()) is Some(_))
+    assert_true(f_mem.retract_key_json("R", r))
+    assert_true(f_txt.retract_key_json_str("R", r.stringify()))
+  }
+  assert_eq(f_mem.query("R"), [])
+  assert_eq(f_txt.query("R"), [])
+
+  // 2. Lone surrogate inside rule source text (rule_name in Proof DAG) sanitizes cleanly
+  let lone_hi = "a😀b".unsafe_view(start=1, end=2).to_owned()
+  let eng_rn = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  eng_rn.load_program(
+    "rel In(s: Str). rel Out(s: Str). In(\"ok\"). Out(s) :- In(s), s != \"\{lone_hi}\".",
+  )
+  ignore(eng_rn.run())
+  let dag_s = eng_rn.explain("Out", [Str("ok")]).unwrap().stringify()
+  assert_true(dag_s.contains("\u{FFFD}"))
+  ignore(@json.parse(dag_s))
+
+  // 3. materialize_node_limit scales with max_arena_cells while multi-row near-limit Set still trips E017
+  let vt_def = new_val_table()
+  assert_eq(vt_def.materialize_node_limit(), MAX_MATERIALIZE_NODES)
+  let vt_big = new_val_table(max_arena_cells=10_000_000)
+  assert_eq(vt_big.materialize_node_limit(), 10_000_000)
+
+  let eng_mr = Engine::new()
+  eng_mr.load_program(
+    (
+      #|rel Seed(i: Int).
+      #|rel Dag(i: Int, s: Set).
+      #|rel Big(k: Int, s: Set).
+      #|Dag(0, set[0]).
+      #|Dag(i + 1, set[prev, set[prev, i]]) :- Dag(i, prev), i < 13.
+      #|Big(k, s) :- Seed(k), Dag(13, s).
+    ),
+  )
+  // Dag(13) has ~49,151 tree nodes <= 262,144; 100 rows => ~4,915,200 > 4,000,000!
+  for k = 0; k < 100; k = k + 1 {
+    ignore(eng_mr.add_fact("Seed", [Int(k.to_int64())]))
+  }
+  ignore(eng_mr.run())
+  let err_q = try {
+    ignore(eng_mr.query("Big"))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_q, Some(ResourceLimitExceeded))
+  let err_qj = try {
+    ignore(eng_mr.query_json("Big"))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_qj, Some(ResourceLimitExceeded))
+  // RowView scalar column projection works in O(1) without materializing the Set column
+  let mut key_sum = 0L
+  eng_mr.query_rows("Big", rv => key_sum += rv.get_int64(0))
+  assert_eq(key_sum, 4950L)
+
+  // 4. bounded_cap preserves left-to-right error precedence (NaN at index 0 -> FloatNonFinite)
+  let vt_small = new_val_table(max_arena_cells=50)
+  let nan_arr : Array[Value] = Array::make(1000, Int(0L))
+  nan_arr[0] = Float(0.0 / 0.0)
+  let err_nan = try {
+    ignore(vt_small.lookup_value(Set(nan_arr)))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(err_nan, Some(FloatNonFinite))
 }

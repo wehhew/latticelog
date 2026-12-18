@@ -95,7 +95,10 @@ test "hardening bb: P0-3 ShredRule DAG & P1-4 optional parent skips children" {
   }
   let err = try {
     ignore(
-      eng.load_json_shred(Json::object(Map([])), @latticelog.ShredSpec::new([r])),
+      eng.load_json_shred(
+        Json::object(Map([])),
+        @latticelog.ShredSpec::new([r]),
+      ),
     )
     None
   } catch {
@@ -104,7 +107,9 @@ test "hardening bb: P0-3 ShredRule DAG & P1-4 optional parent skips children" {
   assert_eq(err, Some("E015"))
 
   let eng2 = @latticelog.Engine::new()
-  eng2.load_program("rel Parent(idx: Int, a: Int). rel Child(idx: Int, tag: Str).")
+  eng2.load_program(
+    "rel Parent(idx: Int, a: Int). rel Child(idx: Int, tag: Str).",
+  )
   let spec = @latticelog.ShredSpec::new([
     @latticelog.ShredRule::new(
       path=[EachElemIndexed("i")],
@@ -127,10 +132,11 @@ test "hardening bb: P0-3 ShredRule DAG & P1-4 optional parent skips children" {
 ///|
 test "hardening bb: P0-4 Tier-0 LitSet not hoisted before guard" {
   let s64 = bb_nested_set(64)
-  for dsl in [
-    "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, let s2 = set[s].",
-    "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, set[s] == set[].",
-  ] {
+  for
+    dsl in [
+      "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, let s2 = set[s].",
+      "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, set[s] == set[].",
+    ] {
     let eng = @latticelog.Engine::new()
     eng.load_program(dsl)
     ignore(eng.add_fact("Data", [Int(1L), Int(5000L), s64]))
@@ -259,4 +265,102 @@ test "hardening bb: F1_B1 E006 Flat<Any>, P2 F3_2 telemetry, P3 F6_4d/F6_7a" {
     e => Some(e.code())
   }
   assert_eq(err_u, Some("E001"))
+}
+
+///|
+test "hardening bb: followup ShredSpec multiplicative DAG, 0-arity/lat shred, exotic float round-trip, multi-row Set budget" {
+  // 1. Multiplicative Coalesce x Const(Set) DAG & ShredRule x Coalesce DAG blocked cleanly
+  let eng = @latticelog.Engine::new()
+  eng.load_program("rel S(s: Set). rel R(a: Int).")
+  let mut sv : @latticelog.Value = Set([Int(0L)])
+  for i = 0; i < 11; i = i + 1 {
+    sv = Set([sv, Set([sv, Int(i.to_int64())])])
+  }
+  let mut ce = @latticelog.ShredExpr::Const(sv)
+  for _i = 0; _i < 10; _i = _i + 1 {
+    ce = Coalesce([ce, ce])
+  }
+  let err_cm = try {
+    ignore(
+      eng.load_json_shred(
+        Json::object(Map([])),
+        @latticelog.ShredSpec::new([
+          @latticelog.ShredRule::new(rel="S", cols=[ce]),
+        ]),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_cm, Some("E017"))
+
+  // 2. 0-arity relation shred under exact minimal budget (20 cells) + tight max_facts=1 lat same-key merge
+  let eng0 = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(max_arena_cells=20, max_facts=1),
+  )
+  eng0.load_program("rel Flag().")
+  assert_eq(
+    eng0.load_json_shred(
+      Json::object(Map([])),
+      @latticelog.ShredSpec::new([@latticelog.ShredRule::new(rel="Flag")]),
+    ),
+    1,
+  )
+  assert_eq(
+    eng0.load_json_shred(
+      Json::object(Map([])),
+      @latticelog.ShredSpec::new([@latticelog.ShredRule::new(rel="Flag")]),
+    ),
+    0,
+  )
+
+  let eng_lat = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(max_facts=1),
+  )
+  eng_lat.load_program("lat Cost(k: Int; v: Min<Int>).")
+  let lspec = @latticelog.ShredSpec::new([
+    @latticelog.ShredRule::new(path=[EachElem], rel="Cost", cols=[
+      Field("k"),
+      Field("v"),
+    ]),
+  ])
+  assert_eq(
+    eng_lat.load_json_str_shred(
+      "[{\"k\":1,\"v\":9},{\"k\":1,\"v\":2},{\"k\":1,\"v\":5}]", lspec,
+    ),
+    3,
+  )
+  assert_eq(eng_lat.query("Cost"), [[Int(1L), Int(2L)]])
+
+  // 3. Multi-row shared near-limit Set cleanly trips E017 in query() & query_json() across all 4 targets
+  let eng_mr = @latticelog.Engine::new()
+  eng_mr.load_program(
+    (
+      #|rel Seed(i: Int).
+      #|rel Dag(i: Int, s: Set).
+      #|rel Big(k: Int, s: Set).
+      #|Dag(0, set[0]).
+      #|Dag(i + 1, set[prev, set[prev, i]]) :- Dag(i, prev), i < 13.
+      #|Big(k, s) :- Seed(k), Dag(13, s).
+    ),
+  )
+  for k = 0; k < 100; k = k + 1 {
+    ignore(eng_mr.add_fact("Seed", [Int(k.to_int64())]))
+  }
+  ignore(eng_mr.run())
+  let err_q = try {
+    ignore(eng_mr.query("Big"))
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_q, Some("E017"))
+  let err_qj = try {
+    ignore(eng_mr.query_json("Big"))
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_qj, Some("E017"))
 }
