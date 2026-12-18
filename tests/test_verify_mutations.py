@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import sys
 import tempfile
 import unittest
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -90,6 +90,14 @@ class TestVerifyMutationsCatalogAndLogic(unittest.TestCase):
             self.assertNotIn(b"\r\n", p.read_bytes())
 
     def test_workflow_is_strictly_workflow_dispatch_only(self) -> None:
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            if os.environ.get("CI", "").lower() == "true":
+                raise
+            self.skipTest(
+                "PyYAML not installed; run: python3 -m pip install -r requirements-dev.txt"
+            )
         wf_path = REPO_ROOT / ".github" / "workflows" / "verify-mutations.yml"
         self.assertTrue(wf_path.is_file())
         raw = wf_path.read_text(encoding="utf-8")

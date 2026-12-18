@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Repository hygiene, encoding, and secret/path leak gate for `latticelog`.
 
 Checks all `git ls-files` tracked files:
@@ -11,6 +12,9 @@ Checks all `git ls-files` tracked files:
    - Blocks leaked token prefixes (`ghp_`, `gho_`, `github_pat_`, PEM private keys)
      and host absolute paths (`<drive>:\\Users\\`, `<drive>:/Users/`).
    - Lines annotated with `# hygiene: allow` or `// hygiene: allow` are exempt.
+4. Local hook executable bit:
+   - `.githooks/pre-push` must remain mode `100755` in the Git index so Linux
+     honors `core.hooksPath` (Windows checkouts must not silently strip `+x`).
 """
 
 from __future__ import annotations
@@ -75,9 +79,31 @@ def _git_tracked_files() -> list[str]:
     return [p for p in raw.split("\0") if p]
 
 
+def _check_pre_push_executable(errors: list[str]) -> None:
+    """Ensure `.githooks/pre-push` stays executable in the Git index (`100755`)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-s", "--", ".githooks/pre-push"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=True,
+    )
+    line = proc.stdout.decode("utf-8").strip()
+    if not line:
+        errors.append("[hook-mode] .githooks/pre-push is not tracked by Git")
+        return
+    mode = line.split(None, 1)[0]
+    if mode != "100755":
+        errors.append(
+            "[hook-mode] .githooks/pre-push must be executable in the Git index "
+            f"(expected mode 100755, got {mode}); "
+            "run: git update-index --chmod=+x .githooks/pre-push"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     tracked = _git_tracked_files()
+    _check_pre_push_executable(errors)
 
     for rel in tracked:
         if rel == ".env.example":
