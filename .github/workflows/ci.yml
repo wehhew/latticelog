@@ -11,6 +11,17 @@ on:
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
+    inputs:
+      souffle_rounds:
+        description: "Random programs for souffle-diff (default 100; 500 for release)"
+        required: false
+        default: "100"
+        type: string
+      souffle_seed:
+        description: "Deterministic PRNG seed for souffle-diff"
+        required: false
+        default: "20261218"
+        type: string
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -100,10 +111,10 @@ jobs:
       - name: Run repository hygiene checks
         run: python scripts/check_repo_hygiene.py
 
-      - name: Install PyYAML & test Python suites (grok runner + SQLite CTE oracle + docs staging + CI self-audit)
+      - name: Install PyYAML & test Python suites (grok runner + SQLite CTE oracle + docs staging + CI self-audit + Stage 11 tooling)
         run: |
           python -m pip install --quiet pyyaml
-          python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py tests/test_prepare_docs_site.py tests/test_ci_self_audit.py -v
+          python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py tests/test_prepare_docs_site.py tests/test_ci_self_audit.py tests/test_souffle_diff.py tests/test_verify_mutations.py tests/test_vscode_grammar.py -v
 
   self-audit-dogfood:
     runs-on: ubuntu-latest
@@ -134,6 +145,71 @@ jobs:
           moon -C tools/ci_audit build --target js
           python scripts/ci_self_audit.py
           python -m unittest tests/test_ci_self_audit.py -v
+
+  souffle-diff:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Strict check, test, and build tools/souffle_diff JS ESM
+        run: |
+          moon -C tools/souffle_diff check --deny-warn
+          moon -C tools/souffle_diff test --target js
+          moon -C tools/souffle_diff build --target js
+
+      - name: Install official 64-bit Souffle 2.5 (.deb with SHA-512 verification)
+        run: |
+          DEB_NAME="x86_64-ubuntu-2404-souffle-2.5-Linux.deb"
+          DEB_SHA512="6b86e554f6aa5abf8a8b55d8312ae37c0957c5bd6c9edeea89246db9406f645ec5e600b84fe6636b1c163da556f0da6c3d2dad46c1083413f2fcf4f95b9ac62c"
+          curl -fsSL "https://github.com/souffle-lang/souffle/releases/download/2.5/${DEB_NAME}" -o "${DEB_NAME}"
+          echo "${DEB_SHA512}  ${DEB_NAME}" | sha512sum -c -
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "./${DEB_NAME}"
+          rm -f "${DEB_NAME}"
+          souffle --version
+
+      - name: Run 64-bit Souffle vs latticelog dual-emitter differential suite
+        env:
+          INPUT_ROUNDS: ${{ inputs.souffle_rounds }}
+          INPUT_SEED: ${{ inputs.souffle_seed }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          ROUNDS="100"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            ROUNDS="500"
+          elif [ -n "$INPUT_ROUNDS" ]; then
+            ROUNDS="$INPUT_ROUNDS"
+          fi
+          SEED="${INPUT_SEED:-20261218}"
+          python scripts/souffle_diff.py \
+            --rounds "$ROUNDS" \
+            --seed "$SEED" \
+            --dump-fail-dir souffle_failures \
+            --json-out souffle_diff_report.json
+
+      - name: Upload failing differential cases on mismatch
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: souffle-diff-failures
+          path: |
+            souffle_failures/
+            souffle_diff_report.json
+          if-no-files-found: ignore
 
   # Manual-only until upstream MoonBit RC1 `moonc-prove` fixes `unbound type symbol 'array'`
   # when exporting `ValSet[T]` (`Array[T]?`) into WhyML.
