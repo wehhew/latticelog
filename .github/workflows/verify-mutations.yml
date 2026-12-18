@@ -1,0 +1,63 @@
+name: Verify Mutations
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "MoonBit test backend target"
+        required: false
+        default: "wasm-gc"
+        type: choice
+        options:
+          - wasm-gc
+          - wasm
+          - js
+          - native
+      filter:
+        description: "Optional mutant ID/subsystem substring or glob filter"
+        required: false
+        default: ""
+        type: string
+      timeout:
+        description: "Per-command timeout in seconds"
+        required: false
+        default: "180"
+        type: string
+
+jobs:
+  verify-mutations:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run declarative directed mutation suite
+        env:
+          MUT_TARGET: ${{ inputs.target }}
+          MUT_FILTER: ${{ inputs.filter }}
+          MUT_TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          args=(--target "$MUT_TARGET" --timeout "$MUT_TIMEOUT" --json-out mutation_report.json)
+          if [ -n "$MUT_FILTER" ]; then
+            args+=(--filter "$MUT_FILTER")
+          fi
+          python scripts/verify_mutations.py "${args[@]}"
+
+      - name: Upload mutation report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-report-${{ inputs.target }}
+          path: mutation_report.json
+          if-no-files-found: ignore

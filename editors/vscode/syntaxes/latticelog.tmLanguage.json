@@ -1,0 +1,263 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "LatticeLog",
+  "scopeName": "source.latticelog",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#aggregations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#lattices-and-types"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    },
+    {
+      "include": "#relations-and-identifiers"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.latticelog",
+          "match": "//[^\\r\\n]*"
+        },
+        {
+          "name": "comment.block.latticelog",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.latticelog",
+          "begin": "\"",
+          "end": "\"|(?=[\\r\\n])",
+          "patterns": [
+            {
+              "name": "constant.character.escape.latticelog",
+              "match": "\\\\(?:[\"\\\\nrt0]|u[0-9a-fA-F]{4})"
+            },
+            {
+              "name": "invalid.illegal.escape.latticelog",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(rel|lat)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.latticelog"
+            },
+            "2": {
+              "name": "entity.name.type.relation.latticelog"
+            }
+          }
+        }
+      ]
+    },
+    "aggregations": {
+      "patterns": [
+        {
+          "match": "\\b(agg)\\s+(count_distinct|collect_set|count|sum|min|max)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "keyword.control.agg.latticelog"
+            },
+            "2": {
+              "name": "support.function.aggregate.latticelog"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.operator.membership.latticelog",
+          "match": "\\bnot\\s+in\\b"
+        },
+        {
+          "name": "keyword.control.latticelog",
+          "match": "\\b(?:rel|lat|let|agg|over|not)\\b"
+        },
+        {
+          "name": "keyword.operator.membership.latticelog",
+          "match": "\\bin\\b"
+        },
+        {
+          "name": "keyword.other.set.latticelog",
+          "match": "\\bset(?=\\s*\\[)"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.latticelog",
+          "match": "\\b(?:true|false)\\b"
+        },
+        {
+          "name": "constant.language.lattice.latticelog",
+          "match": "\\b(?:IntervalEmpty|Top)\\b"
+        }
+      ]
+    },
+    "lattices-and-types": {
+      "patterns": [
+        {
+          "name": "support.type.lattice.latticelog",
+          "match": "\\b(?:Min|Max|Flat)(?=\\s*<)"
+        },
+        {
+          "name": "support.type.lattice.latticelog",
+          "match": "\\b(?:BoolOr|BoolAnd|SetUnion)\\b"
+        },
+        {
+          "name": "support.type.primitive.latticelog",
+          "match": "\\b(?:Interval|Float|Bool|Int|Str|Set|Any)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.latticelog",
+          "match": "\\b(?:str_last_index_of|str_starts_with|iv_is_bounded|str_ends_with|str_split_set|iv_not_empty|str_contains|str_index_of|flat_unwrap|iv_contains|iv_is_empty|str_concat|intersect|is_subset|parse_int|str_lower|str_slice|str_upper|flat_add|flat_mul|flat_sub|iv_empty|iv_hi_ge|iv_lo_le|iv_point|str_trim|to_float|iv_join|iv_meet|max_val|min_val|str_len|is_top|iv_add|iv_mul|iv_sub|iv_top|to_int|to_str|iv_ge|iv_gt|iv_hi|iv_le|iv_lo|iv_lt|union|diff|flat|size|abs|iv)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.integer.min.latticelog",
+          "match": "(?<![A-Za-z0-9_)\\]])-9223372036854775808\\b"
+        },
+        {
+          "name": "constant.numeric.float.latticelog",
+          "match": "\\b[0-9]+(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.latticelog",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.entails.latticelog",
+          "match": ":-"
+        },
+        {
+          "name": "keyword.operator.comparison.latticelog",
+          "match": "==|!=|<=|>="
+        },
+        {
+          "name": "keyword.operator.logical.latticelog",
+          "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.assignment.latticelog",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.comparison.latticelog",
+          "match": "[<>]"
+        },
+        {
+          "name": "keyword.operator.arithmetic.latticelog",
+          "match": "[+\\-*/%]"
+        },
+        {
+          "name": "keyword.operator.logical.latticelog",
+          "match": "!"
+        },
+        {
+          "name": "invalid.illegal.operator.latticelog",
+          "match": "[~?]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.lattice.latticelog",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.terminator.statement.latticelog",
+          "match": "\\."
+        },
+        {
+          "name": "punctuation.separator.comma.latticelog",
+          "match": ","
+        },
+        {
+          "name": "punctuation.separator.type.latticelog",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.section.parens.latticelog",
+          "match": "[()]"
+        },
+        {
+          "name": "punctuation.section.brackets.latticelog",
+          "match": "[\\[\\]]"
+        }
+      ]
+    },
+    "relations-and-identifiers": {
+      "patterns": [
+        {
+          "name": "variable.language.wildcard.latticelog",
+          "match": "(?<![A-Za-z0-9_])_(?![A-Za-z0-9_])"
+        },
+        {
+          "name": "entity.name.function.relation.latticelog",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b(?=\\s*\\()"
+        },
+        {
+          "name": "entity.name.function.call.latticelog",
+          "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\s*\\()"
+        },
+        {
+          "name": "variable.other.latticelog",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+        }
+      ]
+    }
+  }
+}

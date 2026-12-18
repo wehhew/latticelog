@@ -1,0 +1,49 @@
+{
+  "name": "latticelog-vscode",
+  "displayName": "LatticeLog (Lattice Datalog)",
+  "description": "Zero-dependency TextMate syntax highlighting for wehhew/latticelog (.llog, .latticelog, .dl) Lattice Datalog programs.",
+  "version": "0.2.0",
+  "publisher": "wehhew",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wehhew/latticelog"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "datalog",
+    "lattice",
+    "latticelog",
+    "moonbit",
+    "static-analysis"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "latticelog",
+        "aliases": [
+          "LatticeLog",
+          "latticelog"
+        ],
+        "extensions": [
+          ".llog",
+          ".latticelog",
+          ".dl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "latticelog",
+        "scopeName": "source.latticelog",
+        "path": "./syntaxes/latticelog.tmLanguage.json"
+      }
+    ]
+  }
+}
