@@ -804,42 +804,25 @@ fn ValTable::materialize_memo_bounded(
 }
 
 ///|
-fn ValTable::materialize_bounded(
+fn ValTable::materialize_bounded_opt(
   self : ValTable,
   id : ValId,
-  memo : Map[Int32, Array[ValId]],
+  memo_slot : Ref[Map[Int32, Array[ValId]]?],
   budget : NodeBudget,
 ) -> Value raise DatalogError {
-  let t = id.tag()
-  if t == TAG_SET {
+  if id.tag() == TAG_SET {
+    let memo = match memo_slot.val {
+      Some(m) => m
+      None => {
+        let m : Map[Int32, Array[ValId]] = Map([])
+        memo_slot.val = Some(m)
+        m
+      }
+    }
     self.materialize_memo_bounded(id, memo, budget)
   } else {
     budget.charge(1, "Value materialization")
-    if t == TAG_INLINE_INT {
-      Int(unpack_inline_int(id))
-    } else if t == TAG_BIG_INT {
-      Int(self.int64s[id.payload()])
-    } else if t == TAG_FLOAT {
-      Float(self.floats[id.payload()])
-    } else if t == TAG_STR {
-      Str(self.strings[id.payload()])
-    } else if t == TAG_INTERVAL {
-      let (lo, hi) = self.interval_bounds(id)
-      Interval(lo~, hi~)
-    } else if t == TAG_EXT {
-      let e = self.exts[id.payload()]
-      Custom(tag=e.tag, payload=e.payload)
-    } else if id == val_true {
-      Bool(true)
-    } else if id == val_false {
-      Bool(false)
-    } else if id == val_interval_empty {
-      IntervalEmpty
-    } else if id == val_top {
-      Top
-    } else {
-      abort("internal invariant violated: attempted to materialize VAL_BOTTOM")
-    }
+    self.materialize(id)
   }
 }
 
@@ -1336,7 +1319,10 @@ fn BoundedStrWriter::breserve(
   add : Int32,
 ) -> Unit raise DatalogError {
   if add < 0 || add > self.cap_units - self.written {
-    raise DatalogError::resource_limit("max_string_bytes", self.max_string_bytes)
+    raise DatalogError::resource_limit(
+      "max_string_bytes",
+      self.max_string_bytes,
+    )
   }
   self.written += add
 }

@@ -542,12 +542,13 @@ fn export_proof_dag_json(
     local_map[reachable[i]] = i
   }
 
-  let memo : Map[Int32, Array[ValId]] = Map([])
-  let mat_budget = new_node_budget(MAX_MATERIALIZE_NODES)
-  let json_budget = new_node_budget(MAX_MATERIALIZE_NODES)
+  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let mat_limit = vt.materialize_node_limit()
+  let mat_budget = new_node_budget(mat_limit)
+  let json_budget = new_node_budget(mat_limit)
   let encode_vid = fn(vid : ValId) -> Json raise DatalogError {
     encode_value_json(
-      vt.materialize_bounded(vid, memo, mat_budget),
+      vt.materialize_bounded_opt(vid, memo, mat_budget),
       AsString,
       budget=json_budget,
     )

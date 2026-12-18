@@ -144,6 +144,17 @@ fn NodeBudget::charge(
 }
 
 ///|
+fn bounded_cap(len : Int32, budget : NodeBudget) -> Int32 {
+  if len <= 0 || budget.rem <= 0 {
+    0
+  } else if len < budget.rem {
+    len
+  } else {
+    budget.rem
+  }
+}
+
+///|
 const IV_FLAG_LO_NEG_INF : Byte = b'\x01'
 
 ///|
@@ -698,6 +709,15 @@ fn ValTable::set_tree_node_limit(self : ValTable) -> Int32 {
 }
 
 ///|
+fn ValTable::materialize_node_limit(self : ValTable) -> Int32 {
+  if self.max_arena_cells > MAX_MATERIALIZE_NODES {
+    self.max_arena_cells
+  } else {
+    MAX_MATERIALIZE_NODES
+  }
+}
+
+///|
 /// Interns a strictly sorted, deduplicated slice of `ValId`s into the CSR pool.
 fn ValTable::intern_sorted_set(
   self : ValTable,
@@ -944,7 +964,7 @@ fn ValTable::intern_value_depth(
         return val_empty_set
       }
       budget.charge(1, "Set")
-      let ids : Array[ValId] = Array(capacity=xs.length())
+      let ids : Array[ValId] = Array(capacity=bounded_cap(xs.length(), budget))
       for x in xs {
         if !(x is Set(_)) {
           budget.charge(1, "Set")
@@ -1047,7 +1067,7 @@ fn ValTable::lookup_value_depth(
         return Some(val_empty_set)
       }
       budget.charge(1, "Set")
-      let ids : Array[ValId] = Array(capacity=xs.length())
+      let ids : Array[ValId] = Array(capacity=bounded_cap(xs.length(), budget))
       let mut all_found = true
       for x in xs {
         if !(x is Set(_)) {
