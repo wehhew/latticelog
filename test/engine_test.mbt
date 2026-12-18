@@ -336,7 +336,8 @@ test "Blackbox 4-target deterministic output & RunStats snapshot" {
   )
   let st = eng.run()
   assert_eq(st.total_facts(), 19) // 4 Edge + 9 Dist + 3 Iv + 3 Summary
-  assert_eq(st.widening_applied(), 3)
+  // Iv(0) and Iv(2) undergo strict widening (`final != joined`); Iv(1) inherits [1, +inf] via join (no-op widen)
+  assert_eq(st.widening_applied(), 2)
   assert_eq(st.strata_evaluated(), 3) // Dist, Iv, Summary
   assert_eq(st.iterations(), 11)
   assert_eq(eng.query("Summary"), [

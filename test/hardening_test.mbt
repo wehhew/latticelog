@@ -1,0 +1,262 @@
+///|
+/// Public-API blackbox regression tests for v0.2.0 falsification hardening
+/// (runs identically across all 4 targets: wasm-gc, wasm, js, native).
+
+///|
+fn bb_nested_set(depth : Int32) -> @latticelog.Value {
+  let mut v : @latticelog.Value = Int(0L)
+  for _i = 0; _i < depth; _i = _i + 1 {
+    v = Set([v])
+  }
+  v
+}
+
+///|
+test "hardening bb: P0-1 left-deep binary chain & deep let/rel chains never overflow stack" {
+  let sb = StringBuilder()
+  sb.write_string("rel A(x: Int). A(1")
+  for _i = 0; _i < 15000; _i = _i + 1 {
+    sb.write_string("+1")
+  }
+  sb.write_string(").")
+  let err = try {
+    ignore(@latticelog.validate_program(sb.to_string()))
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err, Some("E001"))
+
+  // 500-hop relation chain + 500-hop let chain run cleanly via iterative DFS
+  let rel_sb = StringBuilder()
+  rel_sb.write_string("rel R0(x: Int). R0(1).\n")
+  for i = 1; i < 500; i = i + 1 {
+    rel_sb.write_string("rel R\{i}(x: Int).\nR\{i}(x) :- R\{i - 1}(x).\n")
+  }
+  let eng = @latticelog.Engine::new()
+  eng.load_program(rel_sb.to_string())
+  ignore(eng.run())
+  assert_eq(eng.query("R499"), [[Int(1L)]])
+}
+
+///|
+test "hardening bb: P0-2 exponential Set DAG blocked at intern time protecting RowView::to_values()" {
+  let dsl =
+    #|rel Dag(i: Int, s: Set).
+    #|Dag(0, set[0]).
+    #|Dag(i + 1, set[prev, set[prev, i]]) :- Dag(i, prev), i < 24.
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=100,
+      max_arena_cells=1000,
+      max_string_bytes=1024,
+      max_iterations=100,
+    ),
+  )
+  eng.load_program(dsl)
+  let err = try {
+    ignore(eng.run())
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err, Some("E017"))
+  assert_true(eng.is_aborted())
+  eng.clear_derived()
+  assert_false(eng.is_aborted())
+
+  // Valid small nested Set materializes safely via RowView::to_values()
+  let eng_ok = @latticelog.Engine::new()
+  eng_ok.load_program(
+    "rel Dag(i: Int, s: Set). Dag(0, set[0]). Dag(i + 1, set[prev, set[prev, i]]) :- Dag(i, prev), i < 5.",
+  )
+  ignore(eng_ok.run())
+  let mut rows_seen = 0
+  let mut all_width2 = true
+  eng_ok.query_rows("Dag", rv => {
+    let vs = rv.to_values()
+    if vs.length() != 2 {
+      all_width2 = false
+    }
+    rows_seen += 1
+  })
+  assert_true(all_width2)
+  assert_eq(rows_seen, 6)
+}
+
+///|
+test "hardening bb: P0-3 ShredRule DAG & P1-4 optional parent skips children" {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(max_facts=10),
+  )
+  let mut r = @latticelog.ShredRule::new()
+  for _i = 0; _i < 28; _i = _i + 1 {
+    r = @latticelog.ShredRule::new(children=[r, r])
+  }
+  let err = try {
+    ignore(
+      eng.load_json_shred(Json::object(Map([])), @latticelog.ShredSpec::new([r])),
+    )
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err, Some("E015"))
+
+  let eng2 = @latticelog.Engine::new()
+  eng2.load_program("rel Parent(idx: Int, a: Int). rel Child(idx: Int, tag: Str).")
+  let spec = @latticelog.ShredSpec::new([
+    @latticelog.ShredRule::new(
+      path=[EachElemIndexed("i")],
+      rel="Parent",
+      cols=[Ctx("i"), Field("a")],
+      optional=true,
+      children=[
+        @latticelog.ShredRule::new(rel="Child", cols=[
+          Ctx("i"),
+          Const(Str("emitted")),
+        ]),
+      ],
+    ),
+  ])
+  ignore(eng2.load_json_str_shred("[null, {\"a\": 1}]", spec))
+  assert_eq(eng2.query("Parent"), [[Int(1L), Int(1L)]])
+  assert_eq(eng2.query("Child"), [[Int(1L), Str("emitted")]])
+}
+
+///|
+test "hardening bb: P0-4 Tier-0 LitSet not hoisted before guard" {
+  let s64 = bb_nested_set(64)
+  for dsl in [
+    "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, let s2 = set[s].",
+    "rel Data(k: Int, v: Int, s: Set). rel Out(k: Int). Out(k) :- Data(k, v, s), v < 10, set[s] == set[].",
+  ] {
+    let eng = @latticelog.Engine::new()
+    eng.load_program(dsl)
+    ignore(eng.add_fact("Data", [Int(1L), Int(5000L), s64]))
+    ignore(eng.run())
+    assert_eq(eng.query("Out"), [])
+  }
+}
+
+///|
+test "hardening bb: P1-1 lone surrogate JSON stringify & P1-2/P1-3 Float round-trip & E014" {
+  // P1-1: lone surrogate query_json/explain stringify cleanly on all 4 targets
+  let eng_s = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  eng_s.load_program(
+    (
+      #|rel Raw(s: Str).
+      #|rel Bad(s: Str).
+      #|Raw("a😀b").
+      #|Bad(str_concat("\"", str_slice(s, 2, 3))) :- Raw(s).
+    ),
+  )
+  ignore(eng_s.run())
+  let qj_str = eng_s.query_json("Bad").stringify()
+  assert_true(qj_str.contains("\u{FFFD}"))
+  let rows = eng_s.query("Bad")
+  let dag_str = eng_s.explain("Bad", [rows[0][0]]).unwrap().stringify()
+  assert_true(dag_str.contains("\u{FFFD}"))
+
+  // P1-2: Any & Set column Float(1.0) lossless round-trip (both in-memory and text)
+  let eng_f = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  eng_f.load_program("rel R(k: Any). rel RS(s: Set).")
+  ignore(eng_f.load_json_str_rows("R", "[{\"k\": 1.0}]"))
+  ignore(eng_f.load_json_str_rows("RS", "[{\"s\": [1.0, 1]}]"))
+  ignore(eng_f.run())
+  guard eng_f.query_json("R") is Array(rarr) else { abort("expected array") }
+  assert_true(eng_f.explain_json("R", rarr[0]) is Some(_))
+  assert_true(eng_f.explain_json_str("R", rarr[0].stringify()) is Some(_))
+  assert_eq(eng_f.load_json_rows("R", Json::array(rarr)), 0)
+  assert_eq(eng_f.load_json_str_rows("R", Json::array(rarr).stringify()), 0)
+
+  let eng_f_txt = eng_f.fork()
+  assert_true(eng_f.retract_key_json("R", rarr[0]))
+  assert_true(eng_f_txt.retract_key_json_str("R", rarr[0].stringify()))
+
+  let rs_json = eng_f.query_json("RS", int_encoding=AsNumber)
+  let eng_rs = @latticelog.Engine::new()
+  eng_rs.load_program("rel RS(s: Set).")
+  assert_eq(eng_rs.load_json_str_rows("RS", rs_json.stringify()), 1)
+  assert_eq(eng_rs.query("RS"), eng_f.query("RS"))
+
+  // P1-3: repr=None 2^53 rejected with E014 in Any & load_json_doc
+  let bad_num = Json::number(9007199254740992.0)
+  let obj : Map[String, Json] = Map([])
+  obj["k"] = bad_num
+  let eng_p = @latticelog.Engine::new()
+  eng_p.load_program("rel R(k: Any).")
+  let err_any = try {
+    ignore(eng_p.load_json_rows("R", Json::array([Json::object(obj)])))
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_any, Some("E014"))
+  let err_doc = try {
+    ignore(eng_p.load_json_doc(Json::object(obj)))
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_doc, Some("E014"))
+}
+
+///|
+test "hardening bb: F1_B1 E006 Flat<Any>, P2 F3_2 telemetry, P3 F6_4d/F6_7a" {
+  // F1_B1
+  let err_f1 = try {
+    ignore(
+      @latticelog.validate_program(
+        (
+          #|lat A(k: Int; v: Flat<Any>).
+          #|lat C(k: Int; v: Flat<Int>).
+          #|C(1; flat_mul(a, 0)) :- A(1; a).
+          #|A(1; c) :- C(1; c).
+        ),
+      ),
+    )
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_f1, Some("E006"))
+
+  // P2 F3_2
+  let eng_w = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      widen_delay=1,
+      widen_thresholds=[2L, 3L, 4L],
+      narrow_iterations=4,
+      enable_provenance=true,
+    ),
+  )
+  eng_w.load_program(
+    (
+      #|lat Loop(k: Str; r: Interval).
+      #|Loop("i"; iv(0, 0)).
+      #|Loop("i"; iv_add(iv_meet(r, iv_le(3)), iv(1, 1))) :- Loop("i"; r).
+    ),
+  )
+  let st_w = eng_w.run()
+  assert_eq(st_w.widening_applied(), 0)
+
+  // P3 F6_4d
+  let eng_lz = @latticelog.Engine::new()
+  eng_lz.load_program("rel A(x: Int). A(-09223372036854775808).")
+  ignore(eng_lz.run())
+  assert_eq(eng_lz.query("A"), [[Int(-9223372036854775808L)]])
+
+  // P3 F6_7a
+  let err_u = try {
+    ignore(@latticelog.validate_program("rel _(x: Int). _(1)."))
+    None
+  } catch {
+    e => Some(e.code())
+  }
+  assert_eq(err_u, Some("E001"))
+}

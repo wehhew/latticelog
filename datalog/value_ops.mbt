@@ -761,6 +761,103 @@ fn ValTable::sorted_set_semantic_memo(
 }
 
 ///|
+fn ValTable::materialize_memo_bounded(
+  self : ValTable,
+  id : ValId,
+  memo : Map[Int32, Array[ValId]],
+  budget : NodeBudget,
+) -> Value raise DatalogError {
+  budget.charge(1, "Value materialization")
+  let t = id.tag()
+  if t == TAG_INLINE_INT {
+    Int(unpack_inline_int(id))
+  } else if t == TAG_BIG_INT {
+    Int(self.int64s[id.payload()])
+  } else if t == TAG_FLOAT {
+    Float(self.floats[id.payload()])
+  } else if t == TAG_STR {
+    Str(self.strings[id.payload()])
+  } else if t == TAG_SET {
+    let sorted = self.sorted_set_semantic_memo(id, memo)
+    let out : Array[Value] = Array(capacity=sorted.length())
+    for x in sorted {
+      out.push(self.materialize_memo_bounded(x, memo, budget))
+    }
+    Set(out)
+  } else if t == TAG_INTERVAL {
+    let (lo, hi) = self.interval_bounds(id)
+    Interval(lo~, hi~)
+  } else if t == TAG_EXT {
+    let e = self.exts[id.payload()]
+    Custom(tag=e.tag, payload=e.payload)
+  } else if id == val_true {
+    Bool(true)
+  } else if id == val_false {
+    Bool(false)
+  } else if id == val_interval_empty {
+    IntervalEmpty
+  } else if id == val_top {
+    Top
+  } else {
+    abort("internal invariant violated: attempted to materialize VAL_BOTTOM")
+  }
+}
+
+///|
+fn ValTable::materialize_bounded(
+  self : ValTable,
+  id : ValId,
+  memo : Map[Int32, Array[ValId]],
+  budget : NodeBudget,
+) -> Value raise DatalogError {
+  let t = id.tag()
+  if t == TAG_SET {
+    self.materialize_memo_bounded(id, memo, budget)
+  } else {
+    budget.charge(1, "Value materialization")
+    if t == TAG_INLINE_INT {
+      Int(unpack_inline_int(id))
+    } else if t == TAG_BIG_INT {
+      Int(self.int64s[id.payload()])
+    } else if t == TAG_FLOAT {
+      Float(self.floats[id.payload()])
+    } else if t == TAG_STR {
+      Str(self.strings[id.payload()])
+    } else if t == TAG_INTERVAL {
+      let (lo, hi) = self.interval_bounds(id)
+      Interval(lo~, hi~)
+    } else if t == TAG_EXT {
+      let e = self.exts[id.payload()]
+      Custom(tag=e.tag, payload=e.payload)
+    } else if id == val_true {
+      Bool(true)
+    } else if id == val_false {
+      Bool(false)
+    } else if id == val_interval_empty {
+      IntervalEmpty
+    } else if id == val_top {
+      Top
+    } else {
+      abort("internal invariant violated: attempted to materialize VAL_BOTTOM")
+    }
+  }
+}
+
+///|
+fn ValTable::materialize_checked(
+  self : ValTable,
+  id : ValId,
+) -> Value raise DatalogError {
+  if id.tag() == TAG_SET {
+    let memo : Map[Int32, Array[ValId]] = Map([])
+    let budget = new_node_budget(MAX_SET_TREE_NODES)
+    self.materialize_memo_bounded(id, memo, budget)
+  } else {
+    self.materialize(id)
+  }
+}
+
+///|
 fn ValTable::materialize_memo(
   self : ValTable,
   id : ValId,

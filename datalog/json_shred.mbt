@@ -27,6 +27,12 @@ const MAX_SHRED_EXPR_DEPTH : Int32 = 64
 const MAX_SHRED_EXPR_NODES : Int32 = 4096
 
 ///|
+const MAX_SHRED_RULE_DEPTH : Int32 = 64
+
+///|
+const MAX_SHRED_RULE_NODES : Int32 = 4096
+
+///|
 /// Three-way evaluation outcome distinguishing a present non-null value,
 /// a fallback-eligible missing/null branch (`BranchMiss`), and a structural
 /// `cur == Null` mismatch under `Field`/`Path` (`SkipRule`, which aborts all
@@ -219,12 +225,19 @@ fn intern_bound_for_lat(
 }
 
 ///|
-/// Iterative validator for `ShredExpr::Const(v)` enforcing finite floats and `MAX_SET_DEPTH`.
+/// Iterative validator for `ShredExpr::Const(v)` enforcing finite floats,
+/// `MAX_SET_DEPTH`, and `MAX_SET_TREE_NODES`.
 fn validate_shred_const_value(root : Value) -> Unit raise DatalogError {
   let stack : Array[(Array[Value], Int32)] = []
+  let budget = new_node_budget(MAX_SET_TREE_NODES)
   match root {
     Float(d) => ignore(canon_float(d))
-    Set(xs) => stack.push((xs, 0))
+    Set(xs) => {
+      if xs.length() > 0 {
+        budget.charge(1, "ShredExpr::Const Set")
+      }
+      stack.push((xs, 0))
+    }
     _ => return
   }
   while stack.length() > 0 {
@@ -233,6 +246,7 @@ fn validate_shred_const_value(root : Value) -> Unit raise DatalogError {
     if pos < elems.length() {
       let elem = elems[pos]
       stack[top] = (elems, pos + 1)
+      budget.charge(1, "ShredExpr::Const Set")
       match elem {
         Float(d) => ignore(canon_float(d))
         Set(sub) => {
@@ -327,13 +341,33 @@ fn Engine::validate_shred_spec(
       "ShredSpec `max_depth` must be positive (got \{spec.max_depth})",
     )
   }
-  let work : Array[(ShredRule, Map[String, Bool])] = []
+  if spec.rules.length() > MAX_SHRED_RULE_NODES {
+    raise DatalogError::make(
+      DecodeError,
+      "ShredSpec expanded rule count exceeded limit (\{MAX_SHRED_RULE_NODES})",
+    )
+  }
+  let work : Array[(ShredRule, Map[String, Bool], Int32)] = []
   let empty_env : Map[String, Bool] = Map([])
   for i = spec.rules.length() - 1; i >= 0; i = i - 1 {
-    work.push((spec.rules[i], empty_env))
+    work.push((spec.rules[i], empty_env, 0))
   }
+  let mut rule_nodes = 0
   while work.length() > 0 {
-    let (rule, parent_env) = work.pop().unwrap()
+    let (rule, parent_env, depth) = work.pop().unwrap()
+    rule_nodes += 1
+    if rule_nodes > MAX_SHRED_RULE_NODES {
+      raise DatalogError::make(
+        DecodeError,
+        "ShredSpec expanded rule count exceeded limit (\{MAX_SHRED_RULE_NODES})",
+      )
+    }
+    if depth > MAX_SHRED_RULE_DEPTH {
+      raise DatalogError::make(
+        DecodeError,
+        "ShredSpec rule nesting depth exceeded limit (\{MAX_SHRED_RULE_DEPTH})",
+      )
+    }
     let env : Map[String, Bool] = Map([])
     parent_env.each((k, v) => env[k] = v)
     for st in rule.path {
@@ -374,8 +408,22 @@ fn Engine::validate_shred_spec(
         }
       }
     }
-    for i = rule.children.length() - 1; i >= 0; i = i - 1 {
-      work.push((rule.children[i], env))
+    if rule.children.length() > 0 {
+      if depth >= MAX_SHRED_RULE_DEPTH {
+        raise DatalogError::make(
+          DecodeError,
+          "ShredSpec rule nesting depth exceeded limit (\{MAX_SHRED_RULE_DEPTH})",
+        )
+      }
+      if rule.children.length() > MAX_SHRED_RULE_NODES - rule_nodes - work.length() {
+        raise DatalogError::make(
+          DecodeError,
+          "ShredSpec expanded rule count exceeded limit (\{MAX_SHRED_RULE_NODES})",
+        )
+      }
+      for i = rule.children.length() - 1; i >= 0; i = i - 1 {
+        work.push((rule.children[i], env, depth + 1))
+      }
     }
   }
 }
@@ -404,6 +452,42 @@ pub fn Engine::load_json_shred(
   let batch : Array[(Int32, Array[ValId])] = []
   let ctx : Array[(String, BoundVal)] = []
   let work : Array[ShredWork] = []
+  let max_shred_steps = if self.config.max_arena_cells > 1_000_000 {
+    self.config.max_arena_cells
+  } else if self.config.max_arena_cells * 4 > 4096 {
+    self.config.max_arena_cells * 4
+  } else {
+    4096
+  }
+  let rid_to_slot : Map[Int32, Int32] = Map([])
+  let seen_edb : Array[StagedTable] = []
+  let seen_pks : Array[StagedTable] = []
+  let get_shred_slot = fn(rid : Int32) -> Int32 {
+    match rid_to_slot.get(rid) {
+      Some(slot) => slot
+      None => {
+        let slot = seen_edb.length()
+        rid_to_slot[rid] = slot
+        let tbl = self.tables[rid]
+        let w = tbl.cols.length()
+        seen_edb.push({
+          rel_id: rid,
+          key_arity: w,
+          total_cols: w,
+          lat_kind: None,
+          data: [],
+          row_count: 0,
+          proofs: [],
+          slots: [],
+          mask: -1,
+        })
+        seen_pks.push(new_staged_table(tbl))
+        slot
+      }
+    }
+  }
+  let mut shred_steps = 0
+  let mut est_new_pks = 0
   for i = spec.rules.length() - 1; i >= 0; i = i - 1 {
     work.push(StepNode(spec.rules[i], 0, doc, 0))
   }
@@ -416,6 +500,13 @@ pub fn Engine::load_json_shred(
           ignore(ctx.pop())
         }
       StepNode(rule, step_idx, cur, depth) => {
+        shred_steps += 1
+        if shred_steps > max_shred_steps {
+          raise DatalogError::resource_limit(
+            "max_arena_cells",
+            self.config.max_arena_cells,
+          )
+        }
         if depth > spec.max_depth {
           raise DatalogError::make(
             InvalidJson,
@@ -477,10 +568,17 @@ pub fn Engine::load_json_shred(
               }
             EachElem =>
               match cur {
-                Array(arr) =>
+                Array(arr) => {
+                  if arr.length() > max_shred_steps - work.length() {
+                    raise DatalogError::resource_limit(
+                      "max_arena_cells",
+                      self.config.max_arena_cells,
+                    )
+                  }
                   for i = arr.length() - 1; i >= 0; i = i - 1 {
                     work.push(StepNode(rule, step_idx + 1, arr[i], depth + 1))
                   }
+                }
                 Null if rule.optional => ()
                 _ =>
                   raise DatalogError::make(
@@ -491,6 +589,12 @@ pub fn Engine::load_json_shred(
             EachElemIndexed(var_name) =>
               match cur {
                 Array(arr) => {
+                  if arr.length() > (max_shred_steps - work.length()) / 3 {
+                    raise DatalogError::resource_limit(
+                      "max_arena_cells",
+                      self.config.max_arena_cells,
+                    )
+                  }
                   let base_ctx = ctx.length()
                   for i = arr.length() - 1; i >= 0; i = i - 1 {
                     work.push(PopCtx(base_ctx))
@@ -508,6 +612,12 @@ pub fn Engine::load_json_shred(
             EachEntry(var_name) =>
               match cur {
                 Object(m) => {
+                  if m.length() > (max_shred_steps - work.length()) / 3 {
+                    raise DatalogError::resource_limit(
+                      "max_arena_cells",
+                      self.config.max_arena_cells,
+                    )
+                  }
                   let keys : Array[String] = Array(capacity=m.length())
                   m.each((k, _) => keys.push(k))
                   keys.sort_by((a, b) => a.lexical_compare(b))
@@ -572,11 +682,58 @@ pub fn Engine::load_json_shred(
                 None => row_skipped = true
               }
             }
-            if !row_skipped {
+            if row_skipped {
+              while ctx.length() > saved_ctx {
+                ignore(ctx.pop())
+              }
+              continue
+            }
+            let slot = get_shred_slot(rid)
+            let row_fixed = FixedArray::makei(row.length(), i => row[i])
+            if seen_edb[slot].find_key(row_fixed) < 0 {
+              seen_edb[slot].insert_new(
+                row_fixed,
+                -1,
+                false,
+                self.idx_budget.max_entries,
+              )
+              let tbl = self.tables[rid]
+              let s = self.compiled.unwrap().checked.rel_stratum[rid]
+              let will_live = tbl.edb is None ||
+                (!self.strata[s].needs_recompute && !self.stratum_has_widen[s])
+              if will_live &&
+                tbl.pk_lookup_vals(row) < 0 &&
+                seen_pks[slot].find_key(row_fixed) < 0 {
+                seen_pks[slot].insert_new(
+                  row_fixed,
+                  -1,
+                  false,
+                  self.idx_budget.max_entries,
+                )
+                est_new_pks += 1
+                if self.total_facts + est_new_pks > self.config.max_facts {
+                  raise DatalogError::resource_limit(
+                    "max_facts",
+                    self.config.max_facts,
+                  )
+                }
+              }
+              if batch.length() >= self.config.max_arena_cells {
+                raise DatalogError::resource_limit(
+                  "max_arena_cells",
+                  self.config.max_arena_cells,
+                )
+              }
               batch.push((rid, row))
             }
           }
           if rule.children.length() > 0 {
+            if rule.children.length() + 1 > max_shred_steps - work.length() {
+              raise DatalogError::resource_limit(
+                "max_arena_cells",
+                self.config.max_arena_cells,
+              )
+            }
             work.push(PopCtx(saved_ctx))
             for i = rule.children.length() - 1; i >= 0; i = i - 1 {
               work.push(StepNode(rule.children[i], 0, cur, depth + 1))

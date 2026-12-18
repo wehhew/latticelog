@@ -919,10 +919,18 @@ pub fn Engine::query(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Array[Value]] = Array(capacity=tids.length())
+  let memo : Map[Int32, Array[ValId]] = Map([])
+  let budget = new_node_budget(MAX_MATERIALIZE_NODES)
   for tid in tids {
     let row : Array[Value] = Array(capacity=tbl.cols.length())
     for c = 0; c < tbl.cols.length(); c = c + 1 {
-      row.push(self.vt.materialize(tbl.cols.unsafe_get(c).get(tid)))
+      row.push(
+        self.vt.materialize_bounded(
+          tbl.cols.unsafe_get(c).get(tid),
+          memo,
+          budget,
+        ),
+      )
     }
     out.push(row)
   }

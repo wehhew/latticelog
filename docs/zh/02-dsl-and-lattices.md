@@ -73,7 +73,7 @@ Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str
 | `BoolOr` | `Bool` | `false` 可升为 `true`（`\|\|`） | “存在一条路径可达”、污点/告警标记 | 裸用 `b`、`b == true`、`\|\|`、`&&` |
 | `BoolAnd` | `Bool` | `true` 可降为 `false`（`&&`） | “所有路径都满足校验” | `!b`、`b == false`、`&&`、`\|\|`（循环里裸用 `b` **不安全**！） |
 | `SetUnion` | `Set` | 集合只增不减（`union`） | 可达节点、指针指向集、合并角色权限 | `x in s`、`is_subset(disc, s)`、`union`、`intersect`、`diff(s, disc)`、`size(s)`（`Mono(MaxInt)`） |
-| `Flat<T>` | `T` + `Top` | 同值保持，不同值冲突变 `Top` | 常量传播、配置冲突检测 | `is_top(c)`、`c == Top`、`flat_add`、`flat_sub`、`flat_mul` |
+| `Flat<T>` | `T` + `Top` | 同值保持，不同值冲突变 `Top` | 常量传播、配置冲突检测 | `is_top(c)`、`c == Top`、`flat_add`、`flat_sub`、`flat_mul`（循环内仅限数值型 `Flat<Int>` / `Flat<Float>`） |
 | `Interval` | `Interval` | 外包区间只扩不缩（外包 + 防死循环截断） | 变量取值范围、循环边界、SLA 耗时区间 | `iv_add`、`iv_sub`、`iv_mul`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` |
 | `CustomName` | 用户 `Value` | 通过 `Engine::register_lattice` 注册 | 自定义阈值截断区间、安全密级、版本向量 | 注册时声明了 `is_monotone=true` 的自定义函数 |
 
@@ -82,7 +82,7 @@ Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str
 1. **`IntervalEmpty` 不等于“缺键”（`VAL_BOTTOM`）**：缺键表示“这条主键还没算到”（正向匹配直接忽略）。`IntervalEmpty` 则是表里真实存下来的一行，意思是“已经算过了，确定区间为空”（序关系 `Bottom < IntervalEmpty < [lo, hi]`）。`IntervalEmpty` 和 `[1, 5]` 合并会得到 `[1, 5]`；拿它做 `iv_add`、`iv_sub`、`iv_mul` 结果仍是 `IntervalEmpty`。
 2. **`flat_mul(Top, 0) == 0`**：不管 `0`（或 `0.0`）在左边还是右边，和 `Top` 相乘都直接得 `0`（或 `0.0`），避免未知分支污染整个表达式。但类型检查在零吸收**之前**执行，所以 `flat_mul("oops", 0)` 依然会报 `E004`。
 3. **干净的浮点数（`-0.0 -> +0.0`，拒绝 `NaN`/`±Infinity`）**：所有浮点字面量、算术结果以及 `Min<Float>`、`Max<Float>` 都会把 `-0.0` 归一成 `+0.0`，并拒绝 `NaN` 和 `±Infinity`（报 `FloatNonFinite` / `E012`），保证四端逐比特一致。
-4. **防死循环截断（加宽，`widen_delay`）**：通过 `EngineConfig::new(widen_delay=k)` 配置（默认 `3`）。在递归循环里，主键首次插入时更新计数 `upgrades = 0`；前 `k` 次严格更新都按正常 `join` 合并，第 `k + 1` 次更新还没停下来时，引擎会调用 `widen(old, joined)`（第二个参数固定传 `joined = join(old, candidate)`），把还在涨的边界直接放宽到 `-∞` 或 `+∞`，保证循环必然停机。比如 `widen_delay=2` 时，`[0,0] -> [0,1] -> [0,2] -> [0,3]` 会在第 3 次更新直接放宽到 `[0, +inf]`。因为加宽（Cousot widening）在不同增量轮次间不满足结合律，包含可加宽格的递归阶段只要上游数据有变动，引擎就会自动对该阶段及其下游整层重算，确保“增量更新”和“全量重跑”结果绝对一致（`incremental == fresh`）。
+4. **防死循环截断（加宽 `widen_delay` / 阈值加宽）与有界窄化（`narrow_iterations`）**：通过 `EngineConfig::new(widen_delay=k, widen_thresholds=..., narrow_iterations=n)` 配置（默认 `3`、`[]`、`0`）。在递归循环里，主键首次插入时更新计数 `upgrades = 0`；前 `k` 次严格更新都按正常 `join` 合并，第 `k + 1` 次更新还没停下来时，引擎会调用 `widen(old, joined)`（第二个参数固定传 `joined = join(old, candidate)`），把还在涨的边界跳到下一个阈值或直接放宽到 `-∞`/`+∞`，保证循环必然停机（`RunStats::widening_applied()` 仅统计真实发生跳变的 `widen(old, joined) != joined` 次数）。当 `narrow_iterations > 0` 且本层确实触发过加宽时，引擎会再执行至多 `n` 轮下降窄化，以收紧可窄化格（`Interval` 或带 `narrow` 回调的自定义格）并严格保持健全的 Tarski 后不动点 $T_P(I^*) \sqsubseteq I^*$（若同一 SCC 同时混有可窄化格与不可窄化的普通 `rel`/其他格表，窄化只收紧可窄化格表，不回滚重算同 SCC 内的非窄化表）。因为加宽（Cousot widening）在不同增量轮次间不满足结合律，包含可加宽格的递归阶段只要上游数据有变动，引擎就会自动对该阶段及其下游整层重算，确保“增量更新”和“全量重跑”结果绝对一致（`incremental == fresh`）。
 
 ---
 

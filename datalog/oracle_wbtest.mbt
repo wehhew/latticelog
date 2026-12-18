@@ -2315,14 +2315,7 @@ fn oracle_expr_can_error(expr : Expr) -> Bool {
     | LitIntervalEmpty(_)
     | Var(_) => false
     LitFloat(d, _) => !d.is_finite()
-    LitSet(xs, _) => {
-      for x in xs {
-        if oracle_expr_can_error(x) {
-          return true
-        }
-      }
-      false
-    }
+    LitSet(_, _) => true
     Unary(Not, inner, _) => !oracle_expr_is_guaranteed_bool(inner)
     Unary(Neg, _, _) => true
     Binary(Eq | Ne, l, r, _) =>
@@ -2936,16 +2929,14 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
                           self.custom_lattices,
                           self.widen_thresholds,
                         ) {
-                        Some(w) => {
-                          self.stats.widening_applied += 1
-                          w
-                        }
+                        Some(w) => w
                         None => joined
                       }
                     } else {
                       joined
                     }
                     if oracle_compare_value(next_val, joined) != 0 {
+                      self.stats.widening_applied += 1
                       stratum_widened += 1
                     }
                     self.tables[rid].lat_rows[k_enc] = (keys, next_val, next_up)

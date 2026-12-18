@@ -210,7 +210,7 @@ Enable via `EngineConfig::new(enable_provenance=true)` (default `false` has zero
 All string-based JSON loaders parse via `@json.parse(..., preserve_number_repr=true)` and decode integers using an exact RFC 8259 integer parser (preserving `±(2^53 + 1)` .. `INT64_MIN`/`INT64_MAX`, rejecting fractional/overflow inputs with `JsonPrecisionError`, and rejecting `NaN`/`±Inf` with `FloatNonFinite`).
 
 1. **Structured rows (`load_json_str_rows` / `query_json` / `query_typed`)**:
-   - `query_json` & `query_typed` default to `int_encoding=AsString` (lossless `Int64`, matching MoonBit RC1 `Int64::from_json`).
+   - `query_json` & `query_typed` default to `int_encoding=AsString` (lossless `Int64`, matching MoonBit RC1 `Int64::from_json`), emit explicit decimal/exponent `repr` on `Float` values (e.g. `1.0`) for lossless `Any`/`Set` round-trips, and sanitize any unpaired UTF-16 surrogate code units to `U+FFFD` so `.stringify()` never panics across all 4 targets (use `RowView::get_str` or `Engine::query` for lossless raw UTF-16 lone surrogates).
    - Pass `col_encodings` for structs mixing `Int32` (`AsNumber`, checked within `±(2^53 - 1)`) and `Int64` (`AsString`):
 
 ```moonbit
@@ -242,7 +242,7 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 - **Atomic load/ingest**: failures in `load_program`, `add_fact`, `load_json_*` roll back `ValTable` cleanly without setting `aborted`.
 - **Runtime transaction lock**: arithmetic faults (`/ 0`, `% 0`, `INT64_MIN / -1`, overflow, `NaN`/`±Inf`) or budget hits inside `run()` set `engine.is_aborted() == true`; remove offending EDB facts via `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str` (all read-only on `ValTable` and permitted while aborted) and call `clear_derived()` to unlock and re-run cleanly.
 - **Isolated What-If branching (`v0.1.1`)**: `Engine::fork()` deep-copies all mutable tables, hash-consing pools, indexes, strata, proof nodes, and registries (raising `EngineAborted` if aborted), enabling concurrent/speculative `retract_key_json` + `run()` simulations without mutating the parent engine.
-- **Incremental & widening contract**: non-widening strata perform true semi-naive incremental updates on `add_fact` and skip unaffected lower strata (`RunStats::strata_evaluated()`). Because Cousot widening is not associative across incremental rounds, widenable recursive strata (`Interval` or custom `widen`) automatically recompute the stratum and its downstream closure on upstream changes to guarantee exact equivalence `e0 + add_fact -> e1 == fresh(E0 ∪ E1)`.
+- **Incremental, narrowing & E006 contract**: non-widening strata perform true semi-naive incremental updates on `add_fact` and skip unaffected lower strata (`RunStats::strata_evaluated()`). Widenable recursive strata (`Interval` or custom `widen`) automatically recompute the stratum and its downstream closure on upstream changes (`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`); when `narrow_iterations > 0`, bounded narrowing refines narrowable lattices while preserving a sound Tarski post-fixpoint $T_P(I^*) \sqsubseteq I^*$ without recomputing non-narrowable same-SCC relations. `E006` guarantees evaluation-order confluence over the error-free value domain (and blocks same-SCC `Flat<Any>` in `flat_add`/`flat_sub`/`flat_mul`); fail-fast runtime faults (`E010`/`E011`) abort immediately on first encounter.
 
 ---
 

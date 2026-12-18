@@ -1073,7 +1073,7 @@ fn Engine::commit_staged_round(
               let final_v = if is_rec &&
                 tbl.has_widen &&
                 next_up > self.config.widen_delay {
-                let w = lattice_widen_vid(
+                lattice_widen_vid(
                   lk,
                   old_v,
                   joined,
@@ -1081,13 +1081,12 @@ fn Engine::commit_staged_round(
                   self.custom_lattices,
                   self.config.widen_thresholds,
                 )
-                self.last_widening += 1
-                w
               } else {
                 joined
               }
               let was_widened = final_v != joined
               if was_widened {
+                self.last_widening += 1
                 round_widened += 1
               }
               let new_pid = if tbl.has_proofs {

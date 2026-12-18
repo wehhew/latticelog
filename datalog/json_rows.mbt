@@ -154,11 +154,22 @@ pub fn Engine::query_json(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Json] = Array(capacity=tids.length())
+  let memo : Map[Int32, Array[ValId]] = Map([])
+  let mat_budget = new_node_budget(MAX_MATERIALIZE_NODES)
+  let json_budget = new_node_budget(MAX_MATERIALIZE_NODES)
   for tid in tids {
     let obj : Map[String, Json] = Map([])
     for c = 0; c < tbl.cols.length(); c = c + 1 {
-      let v = self.vt.materialize(tbl.cols.unsafe_get(c).get(tid))
-      obj[names[c]] = encode_value_json(v, encs.unsafe_get(c))
+      let v = self.vt.materialize_bounded(
+        tbl.cols.unsafe_get(c).get(tid),
+        memo,
+        mat_budget,
+      )
+      obj[names[c]] = encode_value_json(
+        v,
+        encs.unsafe_get(c),
+        budget=json_budget,
+      )
     }
     out.push(Json::object(obj))
   }
@@ -184,12 +195,23 @@ pub fn[T : @json.FromJson] Engine::query_typed(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[T] = Array(capacity=tids.length())
+  let memo : Map[Int32, Array[ValId]] = Map([])
+  let mat_budget = new_node_budget(MAX_MATERIALIZE_NODES)
+  let json_budget = new_node_budget(MAX_MATERIALIZE_NODES)
   for row_idx = 0; row_idx < tids.length(); row_idx = row_idx + 1 {
     let tid = tids[row_idx]
     let obj : Map[String, Json] = Map([])
     for c = 0; c < tbl.cols.length(); c = c + 1 {
-      let v = self.vt.materialize(tbl.cols.unsafe_get(c).get(tid))
-      obj[names[c]] = encode_value_json(v, encs.unsafe_get(c))
+      let v = self.vt.materialize_bounded(
+        tbl.cols.unsafe_get(c).get(tid),
+        memo,
+        mat_budget,
+      )
+      obj[names[c]] = encode_value_json(
+        v,
+        encs.unsafe_get(c),
+        budget=json_budget,
+      )
     }
     let row_json = Json::object(obj)
     let decoded : T = @json.from_json(row_json) catch {
@@ -343,9 +365,14 @@ pub fn Engine::load_json_doc(
         }
       Number(d, repr=None) => {
         let cf = canon_float(d)
-        if cf >= MIN_SAFE_JSON_F64 &&
-          cf <= MAX_SAFE_JSON_F64 &&
-          cf == cf.trunc() {
+        if cf == cf.trunc() {
+          if cf < MIN_SAFE_JSON_F64 || cf > MAX_SAFE_JSON_F64 {
+            raise DatalogError::make(
+              JsonPrecisionError,
+              "pre-parsed JSON number \{cf} outside safe integer range ±(2^53 - 1)",
+              hint="Use `load_json_str_doc` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats.",
+            )
+          }
           let iv = self.vt.intern_int(cf.to_int64())
           tagged_rows.push((0, [nid_vid, k_int, zero_vid]))
           tagged_rows.push((1, [nid_vid, iv]))

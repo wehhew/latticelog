@@ -213,7 +213,7 @@ let rows : Array[AuditRow] = eng.query_typed_rows("Audit")
 所有从字符串加载 JSON 的接口都会启用 `@json.parse(..., preserve_number_repr=true)` 保留原始数字文本，再由精确的 RFC 8259 整数解析器解码——能够无损保留超出 JS 双精度安全范围（`±(2^53 + 1)` 直至 `INT64_MIN`/`INT64_MAX`）的 64 位整数；遇到小数或越界整数会以 `JsonPrecisionError` 报错拒绝，遇到 `NaN`/`±Inf` 则以 `FloatNonFinite` 报错拒绝。
 
 1. **结构化行读写（`load_json_str_rows` / `query_json` / `query_typed`）**：
-   - `query_json` 与 `query_typed` 默认使用 `int_encoding=AsString`（以字符串编码无损 `Int64`，与 MoonBit RC1 的 `Int64::from_json` 行为一致）。
+   - `query_json` 与 `query_typed` 默认使用 `int_encoding=AsString`（以字符串编码无损 `Int64`，与 MoonBit RC1 的 `Int64::from_json` 行为一致），导出 `Float` 时显式携带小数/指数 `repr`（如 `1.0`）以确保 `Any`/`Set` 列无损往返，并将孤立 UTF-16 代理码元替换为 `U+FFFD` 确保 `.stringify()` 在四端永不 Panic（无损读取孤立代理请走 `RowView::get_str` 或 `Engine::query`）。
    - 如果目标结构体同时混用了 `Int32`（需按 `AsNumber` 导出，系统会校验其落在 `±(2^53 - 1)` 精确范围内）与 `Int64`（`AsString`），可以通过 `col_encodings` 按列单独指定：
 
 ```moonbit
@@ -245,7 +245,7 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 - **原子化加载与写入**：`load_program`、`add_fact`、`load_json_*` 任一环节出错都会干净回滚 `ValTable`（值驻留池），不会遗留半成品，也不会将引擎标记为 `aborted`。
 - **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线，引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
 - **隔离的 What-If 沙盒分叉（`v0.1.1`）**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），方便在子副本上安全执行 `retract_key_json` + `run()` 模拟而对父引擎零影响。
-- **增量更新与加宽等价契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（可通过 `RunStats::strata_evaluated()` 观察实际评估了哪几层）。由于 Cousot 加宽跨增量批次不满足结合律，含可加宽格（`Interval` 或带自定义 `widen` 回调的格）的递归层在上游发生变更时，会自动触发该层及其下游依赖链的整体重算，严格保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)`（增量计算结果与从零全量计算完全一致）。
+- **增量、窄化与 E006 边界契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（`RunStats::strata_evaluated()`）。含可加宽格（`Interval` 或自定义 `widen`）的递归层在上游变更时自动对其所在层及下游闭包裹整层重算（`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`）；开启 `narrow_iterations > 0` 时，有界窄化仅收紧可窄化格并保持健全的 Tarski 后不动点 $T_P(I^*) \sqsubseteq I^*$，不重算同 SCC 内的非窄化表。`E006` 保障无报错值域上的求值顺序合流性（且同 SCC 内禁止 `Flat<Any>` 进入 `flat_add`/`flat_sub`/`flat_mul`）；运行期算术错误（`E010`/`E011`）遵循 fail-fast 立即中止。
 
 ---
 

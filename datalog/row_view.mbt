@@ -142,7 +142,7 @@ pub fn RowView::get_value(
   self : RowView,
   col : Int32,
 ) -> Value raise DatalogError {
-  self.vt.materialize(self.vid_at(col))
+  self.vt.materialize_checked(self.vid_at(col))
 }
 
 ///|

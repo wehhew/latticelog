@@ -1329,7 +1329,7 @@ fn eval_builtin_or_custom_call(
         Some((_, _, f)) => {
           let pub_args : Array[Value] = Array(capacity=args.length())
           for i = 0; i < args.length(); i = i + 1 {
-            pub_args.push(vt.materialize(args.unsafe_get(i)))
+            pub_args.push(vt.materialize_checked(args.unsafe_get(i)))
           }
           Val(vt.intern_value(f(pub_args)))
         }
@@ -1445,8 +1445,8 @@ fn lattice_join_vid(
     Custom(name) =>
       match custom_lattices.get(name) {
         Some(ops) => {
-          let va = vt.materialize(a)
-          let vb = vt.materialize(b)
+          let va = vt.materialize_checked(a)
+          let vb = vt.materialize_checked(b)
           vt.intern_value((ops.join)(va, vb))
         }
         None =>
@@ -1476,7 +1476,7 @@ fn lattice_leq_vid(
       match custom_lattices.get(name) {
         Some(ops) =>
           match ops.leq {
-            Some(f) => f(vt.materialize(a), vt.materialize(b))
+            Some(f) => f(vt.materialize_checked(a), vt.materialize_checked(b))
             None => lattice_join_vid(kind, a, b, vt, custom_lattices) == b
           }
         None =>
@@ -1508,7 +1508,7 @@ fn lattice_widen_vid(
           match ops.widen {
             Some(wf) => {
               let w = vt.intern_value(
-                wf(vt.materialize(old), vt.materialize(joined)),
+                wf(vt.materialize_checked(old), vt.materialize_checked(joined)),
               )
               if !lattice_leq_vid(kind, old, w, vt, custom_lattices) ||
                 !lattice_leq_vid(kind, joined, w, vt, custom_lattices) {
@@ -1550,7 +1550,7 @@ fn lattice_narrow_vid(
           match ops.narrow {
             Some(nf) => {
               let n = vt.intern_value(
-                nf(vt.materialize(old), vt.materialize(rhs)),
+                nf(vt.materialize_checked(old), vt.materialize_checked(rhs)),
               )
               if !lattice_leq_vid(kind, rhs, n, vt, custom_lattices) ||
                 !lattice_leq_vid(kind, n, old, vt, custom_lattices) {
