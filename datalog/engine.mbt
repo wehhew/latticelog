@@ -202,6 +202,75 @@ fn StagedTable::insert_new(
 }
 
 ///|
+fn StagedTable::find_key_vals(
+  self : StagedTable,
+  row : ArrayView[ValId],
+) -> Int32 {
+  if self.row_count == 0 {
+    return -1
+  }
+  if self.key_arity == 0 {
+    return 0
+  }
+  let h = hash_valids(row, self.key_arity)
+  let mask = self.mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let idx = self.slots.unsafe_get(pos)
+    if idx == -1 {
+      return -1
+    }
+    let base = idx * self.total_cols
+    let mut eq = true
+    for c = 0; c < self.key_arity; c = c + 1 {
+      if self.data.unsafe_get(base + c) != row[c] {
+        eq = false
+        break
+      }
+    }
+    if eq {
+      return idx
+    }
+    pos = (pos + 1) & mask
+  }
+  -1
+}
+
+///|
+fn StagedTable::insert_new_vals(
+  self : StagedTable,
+  row : ArrayView[ValId],
+  max_index_entries : Int32,
+) -> Unit raise DatalogError {
+  self.check_can_insert(max_index_entries)
+  let idx = self.row_count
+  for c = 0; c < self.total_cols; c = c + 1 {
+    self.data.push(row[c])
+  }
+  self.row_count = idx + 1
+  if self.key_arity == 0 {
+    return
+  }
+  let next_len = idx + 1
+  if self.slots.length() == 0 {
+    self.rebuild_slots(16)
+    return
+  }
+  let cap = self.slots.length()
+  if next_len >= cap - (cap >> 2) {
+    self.rebuild_slots(cap * 2)
+    return
+  }
+  let h = hash_valids(row, self.key_arity)
+  let mask = self.mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while self.slots.unsafe_get(pos) != -1 {
+    pos = (pos + 1) & mask
+  }
+  self.slots.unsafe_set(pos, idx)
+}
+
+///|
 /// Per-round execution context passed through `exec_ops` and `emit_head` (`Cut 5` seam).
 priv struct EvalCtx {
   windows : BranchWindows
@@ -919,13 +988,13 @@ pub fn Engine::query(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Array[Value]] = Array(capacity=tids.length())
-  let memo : Map[Int32, Array[ValId]] = Map([])
-  let budget = new_node_budget(MAX_MATERIALIZE_NODES)
+  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let budget = new_node_budget(self.vt.materialize_node_limit())
   for tid in tids {
     let row : Array[Value] = Array(capacity=tbl.cols.length())
     for c = 0; c < tbl.cols.length(); c = c + 1 {
       row.push(
-        self.vt.materialize_bounded(
+        self.vt.materialize_bounded_opt(
           tbl.cols.unsafe_get(c).get(tid),
           memo,
           budget,

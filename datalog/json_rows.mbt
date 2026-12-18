@@ -154,21 +154,22 @@ pub fn Engine::query_json(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Json] = Array(capacity=tids.length())
-  let memo : Map[Int32, Array[ValId]] = Map([])
-  let mat_budget = new_node_budget(MAX_MATERIALIZE_NODES)
-  let json_budget = new_node_budget(MAX_MATERIALIZE_NODES)
+  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let mat_limit = self.vt.materialize_node_limit()
+  let mat_budget = new_node_budget(mat_limit)
+  let json_budget = new_node_budget(mat_limit)
   for tid in tids {
     let obj : Map[String, Json] = Map([])
     for c = 0; c < tbl.cols.length(); c = c + 1 {
-      let v = self.vt.materialize_bounded(
+      let v = self.vt.materialize_bounded_opt(
         tbl.cols.unsafe_get(c).get(tid),
         memo,
         mat_budget,
       )
-      obj[names[c]] = encode_value_json(
+      obj[names[c]] = encode_value_json_bounded(
         v,
         encs.unsafe_get(c),
-        budget=json_budget,
+        json_budget,
       )
     }
     out.push(Json::object(obj))
@@ -195,22 +196,23 @@ pub fn[T : @json.FromJson] Engine::query_typed(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[T] = Array(capacity=tids.length())
-  let memo : Map[Int32, Array[ValId]] = Map([])
-  let mat_budget = new_node_budget(MAX_MATERIALIZE_NODES)
-  let json_budget = new_node_budget(MAX_MATERIALIZE_NODES)
+  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let mat_limit = self.vt.materialize_node_limit()
+  let mat_budget = new_node_budget(mat_limit)
+  let json_budget = new_node_budget(mat_limit)
   for row_idx = 0; row_idx < tids.length(); row_idx = row_idx + 1 {
     let tid = tids[row_idx]
     let obj : Map[String, Json] = Map([])
     for c = 0; c < tbl.cols.length(); c = c + 1 {
-      let v = self.vt.materialize_bounded(
+      let v = self.vt.materialize_bounded_opt(
         tbl.cols.unsafe_get(c).get(tid),
         memo,
         mat_budget,
       )
-      obj[names[c]] = encode_value_json(
+      obj[names[c]] = encode_value_json_bounded(
         v,
         encs.unsafe_get(c),
-        budget=json_budget,
+        json_budget,
       )
     }
     let row_json = Json::object(obj)

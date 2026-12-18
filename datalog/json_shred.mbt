@@ -33,6 +33,20 @@ const MAX_SHRED_RULE_DEPTH : Int32 = 64
 const MAX_SHRED_RULE_NODES : Int32 = 4096
 
 ///|
+const MAX_SHRED_SPEC_EXPR_NODES : Int32 = 65_536
+
+///|
+fn shred_step_limit(max_arena_cells : Int32) -> Int32 {
+  if max_arena_cells >= 500_000_000 {
+    2_000_000_000
+  } else if max_arena_cells * 4 > 4096 {
+    max_arena_cells * 4
+  } else {
+    4096
+  }
+}
+
+///|
 /// Three-way evaluation outcome distinguishing a present non-null value,
 /// a fallback-eligible missing/null branch (`BranchMiss`), and a structural
 /// `cur == Null` mismatch under `Field`/`Path` (`SkipRule`, which aborts all
@@ -51,12 +65,7 @@ fn eval_shred_leaf(
   optional : Bool,
 ) -> ShredEvalResult raise DatalogError {
   match expr {
-    SelfVal =>
-      if cur is Null {
-        BranchMiss
-      } else {
-        Found(JsonNode(cur))
-      }
+    SelfVal => if cur is Null { BranchMiss } else { Found(JsonNode(cur)) }
     Const(v) => Found(ExactVal(v))
     Ctx(name) =>
       match lookup_shred_ctx(ctx, name) {
@@ -226,15 +235,21 @@ fn intern_bound_for_lat(
 
 ///|
 /// Iterative validator for `ShredExpr::Const(v)` enforcing finite floats,
-/// `MAX_SET_DEPTH`, and `MAX_SET_TREE_NODES`.
-fn validate_shred_const_value(root : Value) -> Unit raise DatalogError {
+/// `MAX_SET_DEPTH`, and a bounded node budget (`MAX_SET_TREE_NODES` by default).
+fn validate_shred_const_value(
+  root : Value,
+  budget? : NodeBudget,
+) -> Unit raise DatalogError {
+  let b = match budget {
+    Some(b) => b
+    None => new_node_budget(MAX_SET_TREE_NODES)
+  }
   let stack : Array[(Array[Value], Int32)] = []
-  let budget = new_node_budget(MAX_SET_TREE_NODES)
   match root {
     Float(d) => ignore(canon_float(d))
     Set(xs) => {
       if xs.length() > 0 {
-        budget.charge(1, "ShredExpr::Const Set")
+        b.charge(1, "ShredExpr::Const Set")
       }
       stack.push((xs, 0))
     }
@@ -246,7 +261,7 @@ fn validate_shred_const_value(root : Value) -> Unit raise DatalogError {
     if pos < elems.length() {
       let elem = elems[pos]
       stack[top] = (elems, pos + 1)
-      budget.charge(1, "ShredExpr::Const Set")
+      b.charge(1, "ShredExpr::Const Set")
       match elem {
         Float(d) => ignore(canon_float(d))
         Set(sub) => {
@@ -269,11 +284,14 @@ fn validate_shred_const_value(root : Value) -> Unit raise DatalogError {
 
 ///|
 /// Iterative static validator for `ShredExpr` rejecting empty `Coalesce([])`,
-/// nesting depth > `MAX_SHRED_EXPR_DEPTH`, expanded node count > `MAX_SHRED_EXPR_NODES`,
-/// unbound nested `Ctx(name)`, and invalid nested `Const(v)`.
+/// nesting depth > `MAX_SHRED_EXPR_DEPTH`, per-expr node count > `MAX_SHRED_EXPR_NODES`,
+/// spec-wide total expr nodes > `MAX_SHRED_SPEC_EXPR_NODES`, unbound nested `Ctx(name)`,
+/// and invalid/oversized nested `Const(v)`.
 fn validate_shred_expr(
   root : ShredExpr,
   env : Map[String, Bool],
+  spec_expr_nodes : Ref[Int32],
+  const_budget : NodeBudget,
 ) -> Unit raise DatalogError {
   let stack : Array[(ShredExpr, Int32)] = [(root, 0)]
   let mut nodes = 0
@@ -284,6 +302,13 @@ fn validate_shred_expr(
       raise DatalogError::make(
         DecodeError,
         "ShredExpr expanded node count exceeded limit (\{MAX_SHRED_EXPR_NODES})",
+      )
+    }
+    spec_expr_nodes.val += 1
+    if spec_expr_nodes.val > MAX_SHRED_SPEC_EXPR_NODES {
+      raise DatalogError::make(
+        DecodeError,
+        "ShredSpec total expression node count exceeded limit (\{MAX_SHRED_SPEC_EXPR_NODES})",
       )
     }
     if depth > MAX_SHRED_EXPR_DEPTH {
@@ -300,7 +325,7 @@ fn validate_shred_expr(
             "ShredExpr::Ctx(\"\{name}\") is not bound in enclosing ShredRule scope",
           )
         }
-      Const(v) => validate_shred_const_value(v)
+      Const(v) => validate_shred_const_value(v, budget=const_budget)
       Coalesce(cands) => {
         if cands.length() == 0 {
           raise DatalogError::make(
@@ -318,6 +343,13 @@ fn validate_shred_expr(
           raise DatalogError::make(
             DecodeError,
             "ShredExpr expanded node count exceeded limit (\{MAX_SHRED_EXPR_NODES})",
+          )
+        }
+        if cands.length() >
+          MAX_SHRED_SPEC_EXPR_NODES - spec_expr_nodes.val - stack.length() {
+          raise DatalogError::make(
+            DecodeError,
+            "ShredSpec total expression node count exceeded limit (\{MAX_SHRED_SPEC_EXPR_NODES})",
           )
         }
         for i = cands.length() - 1; i >= 0; i = i - 1 {
@@ -353,6 +385,8 @@ fn Engine::validate_shred_spec(
     work.push((spec.rules[i], empty_env, 0))
   }
   let mut rule_nodes = 0
+  let spec_expr_nodes : Ref[Int32] = Ref(0)
+  let const_budget = new_node_budget(MAX_SET_TREE_NODES)
   while work.length() > 0 {
     let (rule, parent_env, depth) = work.pop().unwrap()
     rule_nodes += 1
@@ -384,7 +418,7 @@ fn Engine::validate_shred_spec(
       }
     }
     for pair in rule.bind {
-      validate_shred_expr(pair.1, env)
+      validate_shred_expr(pair.1, env, spec_expr_nodes, const_budget)
       env[pair.0] = true
     }
     match rule.rel {
@@ -404,7 +438,7 @@ fn Engine::validate_shred_spec(
           )
         }
         for ce in rule.cols {
-          validate_shred_expr(ce, env)
+          validate_shred_expr(ce, env, spec_expr_nodes, const_budget)
         }
       }
     }
@@ -415,7 +449,8 @@ fn Engine::validate_shred_spec(
           "ShredSpec rule nesting depth exceeded limit (\{MAX_SHRED_RULE_DEPTH})",
         )
       }
-      if rule.children.length() > MAX_SHRED_RULE_NODES - rule_nodes - work.length() {
+      if rule.children.length() >
+        MAX_SHRED_RULE_NODES - rule_nodes - work.length() {
         raise DatalogError::make(
           DecodeError,
           "ShredSpec expanded rule count exceeded limit (\{MAX_SHRED_RULE_NODES})",
@@ -449,45 +484,11 @@ pub fn Engine::load_json_shred(
   let snap = self.vt.snapshot()
   errdefer self.vt.rollback_to(snap)
 
-  let batch : Array[(Int32, Array[ValId])] = []
+  let stager = new_fact_batch_stager()
   let ctx : Array[(String, BoundVal)] = []
   let work : Array[ShredWork] = []
-  let max_shred_steps = if self.config.max_arena_cells > 1_000_000 {
-    self.config.max_arena_cells
-  } else if self.config.max_arena_cells * 4 > 4096 {
-    self.config.max_arena_cells * 4
-  } else {
-    4096
-  }
-  let rid_to_slot : Map[Int32, Int32] = Map([])
-  let seen_edb : Array[StagedTable] = []
-  let seen_pks : Array[StagedTable] = []
-  let get_shred_slot = fn(rid : Int32) -> Int32 {
-    match rid_to_slot.get(rid) {
-      Some(slot) => slot
-      None => {
-        let slot = seen_edb.length()
-        rid_to_slot[rid] = slot
-        let tbl = self.tables[rid]
-        let w = tbl.cols.length()
-        seen_edb.push({
-          rel_id: rid,
-          key_arity: w,
-          total_cols: w,
-          lat_kind: None,
-          data: [],
-          row_count: 0,
-          proofs: [],
-          slots: [],
-          mask: -1,
-        })
-        seen_pks.push(new_staged_table(tbl))
-        slot
-      }
-    }
-  }
+  let max_shred_steps = shred_step_limit(self.config.max_arena_cells)
   let mut shred_steps = 0
-  let mut est_new_pks = 0
   for i = spec.rules.length() - 1; i >= 0; i = i - 1 {
     work.push(StepNode(spec.rules[i], 0, doc, 0))
   }
@@ -688,44 +689,7 @@ pub fn Engine::load_json_shred(
               }
               continue
             }
-            let slot = get_shred_slot(rid)
-            let row_fixed = FixedArray::makei(row.length(), i => row[i])
-            if seen_edb[slot].find_key(row_fixed) < 0 {
-              seen_edb[slot].insert_new(
-                row_fixed,
-                -1,
-                false,
-                self.idx_budget.max_entries,
-              )
-              let tbl = self.tables[rid]
-              let s = self.compiled.unwrap().checked.rel_stratum[rid]
-              let will_live = tbl.edb is None ||
-                (!self.strata[s].needs_recompute && !self.stratum_has_widen[s])
-              if will_live &&
-                tbl.pk_lookup_vals(row) < 0 &&
-                seen_pks[slot].find_key(row_fixed) < 0 {
-                seen_pks[slot].insert_new(
-                  row_fixed,
-                  -1,
-                  false,
-                  self.idx_budget.max_entries,
-                )
-                est_new_pks += 1
-                if self.total_facts + est_new_pks > self.config.max_facts {
-                  raise DatalogError::resource_limit(
-                    "max_facts",
-                    self.config.max_facts,
-                  )
-                }
-              }
-              if batch.length() >= self.config.max_arena_cells {
-                raise DatalogError::resource_limit(
-                  "max_arena_cells",
-                  self.config.max_arena_cells,
-                )
-              }
-              batch.push((rid, row))
-            }
+            stager.stage_row(self, rid, row, true)
           }
           if rule.children.length() > 0 {
             if rule.children.length() + 1 > max_shred_steps - work.length() {
@@ -747,7 +711,7 @@ pub fn Engine::load_json_shred(
       }
     }
   }
-  self.commit_fact_batch(batch)
+  stager.commit(self)
 }
 
 ///|

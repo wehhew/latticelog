@@ -763,223 +763,300 @@ pub fn Engine::add_fact(
 }
 
 ///|
-/// Atomically commits a pre-interned multi-relation EDB batch (used by JSON loaders).
+/// Single-pass atomic staging accumulator shared by `commit_fact_batch` and `load_json_shred`.
 ///
-/// Pre-checks all budgets (`max_facts`, `max_arena_cells`, `max_index_entries`,
-/// `max_proof_nodes`, `EdbStore` `MAX_SLOT_CAP`) and executes custom lattice joins
-/// BEFORE mutating any table, returning the count of newly added EDB rows.
-fn Engine::commit_fact_batch(
-  self : Engine,
-  batch : Array[(Int32, Array[ValId])],
+/// Deduplicates candidate EDB rows once (skipping rows already present in EDB),
+/// tracks exact per-table new primary keys and projected arena-cell deltas in O(1),
+/// and executes custom lattice joins and all budget pre-checks BEFORE mutating any table.
+priv struct FactBatchStager {
+  touched_rids : Array[Int32]
+  rid_to_slot : Map[Int32, Int32]
+  edb_seen : Array[StagedTable]
+  pk_seen : Array[StagedTable]
+  add_edb_cells : Array[Int32]
+  add_edb_rows : Array[Int32]
+  add_pks : Array[Int32]
+  add_page_ext : Array[Int32]
+  novel_rows : Array[(Int32, Array[ValId])]
+  mut total_new_pks : Int32
+  mut total_ext_est : Int32
+  mut added_count : Int32
+  mut has_live_lat : Bool
+}
+
+///|
+fn new_fact_batch_stager() -> FactBatchStager {
+  {
+    touched_rids: [],
+    rid_to_slot: Map([]),
+    edb_seen: [],
+    pk_seen: [],
+    add_edb_cells: [],
+    add_edb_rows: [],
+    add_pks: [],
+    add_page_ext: [],
+    novel_rows: [],
+    total_new_pks: 0,
+    total_ext_est: 0,
+    added_count: 0,
+    has_live_lat: false,
+  }
+}
+
+///|
+fn FactBatchStager::get_slot(
+  self : FactBatchStager,
+  eng : Engine,
+  rid : Int32,
+) -> Int32 {
+  match self.rid_to_slot.get(rid) {
+    Some(slot) => slot
+    None => {
+      let slot = self.touched_rids.length()
+      self.rid_to_slot[rid] = slot
+      self.touched_rids.push(rid)
+      let tbl = eng.tables[rid]
+      let w = tbl.cols.length()
+      self.edb_seen.push({
+        rel_id: rid,
+        key_arity: w,
+        total_cols: w,
+        lat_kind: None,
+        data: [],
+        row_count: 0,
+        proofs: [],
+        slots: [],
+        mask: -1,
+      })
+      self.pk_seen.push(new_staged_table(tbl))
+      self.add_edb_cells.push(0)
+      self.add_edb_rows.push(0)
+      self.add_pks.push(0)
+      self.add_page_ext.push(0)
+      slot
+    }
+  }
+}
+
+///|
+fn FactBatchStager::stage_row(
+  self : FactBatchStager,
+  eng : Engine,
+  rid : Int32,
+  row : Array[ValId],
+  online_budget_check : Bool,
+) -> Unit raise DatalogError {
+  let tbl = eng.tables[rid]
+  let in_existing_edb = match tbl.edb {
+    Some(edb) => edb.contains(row)
+    None => tbl.pk_lookup_vals(row) >= 0
+  }
+  if in_existing_edb {
+    return
+  }
+  let slot = self.get_slot(eng, rid)
+  if self.edb_seen[slot].find_key_vals(row) >= 0 {
+    return
+  }
+  self.edb_seen[slot].insert_new_vals(row, eng.idx_budget.max_entries)
+  self.added_count += 1
+  if tbl.edb is Some(edb) {
+    let ec = edb.entry_cells()
+    self.add_edb_cells[slot] += ec
+    self.add_edb_rows[slot] += 1
+    self.total_ext_est += ec
+  }
+  let cp = eng.compiled.unwrap()
+  let s = cp.checked.rel_stratum[rid]
+  let will_live = tbl.edb is None ||
+    (!eng.strata[s].needs_recompute && !eng.stratum_has_widen[s])
+  if will_live {
+    if tbl.lat_kind is Some(_) {
+      self.has_live_lat = true
+    }
+    let is_new_pk = if tbl.edb is None {
+      true
+    } else {
+      tbl.pk_lookup_vals(row) < 0 && self.pk_seen[slot].find_key_vals(row) < 0
+    }
+    if is_new_pk {
+      if tbl.edb is Some(_) {
+        self.pk_seen[slot].insert_new_vals(row, eng.idx_budget.max_entries)
+      }
+      self.add_pks[slot] += 1
+      self.total_new_pks += 1
+      let col_cnt = tbl.col_count_for_arena()
+      if col_cnt > 0 {
+        let target_cap = compute_paged_cap_for(tbl.len + self.add_pks[slot])
+        let new_page_ext = if target_cap > tbl.row_cap {
+          (target_cap - tbl.row_cap) * col_cnt
+        } else {
+          0
+        }
+        let old_page_ext = self.add_page_ext[slot]
+        if new_page_ext != old_page_ext {
+          self.add_page_ext[slot] = new_page_ext
+          self.total_ext_est += new_page_ext - old_page_ext
+        }
+      }
+    }
+  }
+  if online_budget_check {
+    if eng.total_facts + self.total_new_pks > eng.config.max_facts {
+      raise DatalogError::resource_limit("max_facts", eng.config.max_facts)
+    }
+    if self.total_ext_est > 0 {
+      eng.vt.check_ext_budget(self.total_ext_est)
+    }
+  }
+  self.novel_rows.push((rid, row))
+}
+
+///|
+fn FactBatchStager::commit(
+  self : FactBatchStager,
+  eng : Engine,
 ) -> Int32 raise DatalogError {
-  if batch.length() == 0 {
+  if self.added_count == 0 {
     return 0
   }
-  let cp = self.compiled.unwrap()
-  let touched_rids : Array[Int32] = []
-  let rid_to_slot : Map[Int32, Int32] = Map([])
-  let edb_seen : Array[StagedTable] = []
-  let pk_seen : Array[StagedTable] = []
-  let add_edb_cells : Array[Int32] = []
-  let add_edb_rows : Array[Int32] = []
-  let add_pks : Array[Int32] = []
-
-  let get_slot = fn(rid : Int32) -> Int32 {
-    match rid_to_slot.get(rid) {
-      Some(slot) => slot
-      None => {
-        let slot = touched_rids.length()
-        rid_to_slot[rid] = slot
-        touched_rids.push(rid)
-        let tbl = self.tables[rid]
-        let w = tbl.cols.length()
-        edb_seen.push({
-          rel_id: rid,
-          key_arity: w,
-          total_cols: w,
-          lat_kind: None,
-          data: [],
-          row_count: 0,
-          proofs: [],
-          slots: [],
-          mask: -1,
-        })
-        pk_seen.push(new_staged_table(tbl))
-        add_edb_cells.push(0)
-        add_edb_rows.push(0)
-        add_pks.push(0)
-        slot
-      }
-    }
-  }
-
+  let cp = eng.compiled.unwrap()
   let mut pre_proof_needed = 0
-  let mut added_count = 0
-  for pair in batch {
-    let (rid, row) = pair
-    let slot = get_slot(rid)
-    let tbl = self.tables[rid]
-    let klen = tbl.key_arity
-    let row_fixed = FixedArray::makei(row.length(), i => row[i])
-    let s = cp.checked.rel_stratum[rid]
 
-    let in_existing_edb = match tbl.edb {
-      Some(edb) => edb.contains(row)
-      None => tbl.pk_lookup_vals(row) >= 0
-    }
-    if !in_existing_edb && edb_seen[slot].find_key(row_fixed) < 0 {
-      edb_seen[slot].insert_new(
-        row_fixed,
-        -1,
-        false,
-        self.idx_budget.max_entries,
-      )
-      added_count += 1
-      if tbl.edb is Some(edb) {
-        add_edb_cells[slot] += edb.entry_cells()
-        add_edb_rows[slot] += 1
-      }
-    }
-
-    let will_live = tbl.edb is None ||
-      (!self.strata[s].needs_recompute && !self.stratum_has_widen[s])
-    if will_live {
-      let existing_tid = tbl.pk_lookup_vals(row)
-      let sidx = pk_seen[slot].find_key(row_fixed)
-      match tbl.lat_kind {
-        None =>
-          if existing_tid < 0 && sidx < 0 {
-            pk_seen[slot].insert_new(
-              row_fixed,
-              -1,
-              false,
-              self.idx_budget.max_entries,
-            )
-            add_pks[slot] += 1
-            if tbl.has_proofs {
-              pre_proof_needed += 1
-            }
-          }
-        Some(lk) => {
+  if self.has_live_lat {
+    let lat_join_seen : Array[StagedTable?] = Array::makei(
+      self.touched_rids.length(),
+      slot => {
+        let tbl = eng.tables[self.touched_rids[slot]]
+        if tbl.lat_kind is Some(_) {
+          Some(new_staged_table(tbl))
+        } else {
+          None
+        }
+      },
+    )
+    for pair in self.novel_rows {
+      let (rid, row) = pair
+      let tbl = eng.tables[rid]
+      if tbl.lat_kind is Some(lk) {
+        let s = cp.checked.rel_stratum[rid]
+        let will_live = tbl.edb is None ||
+          (!eng.strata[s].needs_recompute && !eng.stratum_has_widen[s])
+        if will_live {
+          let slot = self.rid_to_slot[rid]
+          let lseen = lat_join_seen[slot].unwrap()
+          let klen = tbl.key_arity
           let cand = row[klen]
+          let sidx = lseen.find_key_vals(row)
           if sidx >= 0 {
-            let prev = pk_seen[slot].get_val(sidx, klen)
+            let prev = lseen.get_val(sidx, klen)
             let merged = lattice_join_vid(
               lk,
               prev,
               cand,
-              self.vt,
-              self.custom_lattices,
+              eng.vt,
+              eng.custom_lattices,
             )
             if merged != prev {
-              pk_seen[slot].set_val(sidx, klen, merged)
+              lseen.set_val(sidx, klen, merged)
               if tbl.has_proofs {
                 pre_proof_needed += if merged == cand { 1 } else { 2 }
               }
             }
           } else {
+            let existing_tid = tbl.pk_lookup_vals(row)
             let init_v = if existing_tid >= 0 {
               let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
               let merged = lattice_join_vid(
                 lk,
                 old_v,
                 cand,
-                self.vt,
-                self.custom_lattices,
+                eng.vt,
+                eng.custom_lattices,
               )
               if merged != old_v && tbl.has_proofs {
                 pre_proof_needed += if merged == cand { 1 } else { 2 }
               }
               merged
             } else {
-              add_pks[slot] += 1
               if tbl.has_proofs {
                 pre_proof_needed += 1
               }
               cand
             }
-            row_fixed.unsafe_set(klen, init_v)
-            pk_seen[slot].insert_new(
-              row_fixed,
-              -1,
-              false,
-              self.idx_budget.max_entries,
-            )
+            lseen.insert_new_vals(row, eng.idx_budget.max_entries)
+            lseen.set_val(lseen.row_count - 1, klen, init_v)
           }
         }
       }
     }
-  }
-  if added_count == 0 {
-    return 0
   }
 
   // Atomic budget pre-checks BEFORE any table mutation
   let mut pre_ext = 0
   let mut pre_idx = 0
   let mut pre_facts = 0
-  for slot = 0; slot < touched_rids.length(); slot = slot + 1 {
-    let rid = touched_rids[slot]
-    let tbl = self.tables[rid]
-    if add_edb_rows[slot] > 0 {
+  for slot = 0; slot < self.touched_rids.length(); slot = slot + 1 {
+    let rid = self.touched_rids[slot]
+    let tbl = eng.tables[rid]
+    if self.add_edb_rows[slot] > 0 {
       if tbl.edb is Some(edb) {
-        edb.check_can_insert(add_edb_rows[slot], self.vt)
+        edb.check_can_insert(self.add_edb_rows[slot], eng.vt)
       }
-      pre_ext += add_edb_cells[slot]
+      pre_ext += self.add_edb_cells[slot]
     }
-    let ap = add_pks[slot]
+    let ap = self.add_pks[slot]
     if ap > 0 {
       pre_facts += ap
-      let target_len = tbl.len + ap
-      let target_cap = compute_paged_cap_for(target_len)
-      if target_cap > tbl.row_cap {
-        pre_ext += (target_cap - tbl.row_cap) * tbl.col_count_for_arena()
+      if tbl.lat_kind is None && tbl.has_proofs {
+        pre_proof_needed += ap
       }
+      pre_ext += self.add_page_ext[slot]
       if tbl.key_arity > 0 {
-        let target_pk = needed_pow2_cap(target_len, self.idx_budget)
+        let target_pk = needed_pow2_cap(tbl.len + ap, eng.idx_budget)
         if target_pk > tbl.pk_slots.length() {
           pre_idx += target_pk - tbl.pk_slots.length()
         }
       }
     }
   }
-  if self.total_facts + pre_facts > self.config.max_facts {
-    raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+  if eng.total_facts + pre_facts > eng.config.max_facts {
+    raise DatalogError::resource_limit("max_facts", eng.config.max_facts)
   }
   if pre_ext > 0 {
-    self.vt.check_ext_budget(pre_ext)
+    eng.vt.check_ext_budget(pre_ext)
   }
   if pre_idx > 0 {
-    self.idx_budget.check_delta(pre_idx)
+    eng.idx_budget.check_delta(pre_idx)
   }
   if pre_proof_needed > 0 {
-    self.ensure_proof_capacity(pre_proof_needed, None)
+    eng.ensure_proof_capacity(pre_proof_needed, None)
   }
 
-  // Infallible commit
-  let ep = self.next_epoch()
+  // Infallible commit over already-deduplicated novel EDB rows
+  let ep = eng.next_epoch()
   let dirty_strata : Map[Int32, Bool] = Map([])
-  for pair in batch {
+  for pair in self.novel_rows {
     let (rid, row) = pair
-    let tbl = self.tables[rid]
+    let tbl = eng.tables[rid]
     let s = cp.checked.rel_stratum[rid]
     let mut edb_novel = false
     match tbl.edb {
-      Some(edb) => edb_novel = edb.insert(row, self.vt)
+      Some(edb) => edb_novel = edb.insert(row, eng.vt)
       None => ()
     }
     if tbl.edb is None ||
-      (!self.strata[s].needs_recompute && !self.stratum_has_widen[s]) {
+      (!eng.strata[s].needs_recompute && !eng.stratum_has_widen[s]) {
       match tbl.lat_kind {
         None =>
           if tbl.pk_lookup_vals(row) < 0 {
             let pid = if tbl.has_proofs {
-              self.alloc_edb_proof_unchecked(rid, row, tbl.key_arity, false, ep)
+              eng.alloc_edb_proof_unchecked(rid, row, tbl.key_arity, false, ep)
             } else {
               -1
             }
-            ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
-            self.total_facts += 1
+            ignore(tbl.insert_new_row(row, ep, pid, eng.vt, eng.idx_budget))
+            eng.total_facts += 1
             edb_novel = true
           }
         Some(lk) => {
@@ -987,12 +1064,12 @@ fn Engine::commit_fact_batch(
           let klen = tbl.key_arity
           if existing_tid < 0 {
             let pid = if tbl.has_proofs {
-              self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
+              eng.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
             } else {
               -1
             }
-            ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
-            self.total_facts += 1
+            ignore(tbl.insert_new_row(row, ep, pid, eng.vt, eng.idx_budget))
+            eng.total_facts += 1
           } else {
             let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
             let cand = row[klen]
@@ -1000,20 +1077,20 @@ fn Engine::commit_fact_batch(
               lk,
               old_v,
               cand,
-              self.vt,
-              self.custom_lattices,
+              eng.vt,
+              eng.custom_lattices,
             )
             if merged != old_v {
               let new_pid = if tbl.has_proofs {
                 let old_pid = tbl.proofs.get(existing_tid)
-                let edb_pid = self.alloc_edb_proof_unchecked(
+                let edb_pid = eng.alloc_edb_proof_unchecked(
                   rid, row, klen, true, ep,
                 )
                 if merged == cand {
-                  self.proofs.dead_hint += 1
+                  eng.proofs.dead_hint += 1
                   edb_pid
                 } else {
-                  self.proofs.alloc_unchecked(
+                  eng.proofs.alloc_unchecked(
                     LatticeJoin(
                       rel_id=rid,
                       key=snap_key_slice(row, klen),
@@ -1036,8 +1113,28 @@ fn Engine::commit_fact_batch(
       dirty_strata[s] = true
     }
   }
-  dirty_strata.each((s, _) => self.propagate_dirty_from_add(s))
-  added_count
+  dirty_strata.each((s, _) => eng.propagate_dirty_from_add(s))
+  self.added_count
+}
+
+///|
+/// Atomically commits a pre-interned multi-relation EDB batch (used by JSON loaders).
+///
+/// Pre-checks all budgets (`max_facts`, `max_arena_cells`, `max_index_entries`,
+/// `max_proof_nodes`, `EdbStore` `MAX_SLOT_CAP`) and executes custom lattice joins
+/// BEFORE mutating any table, returning the count of newly added EDB rows.
+fn Engine::commit_fact_batch(
+  self : Engine,
+  batch : Array[(Int32, Array[ValId])],
+) -> Int32 raise DatalogError {
+  if batch.length() == 0 {
+    return 0
+  }
+  let stager = new_fact_batch_stager()
+  for pair in batch {
+    stager.stage_row(self, pair.0, pair.1, false)
+  }
+  stager.commit(self)
 }
 
 ///|

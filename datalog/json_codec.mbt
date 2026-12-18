@@ -706,12 +706,22 @@ fn safe_json_string(s : String) -> Json {
 }
 
 ///|
-/// Encodes a finite canonical `Float` with an explicit decimal or exponent `repr`
-/// so integer-valued floats (`0.0`, `1.0`, `9007199254740992.0`) round-trip
-/// losslessly as `Float` across both in-memory `Json` and `.stringify()` text APIs.
+/// Encodes a finite canonical `Float` preserving exact `Float` identity across
+/// both in-memory `Json` and `.stringify()` text round-trips.
+///
+/// Fractional floats (`c != c.trunc()`) stay allocation-free (`repr=None`)
+/// because both in-memory decoders and RFC 8259 stringification always classify
+/// them as `Float`; integer-valued floats (`0.0`, `1.0`, `9007199254740992.0`)
+/// carry explicit `.0`/exponent `repr` so `Any`/`Set` columns never conflate them with `Int`.
 fn encode_float_json(d : Double) -> Json raise DatalogError {
   let c = canon_float(d)
-  let s = if c == 0.0 { "0" } else { c.to_string() }
+  if c != c.trunc() {
+    return Json::number(c)
+  }
+  if c == 0.0 {
+    return Json::number(0.0, repr="0.0")
+  }
+  let s = c.to_string()
   if raw_has_frac_or_exp(s) {
     Json::number(c, repr=s)
   } else {
@@ -955,7 +965,7 @@ fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError 
   let budget = new_node_budget(vt.set_tree_node_limit())
   budget.charge(1, "JSON Set")
   let frames : Array[(Array[Json], Int32, Array[ValId])] = [
-    (root_elems, 0, Array(capacity=root_elems.length())),
+    (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
   ]
   while true {
     let top_idx = frames.length() - 1
@@ -972,7 +982,9 @@ fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError 
             )
           }
           budget.charge(1, "JSON Set")
-          frames.push((sub, 0, Array(capacity=sub.length())))
+          frames.push(
+            (sub, 0, Array(capacity=bounded_cap(sub.length(), budget))),
+          )
         }
         other => {
           budget.charge(1, "JSON Set")
@@ -1176,7 +1188,7 @@ fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
   let budget = new_node_budget(MAX_SET_TREE_NODES)
   budget.charge(1, "JSON Set")
   let frames : Array[(Array[Json], Int32, Array[Value])] = [
-    (root_elems, 0, Array(capacity=root_elems.length())),
+    (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
   ]
   while true {
     let top_idx = frames.length() - 1
@@ -1193,7 +1205,9 @@ fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
             )
           }
           budget.charge(1, "JSON Set")
-          frames.push((sub, 0, Array(capacity=sub.length())))
+          frames.push(
+            (sub, 0, Array(capacity=bounded_cap(sub.length(), budget))),
+          )
         }
         other => {
           budget.charge(1, "JSON Set")
