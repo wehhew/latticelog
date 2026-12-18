@@ -181,7 +181,10 @@ fn Parser::parse_col_spec(
 ) -> ColSpec raise DatalogError {
   // Supports either `name: Type` or unnamed `Type`
   if self.peek_at(1).kind == Colon {
-    let (name, _) = self.expect_ident("column name")
+    let (name, name_sp) = self.expect_ident("column name")
+    if name == "_" {
+      raise self.syntax_err("`_` cannot be used as a column name", name_sp)
+    }
     ignore(self.bump()) // ':'
     let ty = self.parse_col_type()
     { name, ty, }
@@ -194,7 +197,10 @@ fn Parser::parse_col_spec(
 ///|
 fn Parser::parse_rel_decl(self : Parser) -> Stmt raise DatalogError {
   let kw = self.bump() // 'rel'
-  let (name, _) = self.expect_ident("relation name")
+  let (name, name_sp) = self.expect_ident("relation name")
+  if name == "_" {
+    raise self.syntax_err("`_` cannot be used as a relation name", name_sp)
+  }
   ignore(self.expect(LParen, "`(` after relation name"))
   let cols : Array[ColSpec] = []
   if self.peek().kind != RParen {
@@ -225,7 +231,10 @@ fn Parser::parse_rel_decl(self : Parser) -> Stmt raise DatalogError {
 ///|
 fn Parser::parse_lat_decl(self : Parser) -> Stmt raise DatalogError {
   let kw = self.bump() // 'lat'
-  let (name, _) = self.expect_ident("lattice relation name")
+  let (name, name_sp) = self.expect_ident("lattice relation name")
+  if name == "_" {
+    raise self.syntax_err("`_` cannot be used as a relation name", name_sp)
+  }
   ignore(self.expect(LParen, "`(` after lattice relation name"))
   let key_cols : Array[ColSpec] = []
   if self.peek().kind != Semicolon {
@@ -250,7 +259,10 @@ fn Parser::parse_lat_decl(self : Parser) -> Stmt raise DatalogError {
   )
   let mut val_name = "value"
   if self.peek_at(1).kind == Colon {
-    let (vn, _) = self.expect_ident("lattice value column name")
+    let (vn, vn_sp) = self.expect_ident("lattice value column name")
+    if vn == "_" {
+      raise self.syntax_err("`_` cannot be used as a column name", vn_sp)
+    }
     val_name = vn
     ignore(self.bump()) // ':'
   }
@@ -273,7 +285,30 @@ fn Parser::parse_lat_decl(self : Parser) -> Stmt raise DatalogError {
 }
 
 ///|
-fn Parser::parse_expr(self : Parser) -> Expr raise DatalogError {
+fn max_i32(a : Int32, b : Int32) -> Int32 {
+  if a >= b {
+    a
+  } else {
+    b
+  }
+}
+
+///|
+fn Parser::check_expr_depth(
+  self : Parser,
+  height : Int32,
+  sp : Span,
+) -> Unit raise DatalogError {
+  if self.depth + height > MAX_PARSE_DEPTH {
+    raise self.syntax_err(
+      "expression nesting depth exceeded limit (\{MAX_PARSE_DEPTH})",
+      sp,
+    )
+  }
+}
+
+///|
+fn Parser::parse_expr_h(self : Parser) -> (Expr, Int32) raise DatalogError {
   if self.depth >= MAX_PARSE_DEPTH {
     raise self.syntax_err(
       "expression nesting depth exceeded limit (\{MAX_PARSE_DEPTH})",
@@ -281,38 +316,56 @@ fn Parser::parse_expr(self : Parser) -> Expr raise DatalogError {
     )
   }
   self.depth += 1
-  let res = self.parse_or()
+  let res = self.parse_or_h()
   self.depth -= 1
   res
 }
 
 ///|
-fn Parser::parse_or(self : Parser) -> Expr raise DatalogError {
-  let mut lhs = self.parse_and()
+fn Parser::parse_expr(self : Parser) -> Expr raise DatalogError {
+  self.parse_expr_h().0
+}
+
+///|
+fn Parser::parse_or_h(self : Parser) -> (Expr, Int32) raise DatalogError {
+  let (init_lhs, init_h) = self.parse_and_h()
+  let mut lhs = init_lhs
+  let mut lhs_h = init_h
   while self.peek().kind == PipePipe {
-    ignore(self.bump())
-    let rhs = self.parse_and()
+    let op_tok = self.bump()
+    self.check_expr_depth(lhs_h + 1, op_tok.span)
+    let (rhs, rhs_h) = self.parse_and_h()
+    let next_h = max_i32(lhs_h, rhs_h) + 1
+    self.check_expr_depth(next_h, op_tok.span)
     let sp = merge_span(lhs.span(), rhs.span())
     lhs = Binary(Or, lhs, rhs, sp)
+    lhs_h = next_h
   }
-  lhs
+  (lhs, lhs_h)
 }
 
 ///|
-fn Parser::parse_and(self : Parser) -> Expr raise DatalogError {
-  let mut lhs = self.parse_cmp()
+fn Parser::parse_and_h(self : Parser) -> (Expr, Int32) raise DatalogError {
+  let (init_lhs, init_h) = self.parse_cmp_h()
+  let mut lhs = init_lhs
+  let mut lhs_h = init_h
   while self.peek().kind == AmpAmp {
-    ignore(self.bump())
-    let rhs = self.parse_cmp()
+    let op_tok = self.bump()
+    self.check_expr_depth(lhs_h + 1, op_tok.span)
+    let (rhs, rhs_h) = self.parse_cmp_h()
+    let next_h = max_i32(lhs_h, rhs_h) + 1
+    self.check_expr_depth(next_h, op_tok.span)
     let sp = merge_span(lhs.span(), rhs.span())
     lhs = Binary(And, lhs, rhs, sp)
+    lhs_h = next_h
   }
-  lhs
+  (lhs, lhs_h)
 }
 
 ///|
-fn Parser::parse_cmp(self : Parser) -> Expr raise DatalogError {
-  let lhs = self.parse_add()
+fn Parser::parse_cmp_h(self : Parser) -> (Expr, Int32) raise DatalogError {
+  let (lhs, lhs_h) = self.parse_add_h()
+  let op_sp = self.peek().span
   let op : BinOp? = match self.peek().kind {
     EqEq => Some(Eq)
     BangEq => Some(Ne)
@@ -333,62 +386,89 @@ fn Parser::parse_cmp(self : Parser) -> Expr raise DatalogError {
   match op {
     Some(bop) => {
       ignore(self.bump())
-      let rhs = self.parse_add()
-      Binary(bop, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+      self.check_expr_depth(lhs_h + 1, op_sp)
+      let (rhs, rhs_h) = self.parse_add_h()
+      let next_h = max_i32(lhs_h, rhs_h) + 1
+      self.check_expr_depth(next_h, op_sp)
+      (Binary(bop, lhs, rhs, merge_span(lhs.span(), rhs.span())), next_h)
     }
-    None => lhs
+    None => (lhs, lhs_h)
   }
 }
 
 ///|
-fn Parser::parse_add(self : Parser) -> Expr raise DatalogError {
-  let mut lhs = self.parse_mul()
+fn Parser::parse_add_h(self : Parser) -> (Expr, Int32) raise DatalogError {
+  let (init_lhs, init_h) = self.parse_mul_h()
+  let mut lhs = init_lhs
+  let mut lhs_h = init_h
   while true {
     match self.peek().kind {
       Plus => {
-        ignore(self.bump())
-        let rhs = self.parse_mul()
+        let op_tok = self.bump()
+        self.check_expr_depth(lhs_h + 1, op_tok.span)
+        let (rhs, rhs_h) = self.parse_mul_h()
+        let next_h = max_i32(lhs_h, rhs_h) + 1
+        self.check_expr_depth(next_h, op_tok.span)
         lhs = Binary(Add, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+        lhs_h = next_h
       }
       Minus => {
-        ignore(self.bump())
-        let rhs = self.parse_mul()
+        let op_tok = self.bump()
+        self.check_expr_depth(lhs_h + 1, op_tok.span)
+        let (rhs, rhs_h) = self.parse_mul_h()
+        let next_h = max_i32(lhs_h, rhs_h) + 1
+        self.check_expr_depth(next_h, op_tok.span)
         lhs = Binary(Sub, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+        lhs_h = next_h
       }
       _ => break
     }
   }
-  lhs
+  (lhs, lhs_h)
 }
 
 ///|
-fn Parser::parse_mul(self : Parser) -> Expr raise DatalogError {
-  let mut lhs = self.parse_unary()
+fn Parser::parse_mul_h(self : Parser) -> (Expr, Int32) raise DatalogError {
+  let (init_lhs, init_h) = self.parse_unary_h()
+  let mut lhs = init_lhs
+  let mut lhs_h = init_h
   while true {
     match self.peek().kind {
       Star => {
-        ignore(self.bump())
-        let rhs = self.parse_unary()
+        let op_tok = self.bump()
+        self.check_expr_depth(lhs_h + 1, op_tok.span)
+        let (rhs, rhs_h) = self.parse_unary_h()
+        let next_h = max_i32(lhs_h, rhs_h) + 1
+        self.check_expr_depth(next_h, op_tok.span)
         lhs = Binary(Mul, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+        lhs_h = next_h
       }
       Slash => {
-        ignore(self.bump())
-        let rhs = self.parse_unary()
+        let op_tok = self.bump()
+        self.check_expr_depth(lhs_h + 1, op_tok.span)
+        let (rhs, rhs_h) = self.parse_unary_h()
+        let next_h = max_i32(lhs_h, rhs_h) + 1
+        self.check_expr_depth(next_h, op_tok.span)
         lhs = Binary(Div, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+        lhs_h = next_h
       }
       Percent => {
-        ignore(self.bump())
-        let rhs = self.parse_unary()
+        let op_tok = self.bump()
+        self.check_expr_depth(lhs_h + 1, op_tok.span)
+        let (rhs, rhs_h) = self.parse_unary_h()
+        let next_h = max_i32(lhs_h, rhs_h) + 1
+        self.check_expr_depth(next_h, op_tok.span)
         lhs = Binary(Mod, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+        lhs_h = next_h
       }
       _ => break
     }
   }
-  lhs
+  (lhs, lhs_h)
 }
 
 ///|
-fn Parser::parse_unary(self : Parser) -> Expr raise DatalogError {
+fn Parser::parse_unary_h(self : Parser) -> (Expr, Int32) raise DatalogError {
   let ops : Array[(UnOp, Span)] = []
   while true {
     match self.peek().kind {
@@ -411,7 +491,7 @@ fn Parser::parse_unary(self : Parser) -> Expr raise DatalogError {
               let (uop, osp) = ops[i]
               expr = Unary(uop, expr, merge_span(osp, expr.span()))
             }
-            return expr
+            return (expr, ops.length())
           }
           IntLit(v) => {
             let lit = self.bump()
@@ -420,7 +500,7 @@ fn Parser::parse_unary(self : Parser) -> Expr raise DatalogError {
               let (uop, osp) = ops[i]
               expr = Unary(uop, expr, merge_span(osp, expr.span()))
             }
-            return expr
+            return (expr, ops.length())
           }
           FloatLit(d) => {
             let lit = self.bump()
@@ -432,7 +512,7 @@ fn Parser::parse_unary(self : Parser) -> Expr raise DatalogError {
               let (uop, osp) = ops[i]
               expr = Unary(uop, expr, merge_span(osp, expr.span()))
             }
-            return expr
+            return (expr, ops.length())
           }
           _ => ops.push((Neg, op.span))
         }
@@ -457,22 +537,27 @@ fn Parser::parse_unary(self : Parser) -> Expr raise DatalogError {
     }
   }
   self.depth += ops.length()
-  let mut expr = self.parse_primary()
+  let (inner, inner_h) = self.parse_primary_h()
   self.depth -= ops.length()
+  let total_h = inner_h + ops.length()
+  if ops.length() > 0 {
+    self.check_expr_depth(total_h, ops[0].1)
+  }
+  let mut expr = inner
   for i = ops.length() - 1; i >= 0; i = i - 1 {
     let (uop, osp) = ops[i]
     expr = Unary(uop, expr, merge_span(osp, expr.span()))
   }
-  expr
+  (expr, total_h)
 }
 
 ///|
-fn Parser::parse_primary(self : Parser) -> Expr raise DatalogError {
+fn Parser::parse_primary_h(self : Parser) -> (Expr, Int32) raise DatalogError {
   let tok = self.peek()
   match tok.kind {
     IntLit(v) => {
       ignore(self.bump())
-      LitInt(v, tok.span)
+      (LitInt(v, tok.span), 0)
     }
     MinIntMagnitude =>
       raise DatalogError::make(
@@ -484,35 +569,40 @@ fn Parser::parse_primary(self : Parser) -> Expr raise DatalogError {
       )
     FloatLit(d) => {
       ignore(self.bump())
-      LitFloat(d, tok.span)
+      (LitFloat(d, tok.span), 0)
     }
     KwTrue => {
       ignore(self.bump())
-      LitBool(true, tok.span)
+      (LitBool(true, tok.span), 0)
     }
     KwFalse => {
       ignore(self.bump())
-      LitBool(false, tok.span)
+      (LitBool(false, tok.span), 0)
     }
     StrLit(s) => {
       ignore(self.bump())
-      LitStr(s, tok.span)
+      (LitStr(s, tok.span), 0)
     }
     KwTop => {
       ignore(self.bump())
-      LitTop(tok.span)
+      (LitTop(tok.span), 0)
     }
     KwIntervalEmpty => {
       ignore(self.bump())
-      LitIntervalEmpty(tok.span)
+      (LitIntervalEmpty(tok.span), 0)
     }
     KwSet => {
       ignore(self.bump())
       ignore(self.expect(LBracket, "`[` after `set`"))
       let elems : Array[Expr] = []
+      let mut max_child_h = -1
       if self.peek().kind != RBracket {
         while true {
-          elems.push(self.parse_expr())
+          let (e, eh) = self.parse_expr_h()
+          elems.push(e)
+          if eh > max_child_h {
+            max_child_h = eh
+          }
           if self.peek().kind == Comma {
             ignore(self.bump())
             if self.peek().kind == RBracket {
@@ -524,11 +614,13 @@ fn Parser::parse_primary(self : Parser) -> Expr raise DatalogError {
         }
       }
       let rb = self.expect(RBracket, "`]` closing `set[...]`")
-      LitSet(elems, merge_span(tok.span, rb.span))
+      let h = max_child_h + 1
+      self.check_expr_depth(h, tok.span)
+      (LitSet(elems, merge_span(tok.span, rb.span)), h)
     }
     LParen => {
       ignore(self.bump())
-      let inner = self.parse_expr()
+      let inner = self.parse_expr_h()
       ignore(self.expect(RParen, "`)` closing parenthesized expression"))
       inner
     }
@@ -537,9 +629,14 @@ fn Parser::parse_primary(self : Parser) -> Expr raise DatalogError {
       if self.peek().kind == LParen {
         ignore(self.bump())
         let args : Array[Expr] = []
+        let mut max_child_h = -1
         if self.peek().kind != RParen {
           while true {
-            args.push(self.parse_expr())
+            let (a, ah) = self.parse_expr_h()
+            args.push(a)
+            if ah > max_child_h {
+              max_child_h = ah
+            }
             if self.peek().kind == Comma {
               ignore(self.bump())
               if self.peek().kind == RParen {
@@ -551,9 +648,11 @@ fn Parser::parse_primary(self : Parser) -> Expr raise DatalogError {
           }
         }
         let rp = self.expect(RParen, "`)` closing function call `\{name}(...)`")
-        Call(name, args, merge_span(tok.span, rp.span))
+        let h = max_child_h + 1
+        self.check_expr_depth(h, tok.span)
+        (Call(name, args, merge_span(tok.span, rp.span)), h)
       } else {
-        Var(name, tok.span)
+        (Var(name, tok.span), 0)
       }
     }
     _ => raise self.syntax_err("expected expression", tok.span)
@@ -563,6 +662,9 @@ fn Parser::parse_primary(self : Parser) -> Expr raise DatalogError {
 ///|
 fn Parser::parse_head_atom(self : Parser) -> HeadAtom raise DatalogError {
   let (rel, name_sp) = self.expect_ident("relation name")
+  if rel == "_" {
+    raise self.syntax_err("`_` cannot be used as a relation name", name_sp)
+  }
   ignore(self.expect(LParen, "`(` after relation name `\{rel}`"))
   let keys : Array[Expr] = []
   let mut lat_val : Expr? = None
@@ -670,6 +772,9 @@ fn Parser::parse_pattern(self : Parser) -> Pattern raise DatalogError {
 ///|
 fn Parser::parse_atom_pat(self : Parser) -> AtomPat raise DatalogError {
   let (rel, name_sp) = self.expect_ident("relation name")
+  if rel == "_" {
+    raise self.syntax_err("`_` cannot be used as a relation name", name_sp)
+  }
   ignore(self.expect(LParen, "`(` after relation name `\{rel}`"))
   let keys : Array[Pattern] = []
   let mut lat_val : Pattern? = None
@@ -743,18 +848,20 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
       if self.peek().kind == KwAgg {
         ignore(self.bump())
         let (op_name, op_sp) = self.expect_ident(
-          "aggregation operator (`count`, `sum`, `min`, `max`)",
+          "aggregation operator (`count`, `count_distinct`, `sum`, `min`, `max`, `collect_set`)",
         )
         let op : AggOp = match op_name {
           "count" => Count
+          "count_distinct" => CountDistinct
           "sum" => Sum
           "min" => Min
           "max" => Max
+          "collect_set" => CollectSet
           _ =>
             raise self.syntax_err(
               "unknown aggregation operator `\{op_name}`",
               op_sp,
-              hint="supported aggregation operators are `count()`, `sum(col)`, `min(col)`, `max(col)`",
+              hint="supported aggregation operators are `count()`, `count_distinct(col)`, `sum(col)`, `min(col)`, `max(col)`, `collect_set(col)`",
             )
         }
         ignore(
@@ -771,7 +878,7 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
                 hint="use `let n = agg count() over Atom(...)` for tuple count",
               )
             }
-          Sum | Min | Max => {
+          CountDistinct | Sum | Min | Max | CollectSet => {
             let (c, cs) = self.expect_ident(
               "column variable inside `agg \{op_name}(col)`",
             )

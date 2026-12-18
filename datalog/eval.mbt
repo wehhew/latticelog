@@ -5,6 +5,211 @@ priv enum EvalOutcome {
 }
 
 ///|
+/// Per-branch soft-capped flat open-addressing deduplication set for `PlanOp::DedupCut`.
+///
+/// Uses generation stamping (`gens[slot] == gen`) so top-level branch resets are O(1),
+/// starts empty (lazy `0 -> 64 -> ... -> max_cap`), trips an adaptive 0%-hit circuit
+/// breaker at `cap >= 16_384`, and passes through cleanly on saturation (never errors).
+priv struct DedupSet {
+  width : Int32
+  max_cap : Int32
+  mut cap : Int32
+  mut mask : Int32
+  mut gen : Int32
+  mut zero_seen_gen : Int32
+  mut count : Int32
+  mut hits : Int32
+  mut saturated : Bool
+  mut gens : FixedArray[Int32]
+  mut keys : FixedArray[ValId]
+  // Optional lazy 1024-slot direct-mapped semi-join probe cache for fused 1-col `ProbeIndex + DedupCut`
+  mut pc_gens : FixedArray[Int32]
+  mut pc_keys : FixedArray[ValId]
+  mut pc_starts : FixedArray[Int32]
+  mut pc_lens : FixedArray[Int32]
+  pc_vals : Array[ValId]
+}
+
+///|
+fn new_dedup_set(width : Int32, max_index_entries : Int32) -> DedupSet {
+  let max_cap = if width <= 0 {
+    0
+  } else {
+    let slot_cost = width + 1
+    let limit = max_index_entries / slot_cost
+    let mut mc = 64
+    while mc < 262_144 &&
+          mc * 2 <= limit &&
+          (mc * 2).to_int64() * width.to_int64() <= 16_777_216L {
+      mc = mc * 2
+    }
+    mc
+  }
+  {
+    width,
+    max_cap,
+    cap: 0,
+    mask: -1,
+    gen: 0,
+    zero_seen_gen: -1,
+    count: 0,
+    hits: 0,
+    saturated: false,
+    gens: [],
+    keys: [],
+    pc_gens: [],
+    pc_keys: [],
+    pc_starts: [],
+    pc_lens: [],
+    pc_vals: [],
+  }
+}
+
+///|
+/// Advances generation at top-level branch entry (handles `Int32` wrap safely).
+fn DedupSet::reset_generation(self : DedupSet) -> Unit {
+  if self.gen == 0x7FFF_FFFF {
+    for i = 0; i < self.cap; i = i + 1 {
+      self.gens.unsafe_set(i, 0)
+    }
+    for i = 0; i < self.pc_gens.length(); i = i + 1 {
+      self.pc_gens.unsafe_set(i, 0)
+    }
+    self.gen = 1
+    self.zero_seen_gen = 0
+  } else {
+    self.gen = self.gen + 1
+  }
+  self.count = 0
+  self.hits = 0
+  self.saturated = false
+  self.pc_vals.clear()
+}
+
+///|
+fn DedupSet::ensure_pc_tables(self : DedupSet) -> Unit {
+  if self.pc_gens.length() == 0 {
+    self.pc_gens = FixedArray::make(1024, 0)
+    self.pc_keys = FixedArray::make(1024, val_bottom)
+    self.pc_starts = FixedArray::make(1024, 0)
+    self.pc_lens = FixedArray::make(1024, 0)
+  }
+}
+
+///|
+fn DedupSet::rehash_to(self : DedupSet, new_cap : Int32) -> Unit {
+  let old_cap = self.cap
+  let old_gens = self.gens
+  let old_keys = self.keys
+  let w = self.width
+  let cur_gen = self.gen
+  let new_gens = FixedArray::make(new_cap, 0)
+  let new_keys = FixedArray::make(new_cap * w, val_bottom)
+  let new_mask = new_cap - 1
+  for s = 0; s < old_cap; s = s + 1 {
+    if old_gens.unsafe_get(s) != cur_gen {
+      continue
+    }
+    let base = s * w
+    let mut h = HASH_SEED
+    for j = 0; j < w; j = j + 1 {
+      h = mix_u32(h, old_keys.unsafe_get(base + j).0)
+    }
+    h = finalize_hash(h)
+    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
+    while new_gens.unsafe_get(pos) == cur_gen {
+      pos = (pos + 1) & new_mask
+    }
+    new_gens.unsafe_set(pos, cur_gen)
+    let nbase = pos * w
+    for j = 0; j < w; j = j + 1 {
+      new_keys.unsafe_set(nbase + j, old_keys.unsafe_get(base + j))
+    }
+  }
+  self.cap = new_cap
+  self.mask = new_mask
+  self.gens = new_gens
+  self.keys = new_keys
+}
+
+///|
+/// Returns `true` if the tuple `regs[live_regs[..]]` was already seen in this
+/// branch generation (caller should prune); otherwise inserts it (or passes
+/// through on saturation) and returns `false`.
+fn DedupSet::seen_or_insert(
+  self : DedupSet,
+  regs : FixedArray[ValId],
+  live_regs : FixedArray[Int32],
+) -> Bool {
+  let w = self.width
+  if w == 0 {
+    if self.zero_seen_gen == self.gen {
+      return true
+    }
+    self.zero_seen_gen = self.gen
+    return false
+  }
+  if self.saturated {
+    return false
+  }
+  if self.cap == 0 {
+    let init_cap = 64
+    self.cap = init_cap
+    self.mask = init_cap - 1
+    self.gens = FixedArray::make(init_cap, 0)
+    self.keys = FixedArray::make(init_cap * w, val_bottom)
+  }
+  let h = hash_regs_by_idx(regs, live_regs)
+  let cur_gen = self.gen
+  let mask = self.mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while self.gens.unsafe_get(pos) == cur_gen {
+    let base = pos * w
+    let mut eq = true
+    for j = 0; j < w; j = j + 1 {
+      if self.keys.unsafe_get(base + j) !=
+        regs.unsafe_get(live_regs.unsafe_get(j)) {
+        eq = false
+        break
+      }
+    }
+    if eq {
+      self.hits = self.hits + 1
+      return true
+    }
+    pos = (pos + 1) & mask
+  }
+  let next_count = self.count + 1
+  if next_count >= self.cap - (self.cap >> 2) {
+    if self.cap >= 16_384 && self.hits == 0 {
+      self.saturated = true
+      return false
+    }
+    if self.cap >= self.max_cap {
+      self.saturated = true
+      return false
+    }
+    let mut next_cap = self.cap * 4
+    if next_cap > self.max_cap {
+      next_cap = self.max_cap
+    }
+    self.rehash_to(next_cap)
+    let nmask = self.mask
+    pos = (h & nmask.reinterpret_as_uint()).reinterpret_as_int()
+    while self.gens.unsafe_get(pos) == cur_gen {
+      pos = (pos + 1) & nmask
+    }
+  }
+  self.gens.unsafe_set(pos, cur_gen)
+  let base = pos * w
+  for j = 0; j < w; j = j + 1 {
+    self.keys.unsafe_set(base + j, regs.unsafe_get(live_regs.unsafe_get(j)))
+  }
+  self.count = next_count
+  false
+}
+
+///|
 /// Exclusive per-`AggBind` lazy group cache (`06` P0-7 + Red-Team Bug 8A/8B/8C).
 ///
 /// Partitions matching `tid`s on first hit (zero arithmetic/type evaluation),
@@ -223,6 +428,49 @@ fn eval_agg_fold_group(
   let cnt = tids.length()
   match op {
     Count => (Val(vt.intern_int(cnt.to_int64())), cnt)
+    CountDistinct => {
+      if cnt == 1 {
+        return (Val(pack_inline_int(1L)), 1)
+      }
+      let col = tbl.cols.unsafe_get(col_idx)
+      let vals : Array[ValId] = Array(capacity=cnt)
+      for i = 0; i < cnt; i = i + 1 {
+        vals.push(col.get(tids[i]))
+      }
+      vals.sort_by((a, b) => a.0.compare(b.0))
+      let mut distinct = 1
+      let mut prev = vals[0]
+      for i = 1; i < cnt; i = i + 1 {
+        let cur = vals[i]
+        if cur != prev {
+          distinct += 1
+          prev = cur
+        }
+      }
+      (Val(vt.intern_int(distinct.to_int64())), cnt)
+    }
+    CollectSet => {
+      let col = tbl.cols.unsafe_get(col_idx)
+      if cnt == 1 {
+        return (Val(vt.intern_sorted_set([col.get(tids[0])])), 1)
+      }
+      let vals : Array[ValId] = Array(capacity=cnt)
+      for i = 0; i < cnt; i = i + 1 {
+        vals.push(col.get(tids[i]))
+      }
+      vals.sort_by((a, b) => a.0.compare(b.0))
+      let dedup : Array[ValId] = Array(capacity=cnt)
+      let mut prev = vals[0]
+      dedup.push(prev)
+      for i = 1; i < cnt; i = i + 1 {
+        let cur = vals[i]
+        if cur != prev {
+          dedup.push(cur)
+          prev = cur
+        }
+      }
+      (Val(vt.intern_sorted_set(dedup)), cnt)
+    }
     Sum => {
       let col = tbl.cols.unsafe_get(col_idx)
       let mut all_int = true
@@ -312,7 +560,8 @@ fn eval_agg_empty(
   vt : ValTable,
 ) -> (EvalOutcome, Int32) raise DatalogError {
   match op {
-    Count => (Val(pack_inline_int(0L)), 0)
+    Count | CountDistinct => (Val(pack_inline_int(0L)), 0)
+    CollectSet => (Val(val_empty_set), 0)
     Min | Max => (Skip, 0)
     Sum => {
       let is_flt = static_ty == Float ||
@@ -395,7 +644,7 @@ fn eval_agg_step(
 
 ///|
 /// Evaluates a `CompiledExpr` over `regs` and `vt` with Kleene 3VL `Skip` semantics,
-/// 4-target checked arithmetic, and all 34 built-in + custom functions.
+/// 4-target checked arithmetic, and all 51 built-in + custom functions.
 fn eval_compiled_expr(
   expr : CompiledExpr,
   regs : FixedArray[ValId],
@@ -625,6 +874,56 @@ fn eval_builtin_or_custom_call(
       }
     "iv_empty" => Val(val_interval_empty)
     "iv_top" => Val(val_interval_top)
+    "iv_le" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) => Val(vt.intern_interval(None, Some(k)))
+        None => raise DatalogError::type_mismatch("`iv_le` expects Int")
+      }
+    "iv_ge" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) => Val(vt.intern_interval(Some(k), None))
+        None => raise DatalogError::type_mismatch("`iv_ge` expects Int")
+      }
+    "iv_lt" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) =>
+          if k == @int64.MIN_VALUE {
+            Val(val_interval_empty)
+          } else {
+            Val(vt.intern_interval(None, Some(k - 1L)))
+          }
+        None => raise DatalogError::type_mismatch("`iv_lt` expects Int")
+      }
+    "iv_gt" =>
+      match vt.as_int(args.unsafe_get(0)) {
+        Some(k) =>
+          if k == @int64.MAX_VALUE {
+            Val(val_interval_empty)
+          } else {
+            Val(vt.intern_interval(Some(k + 1L), None))
+          }
+        None => raise DatalogError::type_mismatch("`iv_gt` expects Int")
+      }
+    "iv_meet" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if !is_interval_vid(a) || !is_interval_vid(b) {
+        raise DatalogError::type_mismatch(
+          "`iv_meet` expects (Interval, Interval)",
+        )
+      }
+      Val(vt.interval_meet(a, b))
+    }
+    "iv_join" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if !is_interval_vid(a) || !is_interval_vid(b) {
+        raise DatalogError::type_mismatch(
+          "`iv_join` expects (Interval, Interval)",
+        )
+      }
+      Val(vt.interval_join(a, b))
+    }
     "iv_is_empty" => {
       let a = args.unsafe_get(0)
       if !is_interval_vid(a) {
@@ -758,6 +1057,14 @@ fn eval_builtin_or_custom_call(
         raise DatalogError::type_mismatch("`diff` expects (Set, Set)")
       }
       Val(vt.set_diff(a, b))
+    }
+    "is_subset" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if a.tag() != TAG_SET || b.tag() != TAG_SET {
+        raise DatalogError::type_mismatch("`is_subset` expects (Set, Set)")
+      }
+      Val(ValTable::intern_bool(vt.set_is_subset(a, b)))
     }
     "size" => {
       let a = args.unsafe_get(0)
@@ -919,12 +1226,110 @@ fn eval_builtin_or_custom_call(
             "`str_starts_with` expects (Str, Str)",
           )
       }
+    "str_ends_with" =>
+      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
+        (Some(a), Some(b)) => Val(ValTable::intern_bool(a.has_suffix(b)))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_ends_with` expects (Str, Str)",
+          )
+      }
+    "str_lower" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_lower` expects Str")
+      }
+      Val(vt.str_ascii_case(a, false))
+    }
+    "str_upper" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_upper` expects Str")
+      }
+      Val(vt.str_ascii_case(a, true))
+    }
+    "str_trim" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_trim` expects Str")
+      }
+      Val(vt.str_trim_ascii(a))
+    }
+    "str_index_of" =>
+      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
+        (Some(a), Some(b)) => {
+          let idx : Int64 = if b.length() == 0 {
+            0L
+          } else {
+            match a.find(b) {
+              Some(p) => p.to_int64()
+              None => -1L
+            }
+          }
+          Val(vt.intern_int(idx))
+        }
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_index_of` expects (Str, Str)",
+          )
+      }
+    "str_last_index_of" =>
+      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
+        (Some(a), Some(b)) => {
+          let idx : Int64 = if b.length() == 0 {
+            a.length().to_int64()
+          } else {
+            match a.rev_find(b) {
+              Some(p) => p.to_int64()
+              None => -1L
+            }
+          }
+          Val(vt.intern_int(idx))
+        }
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_last_index_of` expects (Str, Str)",
+          )
+      }
+    "str_slice" => {
+      let a = args.unsafe_get(0)
+      match
+        (
+          a.tag() == TAG_STR,
+          vt.as_int(args.unsafe_get(1)),
+          vt.as_int(args.unsafe_get(2)),
+        ) {
+        (true, Some(st), Some(en)) => Val(vt.str_slice_utf16(a, st, en))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_slice` expects (Str, Int, Int)",
+          )
+      }
+    }
+    "str_split_set" => {
+      let a = args.unsafe_get(0)
+      let b = args.unsafe_get(1)
+      if a.tag() != TAG_STR || b.tag() != TAG_STR {
+        raise DatalogError::type_mismatch("`str_split_set` expects (Str, Str)")
+      }
+      Val(vt.str_split_set(a, b))
+    }
+    "to_str" => Val(vt.val_to_str(args.unsafe_get(0)))
+    "parse_int" =>
+      match vt.as_str(args.unsafe_get(0)) {
+        Some(s) =>
+          match parse_int64_ascii(s) {
+            Some(i) => Val(vt.intern_int(i))
+            None => Skip
+          }
+        None => raise DatalogError::type_mismatch("`parse_int` expects Str")
+      }
     _ =>
       match custom_fns.get(name) {
         Some((_, _, f)) => {
           let pub_args : Array[Value] = Array(capacity=args.length())
           for i = 0; i < args.length(); i = i + 1 {
-            pub_args.push(vt.materialize(args.unsafe_get(i)))
+            pub_args.push(vt.materialize_checked(args.unsafe_get(i)))
           }
           Val(vt.intern_value(f(pub_args)))
         }
@@ -1040,8 +1445,8 @@ fn lattice_join_vid(
     Custom(name) =>
       match custom_lattices.get(name) {
         Some(ops) => {
-          let va = vt.materialize(a)
-          let vb = vt.materialize(b)
+          let va = vt.materialize_checked(a)
+          let vb = vt.materialize_checked(b)
           vt.intern_value((ops.join)(va, vb))
         }
         None =>
@@ -1071,7 +1476,7 @@ fn lattice_leq_vid(
       match custom_lattices.get(name) {
         Some(ops) =>
           match ops.leq {
-            Some(f) => f(vt.materialize(a), vt.materialize(b))
+            Some(f) => f(vt.materialize_checked(a), vt.materialize_checked(b))
             None => lattice_join_vid(kind, a, b, vt, custom_lattices) == b
           }
         None =>
@@ -1093,16 +1498,17 @@ fn lattice_widen_vid(
   joined : ValId,
   vt : ValTable,
   custom_lattices : Map[String, LatticeOps],
+  widen_thresholds : FixedArray[Int64],
 ) -> ValId raise DatalogError {
   match kind {
-    Interval => vt.interval_widen(old, joined)
+    Interval => vt.interval_widen_thresholds(old, joined, widen_thresholds)
     Custom(name) =>
       match custom_lattices.get(name) {
         Some(ops) =>
           match ops.widen {
             Some(wf) => {
               let w = vt.intern_value(
-                wf(vt.materialize(old), vt.materialize(joined)),
+                wf(vt.materialize_checked(old), vt.materialize_checked(joined)),
               )
               if !lattice_leq_vid(kind, old, w, vt, custom_lattices) ||
                 !lattice_leq_vid(kind, joined, w, vt, custom_lattices) {
@@ -1122,5 +1528,47 @@ fn lattice_widen_vid(
           )
       }
     _ => joined
+  }
+}
+
+///|
+/// Narrows `(old, rhs)` (with `rhs <= old`) for built-in `Interval` (bounded
+/// descending `old.meet(rhs)`) or custom `narrow`, validating the sandwich law
+/// `rhs <= n && n <= old` at runtime on custom callbacks.
+fn lattice_narrow_vid(
+  kind : LatticeKind,
+  old : ValId,
+  rhs : ValId,
+  vt : ValTable,
+  custom_lattices : Map[String, LatticeOps],
+) -> ValId raise DatalogError {
+  match kind {
+    Interval => vt.interval_narrow(old, rhs)
+    Custom(name) =>
+      match custom_lattices.get(name) {
+        Some(ops) =>
+          match ops.narrow {
+            Some(nf) => {
+              let n = vt.intern_value(
+                nf(vt.materialize_checked(old), vt.materialize_checked(rhs)),
+              )
+              if !lattice_leq_vid(kind, rhs, n, vt, custom_lattices) ||
+                !lattice_leq_vid(kind, n, old, vt, custom_lattices) {
+                raise DatalogError::make(
+                  InvalidLatticeResult,
+                  "custom narrow for `\{name}` violates sandwich law `rhs <= narrow(old, rhs) <= old`",
+                )
+              }
+              n
+            }
+            None => old
+          }
+        None =>
+          raise DatalogError::make(
+            UnknownLattice,
+            "unknown custom lattice `\{name}`",
+          )
+      }
+    _ => old
   }
 }

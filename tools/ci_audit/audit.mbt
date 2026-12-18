@@ -244,6 +244,7 @@ fn stats_to_json(st : @latticelog.RunStats) -> Json {
   m["index_entries"] = Json::number(st.index_entries().to_double())
   m["string_bytes"] = Json::number(st.string_bytes().to_double())
   m["widening_applied"] = Json::number(st.widening_applied().to_double())
+  m["narrowing_applied"] = Json::number(st.narrowing_applied().to_double())
   Json::object(m)
 }
 

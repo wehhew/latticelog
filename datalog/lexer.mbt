@@ -474,10 +474,15 @@ fn Lexer::lex_number(self : Lexer) -> Token raise DatalogError {
     }
     { kind: FloatLit(c), span: sp, }
   } else {
-    if sv == "9223372036854775808" {
+    let mut nz_pos = start_pos
+    while nz_pos + 1 < self.pos && self.src.unsafe_get(nz_pos) == '0' {
+      nz_pos += 1
+    }
+    let trimmed = self.src.clamped_view(start=nz_pos, end=self.pos)
+    if trimmed == "9223372036854775808" {
       return { kind: MinIntMagnitude, span: sp, }
     }
-    let parsed = @string.parse_int64(sv, radix=10) catch {
+    let parsed = @string.parse_int64(trimmed, radix=10) catch {
       _ =>
         raise DatalogError::make(
           IntegerOverflow,

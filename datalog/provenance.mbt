@@ -60,6 +60,16 @@ priv enum ProofNode {
     upgrades_count~ : Int32,
     threshold_k~ : Int32,
   )
+  Narrowed(
+    rel_id~ : Int32,
+    key~ : FixedArray[ValId],
+    prior_id~ : Int32,
+    rhs_id~ : Int32,
+    prior_val~ : ValId,
+    rhs_val~ : ValId,
+    narrowed_val~ : ValId,
+    step~ : Int32,
+  )
   NegatedAbsence(
     rel_id~ : Int32,
     key_pattern~ : FixedArray[ValId?],
@@ -147,6 +157,10 @@ fn push_proof_children(node : ProofNode, stack : Array[Int32]) -> Unit {
       stack.push(prev_id)
       stack.push(trigger_id)
     }
+    Narrowed(prior_id~, rhs_id~, ..) => {
+      stack.push(prior_id)
+      stack.push(rhs_id)
+    }
   }
 }
 
@@ -210,6 +224,26 @@ fn remap_proof_node(node : ProofNode, remap : FixedArray[Int32]) -> ProofNode {
         widened_val~,
         upgrades_count~,
         threshold_k~,
+      )
+    Narrowed(
+      rel_id~,
+      key~,
+      prior_id~,
+      rhs_id~,
+      prior_val~,
+      rhs_val~,
+      narrowed_val~,
+      step~,
+    ) =>
+      Narrowed(
+        rel_id~,
+        key~,
+        prior_id=remap.unsafe_get(prior_id),
+        rhs_id=remap.unsafe_get(rhs_id),
+        prior_val~,
+        rhs_val~,
+        narrowed_val~,
+        step~,
       )
   }
 }
@@ -323,6 +357,10 @@ fn compact_proof_arena(
         push_root(prev_id)
         push_root(trigger_id)
       }
+      Narrowed(prior_id~, rhs_id~, ..) => {
+        push_root(prior_id)
+        push_root(rhs_id)
+      }
     }
   }
 
@@ -390,9 +428,11 @@ fn compact_proof_arena(
 fn agg_op_name(op : AggOp) -> String {
   match op {
     Count => "count"
+    CountDistinct => "count_distinct"
     Sum => "sum"
     Min => "min"
     Max => "max"
+    CollectSet => "collect_set"
   }
 }
 
@@ -449,6 +489,16 @@ fn export_proof_dag_json(
           work.push(trigger_id)
         }
       }
+      Narrowed(prior_id~, rhs_id~, ..) => {
+        if !visited.unsafe_get(prior_id) {
+          visited.unsafe_set(prior_id, true)
+          work.push(prior_id)
+        }
+        if !visited.unsafe_get(rhs_id) {
+          visited.unsafe_set(rhs_id, true)
+          work.push(rhs_id)
+        }
+      }
       LatticeJoin(rel_id=j_rel, key=j_key, prev_id~, contrib_id~, ..) => {
         // Iteratively flatten any nested LatticeJoin for the SAME (rel_id, key)
         // along BOTH `prev_id` and `contrib_id` spines (left-to-right order).
@@ -492,8 +542,16 @@ fn export_proof_dag_json(
     local_map[reachable[i]] = i
   }
 
+  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let mat_limit = vt.materialize_node_limit()
+  let mat_budget = new_node_budget(mat_limit)
+  let json_budget = new_node_budget(mat_limit)
   let encode_vid = fn(vid : ValId) -> Json raise DatalogError {
-    encode_value_json(vt.materialize(vid), AsString)
+    encode_value_json(
+      vt.materialize_bounded_opt(vid, memo, mat_budget),
+      AsString,
+      budget=json_budget,
+    )
   }
   let encode_vids = fn(arr : FixedArray[ValId]) -> Json raise DatalogError {
     let xs : Array[Json] = Array(capacity=arr.length())
@@ -510,7 +568,7 @@ fn export_proof_dag_json(
     match arena.nodes[pid] {
       EdbFact(rel_id~, key~, val~, epoch~) => {
         obj["type"] = Json::string("EdbFact")
-        obj["rel"] = Json::string(schemas[rel_id].name)
+        obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = encode_vids(key)
         if val is Some(v) {
           obj["value"] = encode_vid(v)
@@ -533,9 +591,9 @@ fn export_proof_dag_json(
         } else {
           schemas[head_rel_id].name
         }
-        obj["rule_name"] = Json::string(rname)
+        obj["rule_name"] = safe_json_string(rname)
         let head_obj : Map[String, Json] = Map([])
-        head_obj["rel"] = Json::string(schemas[head_rel_id].name)
+        head_obj["rel"] = safe_json_string(schemas[head_rel_id].name)
         head_obj["key"] = encode_vids(head_key)
         if head_val is Some(v) {
           head_obj["value"] = encode_vid(v)
@@ -556,7 +614,7 @@ fn export_proof_dag_json(
           let a = aggregates.unsafe_get(i)
           let ao : Map[String, Json] = Map([])
           ao["op"] = Json::string(agg_op_name(a.op))
-          ao["rel"] = Json::string(schemas[a.rel_id].name)
+          ao["rel"] = safe_json_string(schemas[a.rel_id].name)
           ao["group_key"] = encode_vids(a.group_key)
           ao["matched_count"] = Json::number(a.matched_count.to_double())
           ao["result"] = encode_vid(a.result)
@@ -566,7 +624,7 @@ fn export_proof_dag_json(
       }
       LatticeJoin(rel_id~, key~, val~, ..) => {
         obj["type"] = Json::string("LatticeJoin")
-        obj["rel"] = Json::string(schemas[rel_id].name)
+        obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = encode_vids(key)
         obj["value"] = encode_vid(val)
         let raw_inputs = flat_join_inputs[pid]
@@ -589,7 +647,7 @@ fn export_proof_dag_json(
         threshold_k~,
       ) => {
         obj["type"] = Json::string("Widened")
-        obj["rel"] = Json::string(schemas[rel_id].name)
+        obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = encode_vids(key)
         obj["prev_node"] = Json::number(local_map[prev_id].to_double())
         obj["trigger_node"] = Json::number(local_map[trigger_id].to_double())
@@ -600,6 +658,26 @@ fn export_proof_dag_json(
         obj["upgrades_count"] = Json::number(upgrades_count.to_double())
         obj["threshold_k"] = Json::number(threshold_k.to_double())
       }
+      Narrowed(
+        rel_id~,
+        key~,
+        prior_id~,
+        rhs_id~,
+        prior_val~,
+        rhs_val~,
+        narrowed_val~,
+        step~,
+      ) => {
+        obj["type"] = Json::string("Narrowed")
+        obj["rel"] = safe_json_string(schemas[rel_id].name)
+        obj["key"] = encode_vids(key)
+        obj["prior_node"] = Json::number(local_map[prior_id].to_double())
+        obj["rhs_node"] = Json::number(local_map[rhs_id].to_double())
+        obj["prior_value"] = encode_vid(prior_val)
+        obj["rhs_value"] = encode_vid(rhs_val)
+        obj["narrowed_value"] = encode_vid(narrowed_val)
+        obj["step"] = Json::number(step.to_double())
+      }
       NegatedAbsence(
         rel_id~,
         key_pattern~,
@@ -609,7 +687,7 @@ fn export_proof_dag_json(
         reason~,
       ) => {
         obj["type"] = Json::string("NegatedAbsence")
-        obj["rel"] = Json::string(schemas[rel_id].name)
+        obj["rel"] = safe_json_string(schemas[rel_id].name)
         let kp : Array[Json] = Array(capacity=key_pattern.length())
         for i = 0; i < key_pattern.length(); i = i + 1 {
           match key_pattern.unsafe_get(i) {

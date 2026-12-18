@@ -203,7 +203,7 @@ test "Stage 5 Follow-up 3: EdbStore and StagedTable MAX_SLOT_CAP guards" {
   let st = new_staged_table(tbl)
   st.check_can_insert(100)
   st.insert_new(FixedArray::make(1, pack_inline_int(1L)), -1, false, 100)
-  assert_eq(st.rows.length(), 1)
+  assert_eq(st.row_count, 1)
 }
 
 ///|

@@ -13,6 +13,7 @@ priv struct OracleLatticeOps {
   join : (Value, Value) -> Value raise DatalogError
   leq : ((Value, Value) -> Bool raise DatalogError)?
   widen : ((Value, Value) -> Value raise DatalogError)?
+  narrow : ((Value, Value) -> Value raise DatalogError)?
 }
 
 ///|
@@ -21,6 +22,7 @@ priv struct OracleStats {
   mut max_stratum_rounds : Int32
   mut total_facts : Int32
   mut widening_applied : Int32
+  mut narrowing_applied : Int32
 }
 
 ///|
@@ -54,6 +56,8 @@ priv struct OracleRelTable {
 ///|
 priv struct RefOracle {
   widen_delay : Int32
+  narrow_iterations : Int32
+  widen_thresholds : Array[Int64]
   max_iterations : Int32
   schemas : Array[OracleRelDecl]
   name_to_idx : Map[String, Int32]
@@ -201,7 +205,29 @@ fn oracle_canon_set(xs : Array[Value]) -> Value {
 }
 
 ///|
+const ORACLE_MAX_SET_DEPTH : Int32 = 64
+
+///|
+fn oracle_check_set_depth(v : Value, depth : Int32) -> Unit raise DatalogError {
+  match v {
+    Set(xs) => {
+      if depth + 1 > ORACLE_MAX_SET_DEPTH {
+        raise DatalogError::make(
+          ResourceLimitExceeded,
+          "nested Set depth exceeds limit \{ORACLE_MAX_SET_DEPTH}",
+        )
+      }
+      for x in xs {
+        oracle_check_set_depth(x, depth + 1)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
 fn oracle_canon_value(v : Value) -> Value raise DatalogError {
+  oracle_check_set_depth(v, 0)
   match v {
     Int(_) | Bool(_) | Str(_) | IntervalEmpty | Top | Custom(_) => v
     Float(d) => Float(oracle_canon_float(d))
@@ -359,6 +385,9 @@ fn oracle_to_lattice_interval(
 
 ///|
 fn oracle_from_lattice_interval(iv : @lattice.Interval) -> Value {
+  if iv.is_bottom() {
+    abort("internal invariant violated: unexpected Interval::Bottom in RefOracle")
+  }
   if iv.is_empty() {
     IntervalEmpty
   } else {
@@ -544,19 +573,39 @@ fn oracle_lattice_has_widen(
 }
 
 ///|
+fn oracle_lattice_has_narrow(
+  kind : LatticeKind,
+  customs : Map[String, OracleLatticeOps],
+) -> Bool {
+  match kind {
+    Interval => true
+    Custom(name) =>
+      match customs.get(name) {
+        Some(ops) => ops.narrow is Some(_)
+        None => false
+      }
+    _ => false
+  }
+}
+
+///|
 fn oracle_lattice_widen(
   kind : LatticeKind,
   old : Value,
   joined : Value,
   customs : Map[String, OracleLatticeOps],
+  widen_thresholds : ArrayView[Int64],
 ) -> Value? raise DatalogError {
   match kind {
     Interval => {
       let ia = oracle_to_lattice_interval(old)
       let ib = oracle_to_lattice_interval(joined)
-      Some(
-        oracle_from_lattice_interval(@lattice.WideningLattice::widen(ia, ib)),
-      )
+      let widened = if widen_thresholds.length() > 0 {
+        ia.widen_with_thresholds(ib, widen_thresholds)
+      } else {
+        @lattice.WideningLattice::widen(ia, ib)
+      }
+      Some(oracle_from_lattice_interval(widened))
     }
     Custom(name) =>
       match customs.get(name) {
@@ -582,6 +631,46 @@ fn oracle_lattice_widen(
           )
       }
     _ => None
+  }
+}
+
+///|
+fn oracle_lattice_narrow(
+  kind : LatticeKind,
+  old : Value,
+  rhs : Value,
+  customs : Map[String, OracleLatticeOps],
+) -> Value raise DatalogError {
+  match kind {
+    Interval => {
+      let ia = oracle_to_lattice_interval(old)
+      let ib = oracle_to_lattice_interval(rhs)
+      oracle_from_lattice_interval(ia.meet(ib))
+    }
+    Custom(name) =>
+      match customs.get(name) {
+        Some(ops) =>
+          match ops.narrow {
+            Some(nf) => {
+              let n = oracle_canon_value(nf(old, rhs))
+              if !oracle_lattice_leq(kind, rhs, n, customs) ||
+                !oracle_lattice_leq(kind, n, old, customs) {
+                raise DatalogError::make(
+                  InvalidLatticeResult,
+                  "custom narrow for `\{name}` violates sandwich law",
+                )
+              }
+              n
+            }
+            None => old
+          }
+        None =>
+          raise DatalogError::make(
+            UnknownLattice,
+            "unknown custom lattice `\{name}`",
+          )
+      }
+    _ => old
   }
 }
 
@@ -733,11 +822,20 @@ fn oracle_iv_arith(
 ///|
 fn new_ref_oracle(
   widen_delay~ : Int32 = 3,
+  narrow_iterations~ : Int32 = 0,
+  widen_thresholds~ : ArrayView[Int64] = [],
   max_iterations~ : Int32 = 10_000,
 ) -> RefOracle {
+  let clamp = fn(x : Int32) -> Int32 { if x < 0 { 0 } else { x } }
+  let ts : Array[Int64] = Array(capacity=widen_thresholds.length())
+  for t in widen_thresholds {
+    ts.push(t)
+  }
   {
-    widen_delay,
-    max_iterations,
+    widen_delay: clamp(widen_delay),
+    narrow_iterations: clamp(narrow_iterations),
+    widen_thresholds: ts,
+    max_iterations: clamp(max_iterations),
     schemas: [],
     name_to_idx: Map([]),
     custom_lattices: Map([]),
@@ -751,6 +849,7 @@ fn new_ref_oracle(
       max_stratum_rounds: 0,
       total_facts: 0,
       widening_applied: 0,
+      narrowing_applied: 0,
     },
   }
 }
@@ -816,7 +915,9 @@ fn RefOracle::eval_expr(
           Val(v) => vals.push(v)
         }
       }
-      Val(oracle_canon_set(vals))
+      let s = oracle_canon_set(vals)
+      oracle_check_set_depth(s, 0)
+      Val(s)
     }
     Var(name, _) =>
       match env.get(name) {
@@ -997,6 +1098,231 @@ fn RefOracle::eval_expr(
 }
 
 ///|
+fn oracle_str_ends_with(s : String, suf : String) -> Bool {
+  let n = s.length()
+  let m = suf.length()
+  if m > n {
+    return false
+  }
+  let off = n - m
+  for i = 0; i < m; i = i + 1 {
+    if s.unsafe_get(off + i) != suf.unsafe_get(i) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn oracle_str_ascii_case(s : String, to_upper : Bool) -> String {
+  let n = s.length()
+  let buf = StringBuilder(capacity=n)
+  let mut run = 0
+  for i = 0; i < n; i = i + 1 {
+    let u = s.unsafe_get(i)
+    let mapped : UInt16 = if to_upper {
+      if u >= 'a' && u <= 'z' {
+        (u.to_int() - 32).to_uint16()
+      } else {
+        u
+      }
+    } else if u >= 'A' && u <= 'Z' {
+      (u.to_int() + 32).to_uint16()
+    } else {
+      u
+    }
+    if mapped != u {
+      if i > run {
+        buf.write_view(s.unsafe_view(start=run, end=i))
+      }
+      buf.write_char(mapped.to_int().unsafe_to_char())
+      run = i + 1
+    }
+  }
+  if run < n {
+    buf.write_view(s.unsafe_view(start=run, end=n))
+  }
+  buf.to_string()
+}
+
+///|
+fn oracle_str_trim(s : String) -> String {
+  let n = s.length()
+  let is_ws = fn(u : UInt16) -> Bool {
+    u == ' ' || u == '\t' || u == '\n' || u == '\r'
+  }
+  let mut lo = 0
+  while lo < n && is_ws(s.unsafe_get(lo)) {
+    lo += 1
+  }
+  let mut hi = n
+  while hi > lo && is_ws(s.unsafe_get(hi - 1)) {
+    hi -= 1
+  }
+  s.unsafe_view(start=lo, end=hi).to_owned()
+}
+
+///|
+fn oracle_str_find_from(s : String, sub : String, start : Int32) -> Int32 {
+  let n = s.length()
+  let m = sub.length()
+  if m == 0 {
+    return if start <= n { start } else { -1 }
+  }
+  if start < 0 || start + m > n {
+    return -1
+  }
+  let last = n - m
+  for i = start; i <= last; i = i + 1 {
+    let mut ok = true
+    for j = 0; j < m; j = j + 1 {
+      if s.unsafe_get(i + j) != sub.unsafe_get(j) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn oracle_str_last_index_of(s : String, sub : String) -> Int64 {
+  let n = s.length()
+  let m = sub.length()
+  if m == 0 {
+    return n.to_int64()
+  }
+  if m > n {
+    return -1L
+  }
+  for i = n - m; i >= 0; i = i - 1 {
+    let mut ok = true
+    for j = 0; j < m; j = j + 1 {
+      if s.unsafe_get(i + j) != sub.unsafe_get(j) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      return i.to_int64()
+    }
+  }
+  -1L
+}
+
+///|
+fn oracle_str_slice(s : String, start : Int64, end : Int64) -> String {
+  let n = s.length()
+  let n64 = n.to_int64()
+  let lo = if start <= 0L {
+    0
+  } else if start >= n64 {
+    n
+  } else {
+    start.to_int()
+  }
+  let hi = if end <= 0L {
+    0
+  } else if end >= n64 {
+    n
+  } else {
+    end.to_int()
+  }
+  if lo >= hi {
+    ""
+  } else {
+    s.unsafe_view(start=lo, end=hi).to_owned()
+  }
+}
+
+///|
+fn oracle_str_split_set(s : String, sep : String) -> Value {
+  let n = s.length()
+  let m = sep.length()
+  let parts : Array[Value] = []
+  if m == 0 {
+    let mut i = 0
+    while i < n {
+      let u = s.unsafe_get(i)
+      let step = if u >= 0xD800 && u <= 0xDBFF && i + 1 < n {
+        let lo = s.unsafe_get(i + 1)
+        if lo >= 0xDC00 && lo <= 0xDFFF {
+          2
+        } else {
+          1
+        }
+      } else {
+        1
+      }
+      parts.push(Str(s.unsafe_view(start=i, end=i + step).to_owned()))
+      i += step
+    }
+    return oracle_canon_set(parts)
+  }
+  let mut cur = 0
+  while cur <= n {
+    let hit = oracle_str_find_from(s, sep, cur)
+    if hit < 0 {
+      parts.push(Str(s.unsafe_view(start=cur, end=n).to_owned()))
+      break
+    }
+    parts.push(Str(s.unsafe_view(start=cur, end=hit).to_owned()))
+    cur = hit + m
+  }
+  oracle_canon_set(parts)
+}
+
+///|
+fn oracle_parse_int_ascii(s : String) -> Int64? {
+  let n = s.length()
+  if n == 0 {
+    return None
+  }
+  let mut i = 0
+  let mut neg = false
+  let c0 = s.unsafe_get(0)
+  if c0 == '-' {
+    neg = true
+    i = 1
+  } else if c0 == '+' {
+    i = 1
+  }
+  if i >= n {
+    return None
+  }
+  for p = i; p < n; p = p + 1 {
+    let u = s.unsafe_get(p)
+    if u < '0' || u > '9' {
+      return None
+    }
+  }
+  while i < n && s.unsafe_get(i) == '0' {
+    i += 1
+  }
+  if i == n {
+    return Some(0L)
+  }
+  if n - i > 19 {
+    return None
+  }
+  let ten = @bigint.BigInt::from_int(10)
+  let mut acc = @bigint.BigInt::from_int(0)
+  for p = i; p < n; p = p + 1 {
+    let d = s.unsafe_get(p).to_int() - 48
+    acc = acc * ten + @bigint.BigInt::from_int(d)
+  }
+  let signed = if neg { -acc } else { acc }
+  if signed < oracle_i64_min_big() || signed > oracle_i64_max_big() {
+    None
+  } else {
+    Some(signed.to_int64())
+  }
+}
+
+///|
 fn RefOracle::eval_call(
   self : RefOracle,
   name : String,
@@ -1005,6 +1331,10 @@ fn RefOracle::eval_call(
   let expected_arity = match name {
     "iv_empty" | "iv_top" => 0
     "iv_point"
+    | "iv_le"
+    | "iv_ge"
+    | "iv_lt"
+    | "iv_gt"
     | "iv_is_empty"
     | "iv_not_empty"
     | "iv_is_bounded"
@@ -1017,8 +1347,15 @@ fn RefOracle::eval_call(
     | "to_float"
     | "to_int"
     | "abs"
-    | "str_len" => 1
+    | "str_len"
+    | "str_lower"
+    | "str_upper"
+    | "str_trim"
+    | "to_str"
+    | "parse_int" => 1
     "iv"
+    | "iv_meet"
+    | "iv_join"
     | "iv_lo_le"
     | "iv_hi_ge"
     | "iv_contains"
@@ -1028,6 +1365,7 @@ fn RefOracle::eval_call(
     | "union"
     | "intersect"
     | "diff"
+    | "is_subset"
     | "flat_add"
     | "flat_sub"
     | "flat_mul"
@@ -1035,7 +1373,12 @@ fn RefOracle::eval_call(
     | "max_val"
     | "str_concat"
     | "str_contains"
-    | "str_starts_with" => 2
+    | "str_starts_with"
+    | "str_ends_with"
+    | "str_index_of"
+    | "str_last_index_of"
+    | "str_split_set" => 2
+    "str_slice" => 3
     _ => -1
   }
   if expected_arity >= 0 && args.length() != expected_arity {
@@ -1063,6 +1406,36 @@ fn RefOracle::eval_call(
       }
     "iv_empty" => Val(IntervalEmpty)
     "iv_top" => Val(Interval(lo=None, hi=None))
+    "iv_le" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::le(k)))
+        _ => raise DatalogError::type_mismatch("`iv_le` expects Int")
+      }
+    "iv_ge" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::ge(k)))
+        _ => raise DatalogError::type_mismatch("`iv_ge` expects Int")
+      }
+    "iv_lt" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::lt(k)))
+        _ => raise DatalogError::type_mismatch("`iv_lt` expects Int")
+      }
+    "iv_gt" =>
+      match args[0] {
+        Int(k) => Val(oracle_from_lattice_interval(@lattice.Interval::gt(k)))
+        _ => raise DatalogError::type_mismatch("`iv_gt` expects Int")
+      }
+    "iv_meet" => {
+      let ia = oracle_to_lattice_interval(args[0])
+      let ib = oracle_to_lattice_interval(args[1])
+      Val(oracle_from_lattice_interval(ia.meet(ib)))
+    }
+    "iv_join" => {
+      let ia = oracle_to_lattice_interval(args[0])
+      let ib = oracle_to_lattice_interval(args[1])
+      Val(oracle_from_lattice_interval(@lattice.Lattice::join(ia, ib)))
+    }
     "iv_is_empty" =>
       match args[0] {
         IntervalEmpty => Val(Bool(true))
@@ -1150,6 +1523,20 @@ fn RefOracle::eval_call(
       match (args[0], args[1]) {
         (Set(a), Set(b)) => Val(oracle_set_diff(a, b))
         _ => raise DatalogError::type_mismatch("`diff` expects (Set, Set)")
+      }
+    "is_subset" =>
+      match (args[0], args[1]) {
+        (Set(a), Set(b)) => {
+          let mut ok = true
+          for x in a {
+            if !oracle_set_contains(b, x) {
+              ok = false
+              break
+            }
+          }
+          Val(Bool(ok))
+        }
+        _ => raise DatalogError::type_mismatch("`is_subset` expects (Set, Set)")
       }
     "size" =>
       match args[0] {
@@ -1289,6 +1676,75 @@ fn RefOracle::eval_call(
           raise DatalogError::type_mismatch(
             "`str_starts_with` expects (Str, Str)",
           )
+      }
+    "str_ends_with" =>
+      match (args[0], args[1]) {
+        (Str(a), Str(b)) => Val(Bool(oracle_str_ends_with(a, b)))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_ends_with` expects (Str, Str)",
+          )
+      }
+    "str_lower" =>
+      match args[0] {
+        Str(s) => Val(Str(oracle_str_ascii_case(s, false)))
+        _ => raise DatalogError::type_mismatch("`str_lower` expects Str")
+      }
+    "str_upper" =>
+      match args[0] {
+        Str(s) => Val(Str(oracle_str_ascii_case(s, true)))
+        _ => raise DatalogError::type_mismatch("`str_upper` expects Str")
+      }
+    "str_trim" =>
+      match args[0] {
+        Str(s) => Val(Str(oracle_str_trim(s)))
+        _ => raise DatalogError::type_mismatch("`str_trim` expects Str")
+      }
+    "str_index_of" =>
+      match (args[0], args[1]) {
+        (Str(a), Str(b)) => Val(Int(oracle_str_find_from(a, b, 0).to_int64()))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_index_of` expects (Str, Str)",
+          )
+      }
+    "str_last_index_of" =>
+      match (args[0], args[1]) {
+        (Str(a), Str(b)) => Val(Int(oracle_str_last_index_of(a, b)))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_last_index_of` expects (Str, Str)",
+          )
+      }
+    "str_slice" =>
+      match (args[0], args[1], args[2]) {
+        (Str(s), Int(st), Int(en)) => Val(Str(oracle_str_slice(s, st, en)))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_slice` expects (Str, Int, Int)",
+          )
+      }
+    "str_split_set" =>
+      match (args[0], args[1]) {
+        (Str(s), Str(sep)) => Val(oracle_str_split_set(s, sep))
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`str_split_set` expects (Str, Str)",
+          )
+      }
+    "to_str" =>
+      match args[0] {
+        Str(s) => Val(Str(s))
+        other => Val(Str(oracle_format_val(other)))
+      }
+    "parse_int" =>
+      match args[0] {
+        Str(s) =>
+          match oracle_parse_int_ascii(s) {
+            Some(i) => Val(Int(i))
+            None => Skip
+          }
+        _ => raise DatalogError::type_mismatch("`parse_int` expects Str")
       }
     _ =>
       match self.custom_fns.get(name) {
@@ -1859,14 +2315,7 @@ fn oracle_expr_can_error(expr : Expr) -> Bool {
     | LitIntervalEmpty(_)
     | Var(_) => false
     LitFloat(d, _) => !d.is_finite()
-    LitSet(xs, _) => {
-      for x in xs {
-        if oracle_expr_can_error(x) {
-          return true
-        }
-      }
-      false
-    }
+    LitSet(_, _) => true
     Unary(Not, inner, _) => !oracle_expr_is_guaranteed_bool(inner)
     Unary(Neg, _, _) => true
     Binary(Eq | Ne, l, r, _) =>
@@ -1890,7 +2339,7 @@ fn oracle_item_can_error(item : BodyItem) -> Bool {
     NegAtom(_) => false
     Filter(e) => !oracle_expr_is_guaranteed_bool(e)
     LetBind(expr~, ..) => oracle_expr_can_error(expr)
-    AggBind(op~, ..) => op != Count
+    AggBind(op~, ..) => op != Count && op != CountDistinct
     PosAtom(_) => false
   }
 }
@@ -2020,6 +2469,20 @@ fn RefOracle::eval_agg(
   }
   match op {
     Count => Val(Int(count))
+    CountDistinct =>
+      if matched_vals.length() == 0 {
+        Val(Int(0L))
+      } else {
+        match oracle_canon_set(matched_vals) {
+          Set(uniq) => Val(Int(uniq.length().to_int64()))
+          _ => abort("unreachable")
+        }
+      }
+    CollectSet => {
+      let s = oracle_canon_set(matched_vals)
+      oracle_check_set_depth(s, 0)
+      Val(s)
+    }
     Sum => {
       if matched_vals.length() == 0 {
         return match col_decl_ty {
@@ -2369,6 +2832,7 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
   self.stats.max_stratum_rounds = 0
   self.stats.total_facts = 0
   self.stats.widening_applied = 0
+  self.stats.narrowing_applied = 0
 
   let (sccs, comp_of) = self.compute_strata()
   let n_strata = sccs.length()
@@ -2394,6 +2858,7 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
     }
     let is_rec = stratum_rec[s]
     let mut s_rounds = 0
+    let mut stratum_widened = 0
     while true {
       s_rounds += 1
       self.stats.total_rounds += 1
@@ -2462,15 +2927,17 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
                           old_val,
                           joined,
                           self.custom_lattices,
+                          self.widen_thresholds,
                         ) {
-                        Some(w) => {
-                          self.stats.widening_applied += 1
-                          w
-                        }
+                        Some(w) => w
                         None => joined
                       }
                     } else {
                       joined
+                    }
+                    if oracle_compare_value(next_val, joined) != 0 {
+                      self.stats.widening_applied += 1
+                      stratum_widened += 1
                     }
                     self.tables[rid].lat_rows[k_enc] = (keys, next_val, next_up)
                     changed = true
@@ -2485,6 +2952,112 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
         break
       }
     }
+    // Optional bounded descending narrowing phase (isolated E ⊔ T_P(X^(k)))
+    if is_rec && self.narrow_iterations > 0 && stratum_widened > 0 {
+      let narrow_rel = Array::make(n, false)
+      let mut any_narrowable = false
+      for rid in sccs[s] {
+        if self.schemas[rid].lattice is Some((_, lk)) &&
+          oracle_lattice_has_narrow(lk, self.custom_lattices) {
+          narrow_rel[rid] = true
+          any_narrowable = true
+        }
+      }
+      if any_narrowable {
+        for _step = 1; _step <= self.narrow_iterations; _step = _step + 1 {
+          s_rounds += 1
+          self.stats.total_rounds += 1
+          if self.stats.total_rounds > self.max_iterations {
+            raise DatalogError::resource_limit(
+              "max_iterations",
+              self.max_iterations,
+            )
+          }
+          let dummy_rel : Array[Map[String, Array[Value]]] = Array::makei(n, fn(
+            _,
+          ) {
+            Map([])
+          })
+          let rhs_lat : Array[Map[String, (Array[Value], Value)]] = Array::makei(
+            n,
+            fn(_) { Map([]) },
+          )
+          // Seed rhs_lat from EDB first (E ⊔ T_P(X^(k)))
+          for rid in sccs[s] {
+            if !narrow_rel[rid] {
+              continue
+            }
+            let lk = self.schemas[rid].lattice.unwrap().1
+            let entries : Array[(String, Array[Value], Map[String, Value])] = []
+            self.edb_lat[rid].each(fn(k_enc, pair) {
+              entries.push((k_enc, pair.0, pair.1))
+            })
+            for ent in entries {
+              let (k_enc, keys, vmap) = ent
+              let vals : Array[Value] = []
+              vmap.each(fn(_, v) { vals.push(v) })
+              vals.sort_by(oracle_compare_value)
+              let mut acc = vals[0]
+              for i = 1; i < vals.length(); i = i + 1 {
+                acc = oracle_lattice_join(
+                  lk,
+                  acc,
+                  vals[i],
+                  self.custom_lattices,
+                )
+              }
+              rhs_lat[rid][k_enc] = (keys, acc)
+            }
+          }
+          for r in rules_s {
+            let hid = self.name_to_idx[r.head.rel]
+            if narrow_rel[hid] {
+              self.eval_rule_into_pending(r, dummy_rel, rhs_lat)
+            }
+          }
+          let mut step_changed = false
+          for rid in sccs[s] {
+            if !narrow_rel[rid] {
+              continue
+            }
+            let lk = self.schemas[rid].lattice.unwrap().1
+            let p_entries : Array[(String, Array[Value], Value)] = []
+            rhs_lat[rid].each(fn(k_enc, pair) {
+              p_entries.push((k_enc, pair.0, pair.1))
+            })
+            for ent in p_entries {
+              let (k_enc, keys, rhs_val) = ent
+              match self.tables[rid].lat_rows.get(k_enc) {
+                None => ()
+                Some((_, old_val, _)) =>
+                  if oracle_compare_value(old_val, rhs_val) != 0 &&
+                    oracle_lattice_leq(
+                      lk,
+                      rhs_val,
+                      old_val,
+                      self.custom_lattices,
+                    ) {
+                    let nv = oracle_lattice_narrow(
+                      lk,
+                      old_val,
+                      rhs_val,
+                      self.custom_lattices,
+                    )
+                    if oracle_compare_value(nv, old_val) != 0 {
+                      self.tables[rid].lat_rows[k_enc] = (keys, nv, 0)
+                      self.stats.narrowing_applied += 1
+                      step_changed = true
+                    }
+                  }
+              }
+            }
+          }
+          if !step_changed {
+            break
+          }
+        }
+      }
+    }
     if s_rounds > self.stats.max_stratum_rounds {
       self.stats.max_stratum_rounds = s_rounds
     }
@@ -2496,6 +3069,123 @@ fn RefOracle::run(self : RefOracle) -> OracleStats raise DatalogError {
   }
   self.stats.total_facts = facts
   self.stats
+}
+
+///|
+/// Non-aborting bounded Kleene iteration (ZERO widening, ZERO narrowing) capped at
+/// `max_stratum_rounds` per stratum for Tier-2 lower-bound verification (`I_Kleene,M <= I*_narrow`).
+fn RefOracle::run_bounded_kleene(
+  self : RefOracle,
+  max_stratum_rounds : Int32,
+) -> Unit raise DatalogError {
+  let n = self.schemas.length()
+  for rid = 0; rid < n; rid = rid + 1 {
+    self.tables[rid].rel_rows.clear()
+    self.tables[rid].lat_rows.clear()
+    match self.schemas[rid].lattice {
+      None =>
+        self.edb_rel[rid].each(fn(k_enc, row) {
+          self.tables[rid].rel_rows[k_enc] = row
+        })
+      Some((_, lk)) => {
+        let entries : Array[(String, Array[Value], Map[String, Value])] = []
+        self.edb_lat[rid].each(fn(k_enc, pair) {
+          entries.push((k_enc, pair.0, pair.1))
+        })
+        for ent in entries {
+          let (k_enc, keys, vmap) = ent
+          let vals : Array[Value] = []
+          vmap.each(fn(_, v) { vals.push(v) })
+          vals.sort_by(oracle_compare_value)
+          let mut acc = vals[0]
+          for i = 1; i < vals.length(); i = i + 1 {
+            acc = oracle_lattice_join(lk, acc, vals[i], self.custom_lattices)
+          }
+          self.tables[rid].lat_rows[k_enc] = (keys, acc, 0)
+        }
+      }
+    }
+  }
+  let (sccs, comp_of) = self.compute_strata()
+  let n_strata = sccs.length()
+  let stratum_rules : Array[Array[RuleStmt]] = Array::makei(n_strata, fn(_) {
+    []
+  })
+  let stratum_rec = Array::make(n_strata, false)
+  for r in self.rules {
+    let hid = self.name_to_idx[r.head.rel]
+    let s = comp_of[hid]
+    stratum_rules[s].push(r)
+    for item in r.body {
+      if item is PosAtom(a) && comp_of[self.name_to_idx[a.rel]] == s {
+        stratum_rec[s] = true
+      }
+    }
+  }
+  for s = 0; s < n_strata; s = s + 1 {
+    let rules_s = stratum_rules[s]
+    if rules_s.length() == 0 {
+      continue
+    }
+    let is_rec = stratum_rec[s]
+    let cap = if is_rec { max_stratum_rounds } else { 1 }
+    for _rd = 0; _rd < cap; _rd = _rd + 1 {
+      let pending_rel : Array[Map[String, Array[Value]]] = Array::makei(n, fn(
+        _,
+      ) {
+        Map([])
+      })
+      let pending_lat : Array[Map[String, (Array[Value], Value)]] = Array::makei(
+        n,
+        fn(_) { Map([]) },
+      )
+      for r in rules_s {
+        self.eval_rule_into_pending(r, pending_rel, pending_lat)
+      }
+      let mut changed = false
+      for rid in sccs[s] {
+        match self.schemas[rid].lattice {
+          None =>
+            pending_rel[rid].each(fn(k_enc, row) {
+              if !self.tables[rid].rel_rows.contains(k_enc) {
+                self.tables[rid].rel_rows[k_enc] = row
+                changed = true
+              }
+            })
+          Some((_, lk)) => {
+            let p_entries : Array[(String, Array[Value], Value)] = []
+            pending_lat[rid].each(fn(k_enc, pair) {
+              p_entries.push((k_enc, pair.0, pair.1))
+            })
+            for ent in p_entries {
+              let (k_enc, keys, pend_val) = ent
+              match self.tables[rid].lat_rows.get(k_enc) {
+                None => {
+                  self.tables[rid].lat_rows[k_enc] = (keys, pend_val, 0)
+                  changed = true
+                }
+                Some((_, old_val, _)) => {
+                  let joined = oracle_lattice_join(
+                    lk,
+                    old_val,
+                    pend_val,
+                    self.custom_lattices,
+                  )
+                  if oracle_compare_value(joined, old_val) != 0 {
+                    self.tables[rid].lat_rows[k_enc] = (keys, joined, 0)
+                    changed = true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if !changed || !is_rec {
+        break
+      }
+    }
+  }
 }
 
 ///|
@@ -2615,12 +3305,61 @@ fn RefOracle::query(
 }
 
 ///|
+fn oracle_hex_digit(n : Int32) -> Char {
+  if n < 10 {
+    (48 + n).unsafe_to_char()
+  } else {
+    (87 + n).unsafe_to_char()
+  }
+}
+
+///|
+/// Raw UTF-16 JSON string escaper for `RefOracle` (lone-surrogate safe; never panics).
+fn oracle_write_json_escaped_str(s : String, buf : StringBuilder) -> Unit {
+  buf.write_char('"')
+  let n = s.length()
+  let mut run = 0
+  for i = 0; i < n; i = i + 1 {
+    let u = s.unsafe_get(i)
+    if u == '"' || u == '\\' || u < 0x20 {
+      if i > run {
+        buf.write_view(s.unsafe_view(start=run, end=i))
+      }
+      match u {
+        '"' => buf.write_string("\\\"")
+        '\\' => buf.write_string("\\\\")
+        '\b' => buf.write_string("\\b")
+        0x0C => buf.write_string("\\f")
+        '\n' => buf.write_string("\\n")
+        '\r' => buf.write_string("\\r")
+        '\t' => buf.write_string("\\t")
+        _ => {
+          let code = u.to_int()
+          buf.write_string("\\u00")
+          buf.write_char(oracle_hex_digit((code >> 4) & 0xF))
+          buf.write_char(oracle_hex_digit(code & 0xF))
+        }
+      }
+      run = i + 1
+    }
+  }
+  if run < n {
+    buf.write_view(s.unsafe_view(start=run, end=n))
+  }
+  buf.write_char('"')
+}
+
+///|
 fn oracle_format_val(v : Value) -> String {
   match v {
     Int(i) => i.to_string()
-    Float(d) => d.to_string()
+    Float(d) => if d == 0.0 { "0" } else { d.to_string() }
     Bool(b) => b.to_string()
-    Str(s) => Json::string(s).stringify()
+    Str(s) => {
+      let buf = StringBuilder()
+      oracle_write_json_escaped_str(s, buf)
+      buf.to_string()
+    }
     Set(xs) => {
       let buf = StringBuilder()
       buf.write_string("set[")

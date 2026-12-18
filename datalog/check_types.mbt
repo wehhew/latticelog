@@ -735,14 +735,14 @@ fn check_expr_type(
           )
           Scalar(Interval)
         }
-        "iv_point" => {
+        "iv_point" | "iv_le" | "iv_ge" | "iv_lt" | "iv_gt" => {
           ignore(
             unify_expr_type_or_err(
               Scalar(Int),
               arg_types[0],
               args[0].span(),
               src,
-              "`iv_point`",
+              "`\{name}`",
             ),
           )
           Scalar(Interval)
@@ -793,7 +793,7 @@ fn check_expr_type(
           )
           Scalar(Bool)
         }
-        "iv_add" | "iv_sub" | "iv_mul" => {
+        "iv_add" | "iv_sub" | "iv_mul" | "iv_meet" | "iv_join" => {
           ignore(
             unify_expr_type_or_err(
               Scalar(Interval),
@@ -834,6 +834,27 @@ fn check_expr_type(
             ),
           )
           Scalar(Set)
+        }
+        "is_subset" => {
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Set),
+              arg_types[0],
+              args[0].span(),
+              src,
+              "`is_subset`",
+            ),
+          )
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Set),
+              arg_types[1],
+              args[1].span(),
+              src,
+              "`is_subset`",
+            ),
+          )
+          Scalar(Bool)
         }
         "size" => {
           ignore(
@@ -958,17 +979,29 @@ fn check_expr_type(
               )
           }
         }
-        "str_len" => {
+        "str_len" | "parse_int" => {
           ignore(
             unify_expr_type_or_err(
               Scalar(Str),
               arg_types[0],
               args[0].span(),
               src,
-              "`str_len`",
+              "`\{name}`",
             ),
           )
           Scalar(Int)
+        }
+        "str_lower" | "str_upper" | "str_trim" => {
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Str),
+              arg_types[0],
+              args[0].span(),
+              src,
+              "`\{name}`",
+            ),
+          )
+          Scalar(Str)
         }
         "str_concat" => {
           ignore(
@@ -991,7 +1024,7 @@ fn check_expr_type(
           )
           Scalar(Str)
         }
-        "str_contains" | "str_starts_with" => {
+        "str_contains" | "str_starts_with" | "str_ends_with" => {
           ignore(
             unify_expr_type_or_err(
               Scalar(Str),
@@ -1012,6 +1045,79 @@ fn check_expr_type(
           )
           Scalar(Bool)
         }
+        "str_index_of" | "str_last_index_of" => {
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Str),
+              arg_types[0],
+              args[0].span(),
+              src,
+              "`\{name}`",
+            ),
+          )
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Str),
+              arg_types[1],
+              args[1].span(),
+              src,
+              "`\{name}`",
+            ),
+          )
+          Scalar(Int)
+        }
+        "str_slice" => {
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Str),
+              arg_types[0],
+              args[0].span(),
+              src,
+              "`str_slice`",
+            ),
+          )
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Int),
+              arg_types[1],
+              args[1].span(),
+              src,
+              "`str_slice`",
+            ),
+          )
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Int),
+              arg_types[2],
+              args[2].span(),
+              src,
+              "`str_slice`",
+            ),
+          )
+          Scalar(Str)
+        }
+        "str_split_set" => {
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Str),
+              arg_types[0],
+              args[0].span(),
+              src,
+              "`str_split_set`",
+            ),
+          )
+          ignore(
+            unify_expr_type_or_err(
+              Scalar(Str),
+              arg_types[1],
+              args[1].span(),
+              src,
+              "`str_split_set`",
+            ),
+          )
+          Scalar(Set)
+        }
+        "to_str" => Scalar(Str)
         _ => Scalar(Any) // custom registered fn
       }
     }

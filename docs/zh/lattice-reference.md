@@ -30,7 +30,7 @@ import {
 | :--- | :--- | :--- |
 | `Lattice`（`: Eq`） | `bottom()`、`join(self, other)`、`leq(self, other)`（默认实现为 `self.join(other) == other`） | **幂等**（自己和自己合并仍是自己）、**交换**（先后顺序不影响结果）、**结合**（分组方式不影响结果）、**底元单位元**（任意值与 `bottom` 合并仍得原值）、**偏序一致**（`leq` 与 `join` 含义一致） |
 | `BoundedLattice`（`: Lattice`） | `top()` | 满足全部 `Lattice` 公理 + **顶元吸收**（`x.join(top) == top`，一旦升到顶值便不再改变） |
-| `WideningLattice`（`: Lattice`） | `widen(self, other)` | 满足全部 `Lattice` 公理 + **扩张性**（`a <= widen(a, b)` 且 `b <= widen(a, b)`，加宽后的结果必须完整包住原值） |
+| `WideningLattice`（`: Lattice`） | `widen(self, other)`、`narrow(self, other)`（默认返回 `self`） | 满足全部 `Lattice` 公理 + **扩张性**（`a <= widen(a, b)` 且 `b <= widen(a, b)`）+ **窄化夹逼律**（当 `rhs <= old` 时满足 `rhs <= narrow(old, rhs) <= old`） |
 
 ---
 
@@ -52,13 +52,14 @@ import {
 
 ---
 
-## `Interval` 外扩饱和算术与 Cousot 加宽
+## `Interval` 外扩饱和算术、阈值加宽与窄化
 
-`Interval::{add, sub, mul}` 内部采用精确的 `UInt64` 外扩饱和运算：当有限端点加减乘超出 64 位有符号整数边界时，会自动把该侧端点安全地放宽为 `None`（代表 `-∞` 或 `+∞`），在 Wasm / JS / Native 任何目标端上都不会因为 `INT64_MIN` / `INT64_MAX` 溢出而触发运行时崩溃（trap）：
+`Interval::{add, sub, mul}` 内部采用精确的 `UInt64` 外扩饱和运算：当有限端点加减乘超出 64 位有符号整数边界时，会自动把该侧端点安全地放宽为 `None`（代表 `-∞` 或 `+∞`），在 Wasm / JS / Native 任何目标端上都不会因为 `INT64_MIN` / `INT64_MAX` 溢出而触发运行时崩溃（trap）；同时提供 `Interval::meet`、`Interval::{le, ge, lt, gt}`、阈值加宽与 Cousot 窄化：
 
 - `Bottom` 会继续向外传播；`Empty`（空区间）会吸收非 `Bottom` 的操作数（例如 `Empty + [1, 2] == Empty`）。
 - `0 * ±infinity == 0`（遵循标准区间算术约定）。
-- `Interval::widen(prev, next)`（**Cousot 加宽**）会自动识别不断漂移的端点：如果下界比上一轮更小就一步放宽到 `-∞`（`None`），如果上界比上一轮更大就一步放宽到 `+∞`（`None`），从而确保带循环的分析必然在有限步内停下来。
+- `Interval::widen(prev, next)`（**Cousot 加宽**）会把漂移的下界放宽到 `-∞`、上界放宽到 `+∞`；`Interval::widen_with_thresholds(prev, next, thresholds)` 则优先吸附到有序阈值地标，再兜底放宽到无穷。
+- `Interval::meet(a, b)` 计算精确区间交集；`Interval::narrow(old, rhs)` 与 `Interval::narrow_with_thresholds(old, rhs, thresholds)` 在满足 `rhs <= narrowed <= old` 的前提下把无穷/阈值加宽边界向内收紧。
 
 ```moonbit
 let i0 = @lattice.Interval::point(0L)
@@ -89,7 +90,10 @@ assert_eq(@lattice.check_widening_laws(samples), None)
 内置检验器一览：
 - `check_lattice_laws(samples)` — 检查幂等律、交换律、结合律、`bottom` 单位元以及 `leq` 一致性
 - `check_bounded_lattice_laws(samples)` — 检查全部 `Lattice` 公理 + `top` 吸收律
-- `check_widening_laws(samples)` — 检查加宽扩张性：`a <= a.widen(b)` 且 `b <= a.widen(b)`
+- `check_widening_laws(samples)` / `check_widen_fn_laws(samples, widen_fn)` — 检查加宽扩张性：`a <= a.widen(b)` 且 `b <= a.widen(b)`
+- `check_narrowing_laws(samples)` / `check_narrow_fn_laws(samples, narrow_fn)` — 检查窄化夹逼律（当 `rhs <= old` 时满足 `rhs <= narrow(old, rhs) <= old`）
+- `check_meet_laws(samples, meet_fn)` — 检查交集幂等/交换/结合律、吸收律及偏序一致性
+- `check_threshold_widening_laws(samples, thresholds)` — 检查阈值加宽扩张性、右单调性以及对无界加宽的精化关系
 - `check_join_laws(samples, join_fn)` — 针对原始非 `Bottom` 合并回调函数 `(T, T) -> T`，检查幂等律、交换律与结合律
 
 ---

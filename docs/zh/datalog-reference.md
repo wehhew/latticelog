@@ -16,7 +16,7 @@
 | **[01. 快速上手与 10 分钟心智模型](01-getting-started.md)** | `rel`（普通关系表）与 `lat`（格表）的区别、为什么“缺键 = `Bottom`”、什么时候该选 Lattice Datalog 而不是 SQL 或手写图循环、首个完整程序与 CI `validate_program` 静态检查 |
 | **[02. DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)** | 9 种内置统一提升格的选型策略、自定义 `LatticeOps` 与 `check_lattice_laws` 公理自检、`agg` 分层聚合、无环 `let` 绑定，以及 Kleene 三值逻辑 `Skip` |
 | **[03. E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)** | `E001`–`E019` 全量错误码速查 + 6 个高频 `^~~~` 报错反例与精确拆层修复方法 |
-| **[04. 溯源 DAG、JSON 桥接与 `FromRow`](04-provenance-json-rowview.md)** | `explain()` 5 类 JSON 节点协议、`ShredSpec` 选择性拆解、4 表无 Schema `load_json_doc`、无损 `Int64` 编解码与零 JSON `RowView` 性能对比 |
+| **[04. 溯源 DAG、JSON 桥接与 `FromRow`](04-provenance-json-rowview.md)** | `explain()` 6 类 JSON 节点协议（含 `Narrowed`）、`ShredSpec` + `Coalesce` 选择性拆解、4 表无 Schema `load_json_doc`、无损 `Int64` 编解码与零 JSON `RowView` 性能对比 |
 | **[05. 四大工业实战范例（Cookbook）](05-cookbook.md)** | 4 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽 |
 | **[06. 内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)** | `ValId` 值驻留、列式（SoA）`Table`、`FlatHashIndex`、`EpochWindow`、`ProofArena` 标记-压缩回收、6 项资源硬预算调优与 `aborted` 事务锁恢复 |
 | **[`wehhew/latticelog/lattice` 独立格包指南](lattice-reference.md)** | 不引入 Datalog 引擎，单独复用数学格、饱和 `Interval` 区间算术与代数公理检验器 |
@@ -95,9 +95,9 @@ test "validate embedded policy rules" {
 | 推导规则 | `Head(...) :- Body1, Body2, ... .` | 必须满足范围受限（`E002`，结论里的变量必须在肯定条件中绑定）和分层规则（`E003`/`E006`） |
 | 分层否定 | `not Blocked(x)` / `not Score(x; 99)` | “分层”指先等被否定表整张算完再做判断；`not Atom(...)` 专用于表记录否定，布尔值取反请用 `!expr` |
 | 无环 `let` 绑定 | `let next = d + w` | 多个 `let` 之间不能循环引用（构成无环图 DAG）；算出的普通离散变量可以直接和肯定条件（`PosAtom`）的列做等值匹配（`CheckLetEq`） |
-| 分层聚合 | `let n = agg count() over Edge(x, _)` | 支持 `count()`、`sum(col)`、`min(col)`、`max(col)`。空分组时 `count`/`sum` 绑定为 `0`/`0.0`，`min`/`max` 则跳过当前规则。`Int` 求和采用 128 位精确累加器防溢出；`Float` 求和严格按规范逻辑主键序从左到右累加，确保四端舍入一致 |
-| 集合与特殊字面量 | `set[1, 2]`, `Top`, `IntervalEmpty` | `Top` 只允许出现在 `Flat<T>` 格值位置；`IntervalEmpty` 是 `Interval` 合并时的单位元（与任意区间合并仍得原区间） |
-| Kleene 三值逻辑 `Skip` | `iv_lo`, `iv_hi`, `flat_unwrap`, 空分组 `min`/`max` | 拆包无有效结果时，不抛错而是产出“跳过态 `Skip`”，直接忽略当前这组变量绑定（满足 `Skip \|\| true == true`、`false && Skip == false`、`!Skip == Skip`），绝不会在取反后误翻成 `true` |
+| 分层聚合 | `let n = agg count() over Edge(x, _)` | 支持 `count()`、`count_distinct(col)`、`sum(col)`、`min(col)`、`max(col)`、`collect_set(col)`。空分组时 `count`/`count_distinct`/`sum`/`collect_set` 分别绑定为 `0`/`0`/`0` 或 `0.0`/`set[]`，`min`/`max` 则跳过当前规则。`Int` 求和采用 128 位精确累加器防溢出；`Float` 求和严格按规范逻辑主键序从左到右累加；`collect_set` 受 `MAX_SET_DEPTH = 64` 与 `max_arena_cells` 预算保护 |
+| 集合与特殊字面量 | `set[1, 2]`, `Top`, `IntervalEmpty` | `Top` 只允许出现在 `Flat<T>` 格值位置；`IntervalEmpty` 是 `Interval` 合并时的单位元（与任意区间合并仍得原区间）；嵌套 `Set` 深度上限为 `64` |
+| Kleene 三值逻辑 `Skip` | `iv_lo`, `iv_hi`, `flat_unwrap`, `parse_int`, 空分组 `min`/`max` | 拆包或解析无有效结果时，不抛错而是产出“跳过态 `Skip`”，直接忽略当前这组变量绑定（满足 `Skip \|\| true == true`、`false && Skip == false`、`!Skip == Skip`），绝不会在取反后误翻成 `true` |
 
 ---
 
@@ -115,23 +115,23 @@ test "validate embedded policy rules" {
 | `Max<Float>` | `Float` | 有限规范浮点数，取 `max` | 无 | 单调方向与 `Max<Int>` 相同 |
 | `BoolOr` | `Bool` | `false < true`（逻辑或 `\|\|`） | 无 | 过滤条件中裸写 `b` 或 `b == true` 单调 |
 | `BoolAnd` | `Bool` | `true < false`（逻辑与 `&&`） | 无 | 过滤条件中 `!b` 或 `b == false` 单调；裸写 `b` 非单调 |
-| `SetUnion` | `Set` | 子集包含关系（求并集 `union`） | 无 | `x in s`、`union(s, t)`、`intersect(s, t)`、`diff(s, discrete_set)`、`size(s) >= k` 单调；`diff(_, s)`、`size(s) <= k`、`not in` 必须放到下一层 |
+| `SetUnion` | `Set` | 子集包含关系（求并集 `union`） | 无 | `x in s`、`is_subset(discrete_set, s)`（`Mono(BoolOr)`）、`union(s, t)`、`intersect(s, t)`、`diff(s, discrete_set)`、`size(s) >= k` 单调；`is_subset(s, _)`、`diff(_, s)`、`size(s) <= k`、`not in` 必须放到下一层 |
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top`（两个不同常量冲突合并为 `Top`） | 无 | `is_top(c)`、`c == Top`、`flat_{add,sub,mul}` 单调；`flat(x)` / `flat_unwrap(c)` 必须放到下一层 |
-| `Interval` | `Interval` | `Empty < [lo, hi]`（取能包住两者的最小凸包区间） | 单键更新超过 `widen_delay` 次后触发 Cousot 加宽（将持续外扩的边界放宽到无穷大以保证终止） | `iv_{add,sub,mul}`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` 单调；`iv` / `iv_point` / `iv_lo` / `iv_hi` / `iv_is_empty` / `iv_is_bounded` 必须放到下一层 |
+| `Interval` | `Interval` | `Empty < [lo, hi]`（取能包住两者的最小凸包区间） | Cousot 加宽（可选 `widen_thresholds` 阈值加宽 + 有界 `narrow_iterations` 窄化） | `iv_{add,sub,mul,meet,join}`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` 单调；`iv` / `iv_point` / `iv_{le,ge,lt,gt}` / `iv_lo` / `iv_hi` / `iv_is_empty` / `iv_is_bounded` 必须放到下一层 |
 | `CustomName` | 用户自定义 `Value` | 通过 `Engine::register_lattice` 注册 | 可选 `widen` 回调（会校验扩张性，即结果必须包住原值） | 自定义单调函数通过 `register_fn(..., is_monotone=true)` 注册 |
 
 ---
 
-## 内置函数速查（共 34 个）
+## 内置函数速查（共 51 个）
 
 | 分类 | 函数（名称 / 参数） |
 | :--- | :--- |
-| **区间 `Interval`（15 个）** | `iv(lo, hi)`\*、`iv_point(x)`\*、`iv_empty()`、`iv_top()`、`iv_lo_le(iv, k)`、`iv_hi_ge(iv, k)`、`iv_contains(iv, k)`、`iv_not_empty(iv)`、`iv_is_empty(iv)`\*、`iv_is_bounded(iv)`\*、`iv_lo(iv)`\*（可能产出 `Skip`）、`iv_hi(iv)`\*（可能产出 `Skip`）、`iv_add(a, b)`、`iv_sub(a, b)`、`iv_mul(a, b)`（基于 `UInt64` 外扩饱和到 `±inf`，且 `0 * ±inf = 0`） |
-| **集合 `Set`（4 个）** | `union(a, b)`、`intersect(a, b)`、`diff(a, b)`（当 `b` 为离散值时对 `a` 单调）、`size(s)`（作用在 `SetUnion` 上呈 `Mono(MaxInt)` 单调性，即集合越大元素数越大） |
+| **区间 `Interval`（21 个）** | `iv(lo, hi)`\*、`iv_point(x)`\*、`iv_empty()`、`iv_top()`、`iv_le(k)`\*、`iv_ge(k)`\*、`iv_lt(k)`\*（`INT64_MIN -> Empty`）、`iv_gt(k)`\*（`INT64_MAX -> Empty`）、`iv_meet(a, b)`、`iv_join(a, b)`、`iv_lo_le(iv, k)`、`iv_hi_ge(iv, k)`、`iv_contains(iv, k)`、`iv_not_empty(iv)`、`iv_is_empty(iv)`\*、`iv_is_bounded(iv)`\*、`iv_lo(iv)`\*（可能产出 `Skip`）、`iv_hi(iv)`\*（可能产出 `Skip`）、`iv_add(a, b)`、`iv_sub(a, b)`、`iv_mul(a, b)`（基于 `UInt64` 外扩饱和到 `±inf`，且 `0 * ±inf = 0`） |
+| **集合 `Set`（5 个）** | `union(a, b)`、`intersect(a, b)`、`diff(a, b)`（当 `b` 为离散值时对 `a` 单调）、`is_subset(a, b)`（当 `a` 为离散值时对 `b` 单调 `Mono(BoolOr)`；对 `a` 反单调）、`size(s)`（作用在 `SetUnion` 上呈 `Mono(MaxInt)` 单调性） |
 | **平坦格 `Flat`（6 个）** | `is_top(x)`、`flat(x)`\*、`flat_unwrap(x)`\*（遇到 `Top` 产出 `Skip`）、`flat_add(a, b)`、`flat_sub(a, b)`、`flat_mul(a, b)`（满足 `flat_mul(Top, 0) == 0`） |
-| **数值与字符串（9 个）** | `to_float(x)`、`to_int(x)`（严格检查范围 `[-2^63, 2^63)`）、`abs(x)`\*（支持 `Int`/`Float`）、`min_val(a, b)`、`max_val(a, b)`、`str_len(s)`\*（按 UTF-16 码元计数，O(1) 耗时）、`str_concat(a, b)`\*（受字符串字节预算约束）、`str_contains(s, sub)`\*、`str_starts_with(s, pfx)`\* |
+| **数值、字符串与转换（19 个）** | `to_float(x)`、`to_int(x)`（严格检查范围 `[-2^63, 2^63)`）、`abs(x)`\*（支持 `Int`/`Float`）、`min_val(a, b)`、`max_val(a, b)`、`str_len(s)`\*（UTF-16 码元计数，O(1)）、`str_concat(a, b)`\*、`str_contains(s, sub)`\*、`str_starts_with(s, pfx)`\*、`str_ends_with(s, suf)`\*、`str_lower(s)`\*（纯 ASCII `'A'..'Z'`）、`str_upper(s)`\*（纯 ASCII `'a'..'z'`）、`str_trim(s)`\*（纯 ASCII `' '`/`'\t'`/`'\n'`/`'\r'`）、`str_index_of(s, sub)`\*（`"" -> 0`，未找到 `-> -1`）、`str_last_index_of(s, sub)`\*（`"" -> len`，未找到 `-> -1`）、`str_slice(s, start, end)`\*（按 UTF-16 夹紧 `[start, end)`）、`str_split_set(s, sep)`\*（去重 `Set`；`sep == ""` 按 Unicode 标量单元拆分且保留孤立代理、`"" -> set[]`）、`to_str(v)`\*（任意值；`Str` 原样返回不加引号；`-0.0 -> "0"`；受 `max_string_bytes` 实时守卫）、`parse_int(s)`\*（严格纯 ASCII `^[+-]?[0-9]+$`，非法或溢出返回 `Skip`） |
 
-> \* 标注 `*` 的函数严格只接收离散参数（普通关系列、常量或上层已算完的固定值）；如果在同一个循环层（SCC）内把仍在迭代更新的格值直接传给它们，会判定为 `NonMono` 并由 `E006` 静态拦下。
+> \* 标注 `*` 的函数严格只接收离散参数（普通关系列、常量或上层已算完的固定值）；如果在同一个循环层（SCC）内把仍在迭代更新的格值直接传给它们，会判定为 `NonMono` 并由 `E006` 静态拦下。所有构造字符串/集合的内置函数均受 `max_string_bytes` / `max_arena_cells` 预算保护。`v0.2.0` 起 5 个演进型公开枚举（`AggOp`、`ColType`、`LatticeKind`、`ShredStep`、`ShredExpr`，以及已有的 `ErrorKind`）标记 `#non_exhaustive`；`Value`（9 变体）与 `JsonIntEncoding` 保持穷举。
 
 ---
 
@@ -202,7 +202,7 @@ let rows : Array[AuditRow] = eng.query_typed_rows("Audit")
 }
 ```
 
-- **5 类节点**：`EdbFact`（原始输入事实）、`RuleDerivation`（规则推导步骤，内含 O(1) 大小的 `aggregates` 聚合摘要）、平坦化 `LatticeJoin`（合并多个来源值的格汇合节点）、`Widened`（触发加宽记录，包含 `prev_value`、`trigger_value`、`joined_value`、`widened_value`、`upgrades_count`、`threshold_k`），以及 3 种状态的 `NegatedAbsence`（否定成立的精确原因：`absent_in_stratum` 带 `"_"` 通配符表示该层没有匹配记录、`bottom_value` 表示格值为底值、`value_mismatch` 带 `expected`/`actual` 表示实际值与预期不符）。
+- **6 类节点**：`EdbFact`（原始输入事实）、`RuleDerivation`（规则推导步骤，内含 O(1) 大小的 `aggregates` 聚合摘要，覆盖全部 6 种聚合）、平坦化 `LatticeJoin`（合并多个来源值的格汇合节点）、`Widened`（触发加宽记录，包含 `prev_value`、`trigger_value`、`joined_value`、`widened_value`、`upgrades_count`、`threshold_k`）、`Narrowed`（有界窄化收紧记录，包含 `prior_node`、`rhs_node`、`prior_value`、`rhs_value`、`narrowed_value`、`step`），以及 3 种状态的 `NegatedAbsence`（否定成立的精确原因：`absent_in_stratum` 带 `"_"` 通配符表示该层没有匹配记录、`bottom_value` 表示格值为底值、`value_mismatch` 带 `expected`/`actual` 表示实际值与预期不符）。
 - **JSON 主键直接溯源（`v0.1.1`）**：`Engine::explain_json(rel, key_json, strict_keys=false)` 与 `Engine::explain_json_str(rel, key_json_str, strict_keys=false)` 支持位置数组 `[...]` 或命名对象 `{"col": ...}`（默认 `strict_keys=false` 可直接传入 `query_json` 返回的整行对象），全程纯只读解码、零 `ValTable` 写入。
 - **无环 RC 内存安全**：溯源节点统一存放在只追加（append-only）的平坦整数句柄池 `ProofNodeId` Arena 中，节点之间仅用整数编号互相指向，从根本上杜绝引用计数（RC）循环引用；同时内置“先预留再读取”的按需标记-压缩回收（Mark-and-Compact GC），自动清理失效旧节点。
 
@@ -213,7 +213,7 @@ let rows : Array[AuditRow] = eng.query_typed_rows("Audit")
 所有从字符串加载 JSON 的接口都会启用 `@json.parse(..., preserve_number_repr=true)` 保留原始数字文本，再由精确的 RFC 8259 整数解析器解码——能够无损保留超出 JS 双精度安全范围（`±(2^53 + 1)` 直至 `INT64_MIN`/`INT64_MAX`）的 64 位整数；遇到小数或越界整数会以 `JsonPrecisionError` 报错拒绝，遇到 `NaN`/`±Inf` 则以 `FloatNonFinite` 报错拒绝。
 
 1. **结构化行读写（`load_json_str_rows` / `query_json` / `query_typed`）**：
-   - `query_json` 与 `query_typed` 默认使用 `int_encoding=AsString`（以字符串编码无损 `Int64`，与 MoonBit RC1 的 `Int64::from_json` 行为一致）。
+   - `query_json` 与 `query_typed` 默认使用 `int_encoding=AsString`（以字符串编码无损 `Int64`，与 MoonBit RC1 的 `Int64::from_json` 行为一致），导出 `Float` 时显式携带小数/指数 `repr`（如 `1.0`）以确保 `Any`/`Set` 列无损往返，并将孤立 UTF-16 代理码元替换为 `U+FFFD` 确保 `.stringify()` 在四端永不 Panic（无损读取孤立代理请走 `RowView::get_str` 或 `Engine::query`）。
    - 如果目标结构体同时混用了 `Int32`（需按 `AsNumber` 导出，系统会校验其落在 `±(2^53 - 1)` 精确范围内）与 `Int64`（`AsString`），可以通过 `col_encodings` 按列单独指定：
 
 ```moonbit
@@ -232,7 +232,7 @@ let typed : Array[AuditRowJson] = eng.query_typed(
    - `Top` ↔ `{"$top": true}`
    - `Custom(tag, payload)` ↔ `{"$custom": <Int32>, "payload": "<lowercase-hex>"}`
 3. **按结构挑选字段的拆解器（`ShredSpec` / `ShredRule`）**：
-   - 以非递归迭代方式把深层嵌套 JSON 文档（例如 CycloneDX SBOM 依赖清单）直接投影为精简关系表，支持 `Field`、`Index`、`EachElem`、`EachElemIndexed`、`EachEntry`、`bind`、`Path`、`Ctx`、`Const`、`SelfVal`；开启 `optional=true` 时只会跳过缺失字段或 `null`，如果字段存在但类型不符仍会严格拦截报错。
+   - 以非递归迭代方式把深层嵌套 JSON 文档（例如 CycloneDX SBOM 依赖清单）直接投影为精简关系表，支持 `Field`、`Index`、`EachElem`、`EachElemIndexed`、`EachEntry`、`bind`、`Path`、`Ctx`、`Const`、`SelfVal` 以及 `Coalesce([...])`（严格区分 `Found | BranchMiss | SkipRule`，`null` 节点遇 `Field`/`Path` 绝不伪造默认值，真实类型与精度错误绝不吞掉）。
 4. **无 Schema 无损整文档入图（`load_json_str_doc`）**：
    - 仅在整棵文档遍历和预算校验全部成功后，才会自动声明 4 张防语义坍塌的关系表（`<prefix>j_node(id, kind, len)`、`j_val(id, val)`、`j_prop(obj_id, key, val_id)`、`j_elem(arr_id, idx, val_id)`），精准区分 `[]`、`{}`、`null`、键缺失、`0`、`0.0`、`"0"` 和 `false`。
 
@@ -240,38 +240,41 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 
 ## 资源预算、事务锁与增量计算语义
 
-`EngineConfig::new(...)` 提供 6 项面向 Wasm32 内存安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）与 `enable_provenance`（溯源开关）：
+`EngineConfig::new(...)` 提供 6 项面向 Wasm32 内存安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）、`widen_thresholds`（阈值加宽列表）、`narrow_iterations`（有界窄化步数）与 `enable_provenance`（溯源开关）：
 
 - **原子化加载与写入**：`load_program`、`add_fact`、`load_json_*` 任一环节出错都会干净回滚 `ValTable`（值驻留池），不会遗留半成品，也不会将引擎标记为 `aborted`。
 - **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线，引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
-- **隔离的 What-If 沙盒分叉（`v0.1.1`）**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），方便在子副本上安全执行 `retract_key_json` + `run()` 模拟而对父引擎零影响。
-- **增量更新与加宽等价契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（可通过 `RunStats::strata_evaluated()` 观察实际评估了哪几层）。由于 Cousot 加宽跨增量批次不满足结合律，含可加宽格（`Interval` 或带自定义 `widen` 回调的格）的递归层在上游发生变更时，会自动触发该层及其下游依赖链的整体重算，严格保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)`（增量计算结果与从零全量计算完全一致）。
+- **隔离的 What-If 沙盒分叉（`Engine::fork()`）与长驻服务 `reset()`**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），是临时 What-If 推演的首选方式。若在长驻流式服务中持续灌入大量新值并反复 `clear_derived()`，请定期调用 `Engine::reset()` 以回收单调增长的 `ValTable` 常量池（正常非中止态 `clear_derived()` 保留 `ValTable` 以保障逃逸 `RowView` 安全）。
+- **增量、窄化与 E006 边界契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（`RunStats::strata_evaluated()`）。含可加宽格（`Interval` 或自定义 `widen`）的递归层在上游变更时自动对其所在层及下游闭包做整层重算（`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`）；开启 `narrow_iterations > 0` 时，有界窄化仅收紧可窄化格并保持健全的 Tarski 后不动点 $T_P(I^*) \sqsubseteq I^*$，不重算同 SCC 内的非窄化表。`E006` 保障无报错值域上的求值顺序合流性（且同 SCC 内禁止 `Flat<Any>` 进入 `flat_add`/`flat_sub`/`flat_mul`）；运行期算术错误（例如 `BoolOr` 短路 `v || (1 / 0 == 0)` 触发 `E010` 或 `Min<Int>` `INT64_MAX + 1` 触发 `E011`）严格遵循 fail-fast 立即中止。
 
 ---
 
-## 四端性能基准与 Wasm 产物体积
+## 四端性能基准（B1–B7）与 Wasm 产物体积
 
-以下数据通过 `moon bench --release` 实测于 **Intel Core i5-12500H，Windows 11，`moonc v1.0.0-rc1+3c0520448`**：
+以下数据实测于 **`v0.2.0`**（`9b7b169`），通过 `moon bench --release` 跑在 **Intel Core i5-12500H，Windows 11，`moonc v1.0.0-rc1+3c0520448`**：
 
 | 基准项 | 测试负载 | `wasm-gc` | `js` | `wasm` | `native` |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **B1a** | 半朴素增量 `Engine` 有环最短路 SSSP（35 节点，105 边，1,225 对） | **1.05 ms** | **1.69 ms** | **2.98 ms** | **3.05 ms** |
-| **B1b** | 洁净室朴素 Jacobi `RefOracle`（同一 35 节点 SSSP） | 80.74 ms（**76.9×**） | 122.49 ms（**72.5×**） | 268.67 ms（**90.2×**） | 263.45 ms（**86.4×**） |
-| **B2a** | 80 节点有环图传递闭包（160 边 -> 6,400 元组） | **1.93 ms** | 3.49 ms | 3.40 ms | 3.45 ms |
-| **B2b** | 倾斜 Hub Andersen 三路指针分析（500 对象） | **42.92 ms** | 67.48 ms | 78.92 ms | 85.64 ms |
-| **B3a** | 50 变量 `Interval` 循环加宽收敛（`widen_delay=3`） | **134.12 µs** | 335.99 µs | 536.22 µs | 530.50 µs |
-| **B3b-1** | 冷启动 50 节点双层 `Min<Int>` SSSP + `HotReach` | **1.04 ms** | 1.98 ms | 2.31 ms | 2.73 ms |
-| **B3b-2** | 增量 `Min<Int>` SSSP 单条捷径 `add_fact + run` | **836.51 µs** | 1.21 ms | 1.47 ms | 1.85 ms |
-| **B3b-3** | 上层增量 `add_fact` 直接跳过底层 SSSP 重算 | **34.36 µs**（30.3×） | 50.97 µs（38.8×） | 58.91 µs（39.2×） | **29.48 µs**（92.6×） |
-| **B4-off / on** | 40 节点 SSSP + `SetUnion`（`provenance=false` vs `true`） | 722 µs / 897 µs（+24%） | 1.17 ms / 1.77 ms（+51%） | 1.52 ms / 2.09 ms（+38%） | 1.67 ms / 2.55 ms（+53%） |
-| **B4-explain** | 冷导出 `explain()` JSON 溯源图（8 跳 SSSP `0 -> 20`） | **5.85 µs** | 14.50 µs | 22.68 µs | 22.74 µs |
-| **B5-shred** | 200 组件 CycloneDX SBOM `load_json_str_shred` + 不动点推导 | **349.67 µs** | 724.89 µs | 990.85 µs | 916.32 µs |
-| **B5-rowview** | 1,000 行混合 `Int32`/`Int64` 经 `query_typed_rows`（`RowView`）读取 | **77.26 µs**（**4.2×**） | **134.02 µs**（**6.4×**） | **226.19 µs**（**5.2×**） | **315.35 µs**（**3.6×**） |
-| **B5-typed** | 1,000 行混合 `Int32`/`Int64` 经 `query_typed`（JSON）读取 | 326.33 µs | 860.82 µs | 1.17 ms | 1.15 ms |
+| **B1a** | 半朴素增量 `Engine` 有环最短路 SSSP（35 节点，105 边，1,225 对） | **1.23 ms** | **1.69 ms** | **3.08 ms** | **3.29 ms** |
+| **B1b** | 洁净室朴素 Jacobi `RefOracle`（同一 35 节点 SSSP） | 76.95 ms（**62.6×**） | 135.44 ms（**80.1×**） | 269.27 ms（**87.4×**） | 271.48 ms（**82.5×**） |
+| **B2a** | 80 节点有环图传递闭包（160 边 -> 6,400 元组） | **1.71 ms** | **2.43 ms** | **3.33 ms** | **3.26 ms** |
+| **B2b** | 倾斜 Hub Andersen 三路指针分析（500 对象，含 `DedupCut`） | **7.35 ms** | **10.99 ms** | **16.60 ms** | **10.97 ms** |
+| **B3a** | 50 变量 `Interval` 循环加宽收敛（`widen_delay=3`） | **141.67 µs** | **319.76 µs** | **556.31 µs** | **512.55 µs** |
+| **B3b-1** | 冷启动 50 节点双层 `Min<Int>` SSSP + `HotReach` | **1.07 ms** | **1.87 ms** | **2.54 ms** | **2.84 ms** |
+| **B3b-2** | 增量 `Min<Int>` SSSP 单条捷径 `add_fact + run` | **909.21 µs** | **1.20 ms** | **1.56 ms** | **1.85 ms** |
+| **B3b-3** | 上层增量 `add_fact` 直接跳过底层 SSSP 重算 | **39.52 µs**（27.1×） | **51.97 µs**（36.0×） | **60.34 µs**（42.1×） | **29.62 µs**（95.9×） |
+| **B4-off / on** | 40 节点 SSSP + `SetUnion`（`provenance=false` vs `true`） | 694 µs / 976 µs（+41%） | 1.05 ms / 1.77 ms（+69%） | 1.64 ms / 2.29 ms（+40%） | 1.81 ms / 2.61 ms（+44%） |
+| **B4-explain** | 冷导出 `explain()` JSON 溯源图（8 跳 SSSP `0 -> 20`） | **7.31 µs** | **15.39 µs** | **24.25 µs** | **27.47 µs** |
+| **B5-shred** | 200 组件 CycloneDX SBOM `load_json_str_shred` + 不动点推导 | **376.84 µs** | **696.21 µs** | **1.12 ms** | **968.14 µs** |
+| **B5-rowview** | 1,000 行混合 `Int32`/`Int64` 经 `query_typed_rows`（`RowView`）读取 | **87.25 µs**（**4.8×**） | **128.58 µs**（**7.4×**） | **233.83 µs**（**5.6×**） | **324.61 µs**（**4.2×**） |
+| **B5-typed** | 1,000 行混合 `Int32`/`Int64` 经 `query_typed`（JSON）读取 | 418.84 µs | 956.40 µs | 1.30 ms | 1.36 ms |
+| **B7-widen** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=0`） | **181.20 µs** | **459.65 µs** | **723.83 µs** | **681.87 µs** |
+| **B7-narrow** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=4`） | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
+| **B7-thresh** | 50 变量带守卫 `Interval`（`widen_thresholds` + `narrow_iterations=4`） | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm 产物体积**（完整调用 `Engine`、`validate_program`、`query_typed_rows`、`explain()`、`load_json_str_rows`、`query_json`、`load_json_str_shred`、`load_json_str_doc` 的可执行探测程序，且零 `BigInt`/`quickcheck` 依赖泄漏）：
-- `wasm-gc --release --strip`：**405.8 KB raw / 152.3 KB gzip**
-- `wasm --release --strip`：**480.1 KB raw / 202.0 KB gzip**
+**Release Wasm 产物体积**（完整调用全量公开 API 的裸引擎探测程序——含 `Engine`、`validate_program[_with]`、`fork`、`query_typed_rows`、`explain[_json_str]`、`retract_key_json_str`、`load_json_str_rows`、`query_json`、`load_json_str_shred` + `Coalesce`、`load_json_str_doc`，零 `BigInt`/`quickcheck` 依赖泄漏）：
+- `wasm-gc --release --strip`：**514.6 KB raw / 190.8 KB gzip**（`514,642 B` / `190,771 B`）
+- `wasm --release --strip`：**618.9 KB raw / 261.0 KB gzip**（`618,875 B` / `261,043 B`）
 
 本地复现命令：
 
@@ -286,17 +289,17 @@ moon bench --release --target native
 
 ## 与 MoonBit 生态现有 Datalog 包的对比
 
-截至 2026 年 12 月 `mooncakes.io` 生态现状，`wehhew/latticelog` 是 MoonBit 生态首个通用 **Lattice Datalog** 引擎（支持 Flix/Ascent 风格统一提升格、E006 单调性分层检查、Why-Provenance 溯源图以及四端同源确定性编译）：
+截至 2026 年 12 月 `mooncakes.io` 生态现状，`wehhew/latticelog` 是 MoonBit 生态首个通用 **Lattice Datalog** 引擎（支持 Flix/Ascent 风格统一提升格、阈值加宽与有界窄化、E006 单调性分层检查、Why-Provenance 溯源图以及四端同源确定性编译）：
 
 | 能力维度 | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
 | :--- | :--- | :--- | :--- |
-| **核心模型** | 通用 **Lattice Datalog**（9 种内置统一提升格 + 自定义 `LatticeOps` + Cousot 加宽） | 经典批处理 Datalog（仅支持纯集合，不含格计算） | 基于字符串元组的正 Datalog |
-| **语言与检查能力** | 运行期 DSL + `^~~~` 源码诊断、E006 单调性分层检查、分层 `not`、无环 `let`、`agg`（`count`/`sum`/`min`/`max`）、34 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、附带 `moon prove` 辅助引理 | 纯编程 API 构图（不支持 DSL、`not`、算术、聚合或动态更新规则） |
-| **增量与删除策略** | 非加宽层执行半朴素增量 `add_fact`；`retract` 与可加宽递归层执行受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive，先删受影响结论再尝试重推）增量删除 |
-| **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（`explain()` + 标记-压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `load_json_doc`） | 无 | 无 |
-| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`），零第三方依赖 | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
+| **核心模型** | 通用 **Lattice Datalog**（9 种内置统一提升格 + 自定义 `LatticeOps` + 阈值加宽与有界窄化） | 经典批处理 Datalog（仅支持纯集合，不含格计算） | 基于字符串元组的正 Datalog |
+| **语言与检查能力** | 运行期 DSL + `^~~~` 源码诊断、E006 单调性分层检查、分层 `not`、无环 `let`、`agg`（`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`）、51 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、附带 `moon prove` 辅助引理 | 纯编程 API 构图（不支持 DSL、`not`、算术、聚合或动态更新规则） |
+| **增量与删除策略** | 非加宽层执行半朴素增量 `add_fact` + `Engine::fork()` 沙盒隔离；`retract` 与可加宽递归层执行受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive，先删受影响结论再尝试重推）增量删除 |
+| **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（6 类节点含 `Narrowed` + 标记-压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `Coalesce`、`load_json_doc`） | 无 | 无 |
+| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`），零第三方依赖，64 位 Soufflé 跨引擎差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
 
-> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` v0.1.0 为了在格加宽、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层有意选择了“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除已规划在 v0.2.0 中实现。
+> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.2.0` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层有意选择了“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除已规划在 `v0.3.0` 中实现。
 
 ---
 

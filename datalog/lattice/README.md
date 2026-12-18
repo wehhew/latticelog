@@ -28,7 +28,7 @@ import {
 | :--- | :--- | :--- |
 | `Lattice` (`: Eq`) | `bottom()`, `join(self, other)`, `leq(self, other)` (default `self.join(other) == other`) | Idempotent, commutative, associative, `bottom` identity, `leq` consistent with `join` |
 | `BoundedLattice` (`: Lattice`) | `top()` | All `Lattice` laws + `top` absorbing (`x.join(top) == top`) |
-| `WideningLattice` (`: Lattice`) | `widen(self, other)` | All `Lattice` laws + extensiveness (`a <= widen(a, b)` and `b <= widen(a, b)`) |
+| `WideningLattice` (`: Lattice`) | `widen(self, other)`, `narrow(self, other)` (default returns `self`) | All `Lattice` laws + extensiveness (`a <= widen(a, b)` and `b <= widen(a, b)`) + narrowing sandwich (`rhs <= narrow(old, rhs) <= old` when `rhs <= old`) |
 
 ---
 
@@ -50,13 +50,14 @@ Every built-in lattice includes an explicit `Bottom` variant representing absenc
 
 ---
 
-## `Interval` Saturating Arithmetic & Cousot Widening
+## `Interval` Saturating Arithmetic, Threshold Widening & Narrowing
 
-`Interval::{add, sub, mul}` operate with exact `UInt64` outer-bound saturation (overflowing finite endpoints widen safely to `None` representing `±infinity`, never trapping on `INT64_MIN` / `INT64_MAX` across Wasm/JS/Native):
+`Interval::{add, sub, mul}` operate with exact `UInt64` outer-bound saturation (overflowing finite endpoints widen safely to `None` representing `±infinity`, never trapping on `INT64_MIN` / `INT64_MAX` across Wasm/JS/Native), alongside `Interval::meet`, `Interval::{le, ge, lt, gt}`, threshold widening, and Cousot narrowing:
 
 - `Bottom` propagates; `Empty` absorbs non-bottom operands (`Empty + [1, 2] == Empty`).
 - `0 * ±infinity == 0` (standard interval arithmetic convention).
-- `Interval::widen(prev, next)` drops unstable lower bounds to `-infinity` (`None`) and unstable upper bounds to `+infinity` (`None`) to guarantee finite termination on loops.
+- `Interval::widen(prev, next)` drops unstable lower bounds to `-infinity` (`None`) and unstable upper bounds to `+infinity` (`None`); `Interval::widen_with_thresholds(prev, next, thresholds)` snaps unstable bounds to the nearest sorted threshold landmark before falling back to `±infinity`.
+- `Interval::meet(a, b)` computes exact interval intersection; `Interval::narrow(old, rhs)` and `Interval::narrow_with_thresholds(old, rhs, thresholds)` tighten infinite or threshold-widened bounds back down while preserving `rhs <= narrowed <= old`.
 
 ```moonbit
 let i0 = @lattice.Interval::point(0L)
@@ -87,7 +88,10 @@ assert_eq(@lattice.check_widening_laws(samples), None)
 Available checkers:
 - `check_lattice_laws(samples)` — idempotence, commutativity, associativity, `bottom` identity, `leq` consistency
 - `check_bounded_lattice_laws(samples)` — all `Lattice` laws + `top` absorption
-- `check_widening_laws(samples)` — `a <= a.widen(b)` and `b <= a.widen(b)`
+- `check_widening_laws(samples)` / `check_widen_fn_laws(samples, widen_fn)` — `a <= a.widen(b)` and `b <= a.widen(b)`
+- `check_narrowing_laws(samples)` / `check_narrow_fn_laws(samples, narrow_fn)` — sandwich invariant `rhs <= narrow(old, rhs) <= old` whenever `rhs <= old`
+- `check_meet_laws(samples, meet_fn)` — idempotence, commutativity, associativity, join/meet absorption, and `leq` consistency
+- `check_threshold_widening_laws(samples, thresholds)` — extensiveness, right-monotonicity, and refinement over unbounded `widen`
 - `check_join_laws(samples, join_fn)` — checks idempotence, commutativity, and associativity on a raw non-bottom `(T, T) -> T` callback
 
 ---

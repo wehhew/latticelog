@@ -52,12 +52,14 @@ class PrepareDocsSiteTests(unittest.TestCase):
             self.assertIn("](reference/datalog.md)", index_text)
             self.assertNotIn("](docs/", index_text)
             self.assertNotIn("](LICENSE)", index_text)
+            self.assertNotIn("](CHANGELOG.md)", index_text)
 
             zh_text = (out / "zh/index.md").read_text(encoding="utf-8")
             self.assertIn("](../index.md)", zh_text)
             self.assertIn("](guides/03-e006-and-diagnostics.md)", zh_text)
             self.assertIn("](reference/datalog.md)", zh_text)
             self.assertNotIn("](docs/", zh_text)
+            self.assertNotIn("](CHANGELOG.md)", zh_text)
 
             guide1_en = (out / "guides/01-getting-started.md").read_text(encoding="utf-8")
             self.assertIn("**English** | [简体中文](../zh/guides/01-getting-started.md)", guide1_en)

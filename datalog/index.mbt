@@ -10,7 +10,9 @@
 priv struct FlatHashIndex {
   cols : FixedArray[Int32]
   includes_val_col : Bool
+  track_counts : Bool
   mut buckets : FixedArray[Int32]
+  mut bucket_counts : FixedArray[Int32]
   mut bucket_mask : Int32
   next_tid : PagedI32
   mut next_cap : Int32
@@ -22,11 +24,14 @@ priv struct FlatHashIndex {
 fn new_flat_hash_index(
   cols : FixedArray[Int32],
   includes_val_col : Bool,
+  track_counts~ : Bool = false,
 ) -> FlatHashIndex {
   {
     cols,
     includes_val_col,
+    track_counts,
     buckets: [],
+    bucket_counts: [],
     bucket_mask: -1,
     next_tid: new_paged_i32(),
     next_cap: 0,
@@ -36,11 +41,25 @@ fn new_flat_hash_index(
 }
 
 ///|
+fn FlatHashIndex::charged_entries(self : FlatHashIndex) -> Int32 {
+  self.buckets.length() + self.bucket_counts.length() + self.next_cap
+}
+
+///|
+fn FlatHashIndex::is_fresh_for(self : FlatHashIndex, tbl : Table) -> Bool {
+  self.indexed_rows == tbl.len &&
+  self.buckets.length() > 0 &&
+  (!self.includes_val_col || self.built_val_version == tbl.val_version)
+}
+
+///|
 fn FlatHashIndex::clone(self : FlatHashIndex) -> FlatHashIndex {
   {
     cols: self.cols.copy(),
     includes_val_col: self.includes_val_col,
+    track_counts: self.track_counts,
     buckets: self.buckets.copy(),
+    bucket_counts: self.bucket_counts.copy(),
     bucket_mask: self.bucket_mask,
     next_tid: self.next_tid.clone(),
     next_cap: self.next_cap,
@@ -54,11 +73,12 @@ fn FlatHashIndex::clear_release(
   self : FlatHashIndex,
   budget : IndexBudget,
 ) -> Unit {
-  let freed = self.buckets.length() + self.next_cap
+  let freed = self.charged_entries()
   if freed > 0 {
     budget.refund(freed)
   }
   self.buckets = []
+  self.bucket_counts = []
   self.bucket_mask = -1
   self.next_tid.clear()
   self.next_cap = 0
@@ -97,21 +117,39 @@ fn FlatHashIndex::rehash_buckets(
   if new_cap == old_cap {
     return
   }
+  let mult : Int64 = if self.track_counts { 2L } else { 1L }
   if new_cap > old_cap {
-    budget.charge(new_cap - old_cap)
+    let delta64 = (new_cap - old_cap).to_int64() * mult
+    if delta64 > budget.max_entries.to_int64() ||
+      budget.used_entries.to_int64() + delta64 > budget.max_entries.to_int64() {
+      raise DatalogError::resource_limit(
+        "max_index_entries",
+        budget.max_entries,
+      )
+    }
+    budget.charge(delta64.to_int())
   }
   let mask = new_cap - 1
   let buckets = FixedArray::make(new_cap, -1)
+  let counts : FixedArray[Int32] = if self.track_counts {
+    FixedArray::make(new_cap, 0)
+  } else {
+    []
+  }
   for tid = 0; tid < self.indexed_rows; tid = tid + 1 {
     let h = hash_row_cols(tbl.cols, self.cols, tid)
     let b = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
     self.next_tid.set(tid, buckets.unsafe_get(b))
     buckets.unsafe_set(b, tid)
+    if self.track_counts {
+      counts.unsafe_set(b, counts.unsafe_get(b) + 1)
+    }
   }
   self.buckets = buckets
+  self.bucket_counts = counts
   self.bucket_mask = mask
   if new_cap < old_cap {
-    budget.refund(old_cap - new_cap)
+    budget.refund(((old_cap - new_cap).to_int64() * mult).to_int())
   }
 }
 
@@ -128,6 +166,7 @@ fn FlatHashIndex::ensure_ready(
     }
     return
   }
+  let mult : Int64 = if self.track_counts { 2L } else { 1L }
   if self.includes_val_col {
     if self.built_val_version == tbl.val_version && self.indexed_rows == tbl.len {
       return
@@ -136,25 +175,35 @@ fn FlatHashIndex::ensure_ready(
     self.clear_release(budget)
     let target_buckets = needed_pow2_cap(tbl.len, budget)
     let target_next = compute_paged_cap_for(tbl.len)
-    let total_delta = target_buckets + target_next
-    if total_delta < target_buckets {
+    let b_charge64 = target_buckets.to_int64() * mult
+    let total64 = b_charge64 + target_next.to_int64()
+    if total64 > budget.max_entries.to_int64() ||
+      budget.used_entries.to_int64() + total64 > budget.max_entries.to_int64() {
       raise DatalogError::resource_limit(
         "max_index_entries",
         budget.max_entries,
       )
     }
-    budget.check_delta(total_delta)
     self.grow_next_tid_to(tbl.len, budget)
-    budget.charge(target_buckets)
+    budget.charge(b_charge64.to_int())
     let mask = target_buckets - 1
     let buckets = FixedArray::make(target_buckets, -1)
+    let counts : FixedArray[Int32] = if self.track_counts {
+      FixedArray::make(target_buckets, 0)
+    } else {
+      []
+    }
     for tid = 0; tid < tbl.len; tid = tid + 1 {
       let h = hash_row_cols(tbl.cols, self.cols, tid)
       let b = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
       self.next_tid.set(tid, buckets.unsafe_get(b))
       buckets.unsafe_set(b, tid)
+      if self.track_counts {
+        counts.unsafe_set(b, counts.unsafe_get(b) + 1)
+      }
     }
     self.buckets = buckets
+    self.bucket_counts = counts
     self.bucket_mask = mask
     self.indexed_rows = tbl.len
     self.built_val_version = tbl.val_version
@@ -166,21 +215,21 @@ fn FlatHashIndex::ensure_ready(
   }
   let target_buckets = needed_pow2_cap(tbl.len, budget)
   let target_next = compute_paged_cap_for(tbl.len)
-  let b_delta = if target_buckets > self.buckets.length() {
-    target_buckets - self.buckets.length()
+  let b_delta64 = if target_buckets > self.buckets.length() {
+    (target_buckets - self.buckets.length()).to_int64() * mult
   } else {
-    0
+    0L
   }
-  let n_delta = if target_next > self.next_cap {
-    target_next - self.next_cap
+  let n_delta64 = if target_next > self.next_cap {
+    (target_next - self.next_cap).to_int64()
   } else {
-    0
+    0L
   }
-  let total_delta = b_delta + n_delta
-  if total_delta < b_delta {
+  let total64 = b_delta64 + n_delta64
+  if total64 > budget.max_entries.to_int64() ||
+    budget.used_entries.to_int64() + total64 > budget.max_entries.to_int64() {
     raise DatalogError::resource_limit("max_index_entries", budget.max_entries)
   }
-  budget.check_delta(total_delta)
   self.grow_next_tid_to(tbl.len, budget)
   if target_buckets > self.buckets.length() {
     self.rehash_buckets(tbl, target_buckets, budget)
@@ -191,6 +240,9 @@ fn FlatHashIndex::ensure_ready(
     let b = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
     self.next_tid.set(tid, self.buckets.unsafe_get(b))
     self.buckets.unsafe_set(b, tid)
+    if self.track_counts {
+      self.bucket_counts.unsafe_set(b, self.bucket_counts.unsafe_get(b) + 1)
+    }
   }
   self.indexed_rows = tbl.len
 }
@@ -205,9 +257,49 @@ fn FlatHashIndex::probe_head(
   if self.buckets.length() == 0 {
     return -1
   }
-  let h = hash_regs_by_idx(regs, probe_regs)
+  let h = if probe_regs.length() == 1 {
+    finalize_hash(
+      mix_u32(HASH_SEED, regs.unsafe_get(probe_regs.unsafe_get(0)).0),
+    )
+  } else {
+    hash_regs_by_idx(regs, probe_regs)
+  }
   let b = (h & self.bucket_mask.reinterpret_as_uint()).reinterpret_as_int()
   self.buckets.unsafe_get(b)
+}
+
+///|
+/// Single-column specialization of `probe_head` avoiding register-index indirection.
+fn FlatHashIndex::probe_head_1(self : FlatHashIndex, v : ValId) -> Int32 {
+  if self.buckets.length() == 0 {
+    return -1
+  }
+  let h = finalize_hash(mix_u32(HASH_SEED, v.0))
+  let b = (h & self.bucket_mask.reinterpret_as_uint()).reinterpret_as_int()
+  self.buckets.unsafe_get(b)
+}
+
+///|
+/// Probes both bucket chain head `tid` and O(1) bucket length in a single hash.
+fn FlatHashIndex::probe_bucket(
+  self : FlatHashIndex,
+  regs : FixedArray[ValId],
+  probe_regs : FixedArray[Int32],
+) -> (Int32, Int32) {
+  if self.buckets.length() == 0 {
+    return (-1, 0)
+  }
+  let h = hash_regs_by_idx(regs, probe_regs)
+  let b = (h & self.bucket_mask.reinterpret_as_uint()).reinterpret_as_int()
+  let head = self.buckets.unsafe_get(b)
+  let cnt = if self.track_counts {
+    self.bucket_counts.unsafe_get(b)
+  } else if head == -1 {
+    0
+  } else {
+    1
+  }
+  (head, cnt)
 }
 
 ///|
@@ -215,6 +307,7 @@ fn FlatHashIndex::probe_head(
 priv struct IndexSpec {
   cols : FixedArray[Int32]
   includes_val_col : Bool
+  mut track_counts : Bool
 }
 
 ///|
@@ -251,6 +344,7 @@ fn IndexRegistry::register(
   schema : RelSchema,
   raw_cols : Array[Int32],
   allow_val_col : Bool,
+  track_counts~ : Bool = false,
 ) -> Int32 {
   let key_arity = schema.key_cols.length()
   if key_arity == 0 || raw_cols.length() == 0 {
@@ -288,7 +382,12 @@ fn IndexRegistry::register(
   }
   let sig = format_col_sig(dedup)
   match self.sig_map.get((schema.id, sig)) {
-    Some(existing) => existing
+    Some(existing) => {
+      if track_counts {
+        self.per_rel[schema.id][existing].track_counts = true
+      }
+      existing
+    }
     None => {
       let cols_arr = FixedArray::make(dedup.length(), 0)
       for i = 0; i < dedup.length(); i = i + 1 {
@@ -298,6 +397,7 @@ fn IndexRegistry::register(
       self.per_rel[schema.id].push({
         cols: cols_arr,
         includes_val_col: includes_val,
+        track_counts,
       })
       self.sig_map[(schema.id, sig)] = idx_id
       idx_id

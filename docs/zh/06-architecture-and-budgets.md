@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena 证据池 (只追加 Int32 图 + 标记压缩回收 GC)"]
 ```
 
-- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`wasm-gc --release --strip`：**405.8 KB 原始 / 152.3 KB gzip**；`wasm --release --strip`：**480.1 KB 原始 / 202.0 KB gzip**）。
+- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`wasm-gc --release --strip`：**514.6 KB 原始 / 190.8 KB gzip**；`wasm --release --strip`：**618.9 KB 原始 / 261.0 KB gzip**）。
 - **零引用计数循环（Zero Perceus RC Cycles）**：所有内部图结构（`ValTable`、`Table`、`FlatHashIndex`、`ProofArena`）全部用紧凑的 `UInt32` / `Int32` 数组下标互指，绝不构造循环堆指针，在引用计数目标（`wasm` / `native`）上天然零内存泄漏。
 
 ---
@@ -56,11 +56,12 @@ flowchart TD
 - **小表省内存，大表零拷贝扩容（`PagedU32` / `PagedI32`）**：第 0 页按 `0 -> 16 -> 64 -> 256 -> 1024` 槽阶梯增长，小表起手只占 16 槽，不白白浪费 4 KB；后续每页固定 `1024` 槽（`4 KB`），通过 `tid >> 10` 和 `tid & 1023` 直接定位，扩容时绝不搬迁旧页。
 - **按需分配元数据列**：`epochs: PagedI32` 始终存在，记录每行最后变更的版本号；`upgrades: PagedI32` **仅**为可加宽格（`Interval` 或带 `widen` 的自定义格）分配；`proofs: PagedI32` **仅**在 `enable_provenance=true` 时分配。
 - **0 主键表零槽快路径**：无主键开关表（`rel HasLeak().`、`lat Alert(; f: BoolOr).`）分配 **0** 个 `pk_slots`，直接靠 `tbl.len` 在 O(1) 判断存在性。
-- **纯输入表与混合表（`EdbStore`）**：从不被规则头写入的纯 EDB `rel` 表不保留多余 `EdbStore`（`edb == None`），删除时原地执行 Knuth Algorithm R 后移 + 末尾交换 + `pk_slots` 收缩；既有外部输入又有规则推导的混合 `rel` 表以及所有 `lat` 表，则维护一份去重 `EdbStore`，保证 `clear_derived()` 和局部重算总能准确还原原始输入。
+- **纯输入表与混合表（`EdbStore`）**：从不被规则头写入的纯 EDB `rel` 表不保留多余 `EdbStore`（`edb == None`），删除时原地执行 Knuth Algorithm R 后移 + 末尾交换 + 25% 迟滞 `pk_slots` 收缩（仅在 `len <= cap / 4` 时减半、`len == 0` 时清空，杜绝 50% 临界震荡重哈希）；既有外部输入又有规则推导的混合 `rel` 表以及所有 `lat` 表，则维护一份去重 `EdbStore`，保证 `clear_derived()` 和局部重算总能准确还原原始输入。
+- **分页级 Min/Max 区域摘要（Zone Map，`v0.2.0`）**：对 `Int` 与 `Float` 列，每个 1024 槽数据页按需维护 `(min, max, valid)` 极值摘要（非数值列零内存开销；在插入、`remove_tid` 搬移、`overwrite_lat_val` 原位覆写与清表时同步维护/标脏），让带 `<`/`<=`/`>`/`>=` 范围过滤的 `ScanFull` 在 O(1) 内跳过整页不交数据。
 
 ### 扁平数组索引（`FlatHashIndex`）与跨层新鲜度
 
-二级索引采用**扁平数组结构**（`buckets: FixedArray[Int32]` + `next_tid: PagedI32`），没有任何额外的桶数组堆对象。`IndexRegistry` 按 `(rel_id, sorted_cols)` 复用索引（跳过 0 主键表和已由 `pk_slots` 覆盖的全主键查询），支持按需懒建：
+二级索引采用**扁平数组结构**（`buckets: FixedArray[Int32]` + `next_tid: PagedI32`，并在需要 `ProbeIntersectMin` 时按需维护 `bucket_counts: FixedArray[Int32]` 以 O(1) 估算桶长），没有任何额外的桶数组堆对象。`IndexRegistry` 按 `(rel_id, sorted_cols)` 复用索引（跳过 0 主键表和已由 `pk_slots` 覆盖的全主键查询），支持按需懒建：
 
 - **纯主键列索引**（`includes_val_col == false`）：懒建且增量补齐，每次只给新增行 `[indexed_rows ..< tbl.len)` 补建索引。
 - **含格值列索引**（`includes_val_col == true`）：比对 `built_val_version` 与 `Table.val_version`（每次插入、格值覆写、删除或清空都会递增），过期时整洁重建。
@@ -76,7 +77,7 @@ flowchart TD
 | **第 2+ 轮**（递归环提交 `prev_delta_ep` 之后） | `(0, prev_delta_ep - 1]` | `(prev_delta_ep - 1, prev_delta_ep]`（`use_delta_tids=true`） | `(0, prev_delta_ep]` | 仅执行 `drive_in_stratum == true` 分支；直接遍历 `tbl.delta_tids` |
 
   每条规则为每个正前提原子编译一个 `CompiledBranch`（按规范 AST 顺序先分配 `Old` / `Delta` / `Total` 角色，**之后**再做 Delta 优先的贪心连接重排，彻底杜绝重复推导）。已初始化的分层若在第 1 轮没有任何激活分支，整层直接 O(1) 跳过。
-- **9 指令线性执行器（`PlanOp`）**：规则编译成 9 条平坦指令（`ScanFull`、`ProbePk`、`ProbeIndex`、`NegCheck`、`Filter`、`EvalLet`、`CheckLetEq`、`Agg`、`EmitHead`）。非循环指令在平直 `while` 循环里执行，只在循环扫描（`ScanFull`/`ProbeIndex`）处递归，把 Wasm32 调用栈深度牢牢锁在循环正原子个数以内。
+- **11 指令线性执行器（`PlanOp`）**：规则编译成 11 条平坦指令（`ScanFull`、`ProbePk`、`ProbeIndex`、`ProbeIntersectMin`、`DedupCut`、`NegCheck`、`Filter`、`EvalLet`、`CheckLetEq`、`Agg`、`EmitHead`）。非循环指令在平直 `while` 循环里执行，只在循环扫描（`ScanFull`/`ProbeIndex`/`ProbeIntersectMin`）处递归，把 Wasm32 调用栈深度牢牢锁在循环正原子个数以内。`DedupCut` 结合编译期后向活跃变量分析，在严格满足三条健全性铁律时（不影响格头变量、子树不含 `agg`、子树静态无运行期错误，且开启溯源时自动关闭）对扇出子查询去重；`ProbeIntersectMin` 则对共享单一未绑定变量的双路探测动态选短桶驱动，同时严格校验两侧 `EpochWindow`。
 - **安全条件永远跑在危险算术前面（两级 `can_error` 守卫调度）**：连接规划阶段只把静态不会出错、零分配的守卫（`NegAtom`、保证返回布尔的 `Filter`、无错 `CheckLetEq`）提前下推到连接之间；连接之后先按 **Tier 0** 跑完所有无错项（`!plan_item_can_error`，含 `agg count()`），再按源码原序用 **Tier 1** 跑可能报错的操作（`/`、`%`、`+`、`-`、`*`、`sum`/`min`/`max`、自定义函数）——所以 `d != 0` 永远能挡在 `100 / d` 前面。
 - **证据池自动回收整理（`ProofArena` 先预留后读 Mark-and-Compact GC）**：读取任何 `Table.proofs` / `StagedTable.proofs` 编号之前，都会先调用 `ensure_proof_capacity(need, extra_staged)`。容量吃紧时——或在轮次/运行边界满足 `len >= next_gc_at`（初始阈值 `PROOF_GC_MIN_THRESHOLD = 65_536`，之后按 `2 * live` 调整）且 `dead_hint > len / 2` 时——迭代式保序 Mark-and-Compact 会原地清理死节点并向前紧缩（`dst <= old`），始终维持 `0 <= child < parent`，既不会越跑越爆内存，也绝不会悬空局部 `ProofNodeId`。
 
@@ -97,6 +98,7 @@ flowchart TD
 
 其他常用 `EngineConfig` 与 `RunStats` 项：
 - `widen_delay`（默认 **`3`**）：递归层内单个主键在触发 `widen(old, joined)` 前允许的升级次数（实际触发次数见 `stats.widening_applied()`）。
+- `widen_thresholds`（默认 **`[]`**）与 `narrow_iterations`（默认 **`0`**）：用于内置 `Interval` 的有序阈值加宽地标与有界下降窄化步数（实际窄化收紧次数见 `stats.narrowing_applied()`）。
 - `enable_provenance`（默认 **`false`**）：控制是否启用 `ProofArena` 溯源记录。
 - `stats.strata_evaluated()`：最近一次 `run()` 实际计算的分层数（不含 O(1) 跳过的层）。
 
@@ -177,6 +179,10 @@ if eng.is_aborted() {
 // 备选方案：`eng.reset()` 清空表结构、规则与全部事实并换上全新 `ValTable`，
 // 但会保留 `EngineConfig`、自定义格与自定义函数。
 ```
+
+> **内存生命周期最佳实践（`fork()` vs `clear_derived()` vs `reset()`）**：
+> - 做**临时 What-If 推演**（例如模拟豁免某条 CVE 或断开一条故障链路，同时不想污染主引擎）时，推荐使用 **`Engine::fork()`**——它会以亚毫秒级耗时（5.2 万行含证明约 0.5 ms）深拷贝所有可变数据页与池，用完丢弃即自动释放。
+> - 在**长驻流式服务**里，如果业务不断灌入新字符串/大整数/新集合并反复调用 `clear_derived()`，请按水位线（例如观察 `stats.arena_cells()` 或 `stats.string_bytes()`）定期调用 **`Engine::reset()`** 回收单调增长的 `ValTable` 常量池。正常非中止态下，`clear_derived()` 刻意不截断 `ValTable`，以确保此前借出的 `RowView` 快照始终安全可读。
 
 ### 增量更新、可加宽分层与 `retract` 等价性
 

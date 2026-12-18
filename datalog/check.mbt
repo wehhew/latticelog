@@ -409,6 +409,36 @@ fn check_program(
 
           let res_ty : ColType = match op {
             Count => Int
+            CountDistinct => {
+              let col_name = col.unwrap()
+              let csp = col_span.unwrap()
+              match inner_types.get(col_name) {
+                None =>
+                  raise DatalogError::make(
+                    UnboundVariable,
+                    "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
+                    span=csp,
+                    source=r_src,
+                    hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
+                  )
+                Some(_) => Int
+              }
+            }
+            CollectSet => {
+              let col_name = col.unwrap()
+              let csp = col_span.unwrap()
+              match inner_types.get(col_name) {
+                None =>
+                  raise DatalogError::make(
+                    UnboundVariable,
+                    "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
+                    span=csp,
+                    source=r_src,
+                    hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
+                  )
+                Some(_) => Set
+              }
+            }
             Sum | Min | Max => {
               let col_name = col.unwrap()
               let csp = col_span.unwrap()

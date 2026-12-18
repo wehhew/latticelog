@@ -4,7 +4,7 @@ This guide explains how data enters and leaves `wehhew/latticelog` across its th
 
 1. **Step-by-step explanation graphs (`explain()`, formally a Why-Provenance DAG)** — ask the engine *"how did you compute this result?"* and get back a numbered JSON evidence graph tracing straight back to the original input facts and triggered rules.
 2. **Lossless JSON import and export (the RFC 8259 JSON Fact Bridge)** — load flat rows, pull only the fields you need out of nested JSON (`ShredSpec`), or load arbitrary JSON without a schema into 4 lossless tables (`load_json_str_doc`) without losing 64-bit integer precision or mixing up missing keys, `null`, `[]`, and `{}`.
-3. **Direct typed struct reads (`RowView` / `FromRow`)** — read query rows straight into MoonBit structs by column index without a JSON middleman (3.6×–6.4× faster than going through JSON, with native support for mixed `Int32`/`Int64` fields).
+3. **Direct typed struct reads (`RowView` / `FromRow`)** — read query rows straight into MoonBit structs by column index without a JSON middleman (4.2×–7.4× faster than going through JSON, with native support for mixed `Int32`/`Int64` fields).
 
 ---
 
@@ -13,7 +13,7 @@ This guide explains how data enters and leaves `wehhew/latticelog` across its th
 When debugging a security policy or answering an audit question, you often need to know *why* a row was produced. Recording explanations is **opt-in** via `EngineConfig::new(enable_provenance=true)`:
 
 - **When off (the default)**: tables allocate zero `proofs` pages, the proof store (`ProofArena`) stays empty (`stats.proof_nodes() == 0`), and rule execution pays **zero** tracking overhead.
-- **When on**: convergence takes ~24%–53% longer (`B4-off` vs `B4-on`: 722 µs → 897 µs on `wasm-gc`), while exporting a cold 8-hop explanation with `explain()` takes just **5.85 µs** (`wasm-gc`) to **22.74 µs** (`native`).
+- **When on**: convergence takes ~40%–69% longer (`B4-off` vs `B4-on`: 694 µs → 976 µs on `wasm-gc`), while exporting a cold 8-hop explanation with `explain()` takes just **7.31 µs** (`wasm-gc`) to **27.47 µs** (`native`).
 
 ### Calling `explain()` & Error Handling
 
@@ -54,20 +54,21 @@ The walk is **purely iterative** (zero call-stack recursion — tested on 2,500-
 }
 ```
 
-- **Parents always have higher IDs than their inputs (topological invariant)**: every child reference (`premises`, `negations`, `inputs`, `prev_node`, `trigger_node`) strictly satisfies `0 <= child < parent`. You can walk `0` to `root` in a single forward loop to render or verify the proof.
+- **Parents always have higher IDs than their inputs (topological invariant)**: every child reference (`premises`, `negations`, `inputs`, `prev_node`, `trigger_node`, `prior_node`, `rhs_node`) strictly satisfies `0 <= child < parent`. You can walk `0` to `root` in a single forward loop to render or verify the proof.
 - **Byte-identical output across cleanups**: identical derivations always export byte-identical JSON, even if background `ProofArena` Mark-and-Compact cleanups ran in between.
 - **Lossless value encoding**: every value inside `explain()` encodes `Int64` as a decimal string (`AsString`) and uses the unified `$` sentinels listed in Section 2 below.
 
-### All 5 Proof Node Schemas
+### All 6 Proof Node Schemas
 
-Every entry under `"nodes"` has one of five `"type"` values:
+Every entry under `"nodes"` has one of six `"type"` values:
 
 | `type` | Exact JSON Fields | What It Means & Optional Fields |
 | :--- | :--- | :--- |
 | `EdbFact` | `type`, `rel`, `key`, `value?`, `epoch` | A base input fact (EDB) loaded by the caller. `value` is included **only** for `lat` tables. |
-| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head` (`{rel, key, value?}`), `premises`, `negations`, `aggregates` | One rule firing. `premises` is `[]` for rules with no positive body atoms; `head.value` appears only for `lat` heads. Each entry in `aggregates` is a compact O(1) summary—`{"op": "count"\|"sum"\|"min"\|"max", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`—so an aggregate over 100,000 rows never explodes the JSON. |
+| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head` (`{rel, key, value?}`), `premises`, `negations`, `aggregates` | One rule firing. `premises` is `[]` for rules with no positive body atoms; `head.value` appears only for `lat` heads. Each entry in `aggregates` is a compact O(1) summary—`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`—so an aggregate over 100,000 rows never explodes the JSON. |
 | `LatticeJoin` | `type`, `rel`, `key`, `value`, `inputs` | Two or more derivations combined into one lattice value (`inputs.length() >= 2`). Nested joins for the same `(rel, key)` are iteratively flattened across **both** `prev_id` and `contrib_id` spines into a single flat `inputs` array. |
 | `Widened` | `type`, `rel`, `key`, `prev_node`, `trigger_node`, `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` | Recorded **only** when widening actually pushed the bound further (`widened_value != joined_value`). `trigger_value` is `trigger_node`'s derived value; `joined_value` is `join(prev_value, trigger_value)` before widening; `threshold_k` equals `EngineConfig::widen_delay`. |
+| `Narrowed` | `type`, `rel`, `key`, `prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step` | Recorded **only** when bounded narrowing (`narrow_iterations > 0`) strictly tightened a widened value (`narrowed_value != prior_value`). `prior_node` is the pre-narrowing post-fixpoint witness, `rhs_node` is the re-evaluated rule witness producing `rhs_value`, and `step` is the 1-based narrowing iteration. |
 | `NegatedAbsence` | `type`, `rel`, `key_pattern`, `val_pattern?`, `stratum`, `epoch`, `reason`, `expected?`, `actual?` | Explains why a `not Atom(...)` check succeeded in an earlier completed stage (3 possible `reason` states, below). |
 
 **How winners, conflicts, and `not` checks are recorded**:
@@ -123,10 +124,10 @@ This single encoding format is shared across `load_json[_str]_rows`, `load_json[
 | `Value` Variant | JSON Representation | Rules & Validation |
 | :--- | :--- | :--- |
 | `Int(i)` | `"9007199254740993"` (`AsString`) / `42` (`AsNumber`) | `AsNumber` raises `JsonPrecisionError` outside `±(2^53 - 1)`. |
-| `Float(d)` | `1.25` | Finite numbers only (`-0.0` canonicalized to `0.0`); `NaN`/`±Inf` → `FloatNonFinite`. |
+| `Float(d)` | `1.25`, `1.0`, `0.0` | Finite numbers only (`-0.0` canonicalized to `0.0`); `NaN`/`±Inf` → `FloatNonFinite`. Exports carry an explicit decimal/exponent `repr` (e.g. `1.0`) so integer-valued floats round-trip losslessly in `Any`/`Set` across both in-memory `Json` and `.stringify()` text APIs. Pre-parsed `Json::number` (`repr=None`) with an integer value outside `±(2^53 - 1)` raises `JsonPrecisionError` (`E014`) in `Any` columns and `load_json_doc`. |
 | `Bool(b)` | `true` / `false` | Strict JSON boolean. |
-| `Str(s)` | `"hello"` | UTF-16 string; unpaired surrogates rejected with `InvalidJson`. |
-| `Set(xs)` | `[elem0, elem1, ...]` | Plain canonically sorted JSON array (no `$set` sentinel); iterative decode caps nesting at depth 64; propagates `int_encoding`. |
+| `Str(s)` | `"hello"` | UTF-16 string; JSON inputs reject unpaired surrogates (`InvalidJson`). JSON exports (`query_json`, `query_typed`, `explain`) replace any lone UTF-16 surrogate (e.g. produced by raw UTF-16 `str_slice`) with `U+FFFD` so `.stringify()` never panics on any target; use `RowView::get_str` or `Engine::query` when lossless lone surrogates are required. |
+| `Set(xs)` | `[elem0, elem1, ...]` | Plain canonically sorted JSON array (no `$set` sentinel); caps nesting at depth 64 and expanded tree size at `min(max_arena_cells, 262,144)` (`ResourceLimitExceeded` on exponential DAGs); propagates `int_encoding`. |
 | `IntervalEmpty` | `{"$interval": "empty"}` | Exact 1-key sentinel object. |
 | `Interval(lo~, hi~)` | `{"$interval": {"lo": <int\|null>, "hi": <int\|null>}}` | Exact 1 outer key and exact `lo`/`hi` keys. **`null` is ONLY legal here** (`lo: null` = `-∞`, `hi: null` = `+∞`). |
 | `Top` | `{"$top": true}` | Exact 1-key sentinel object (`Flat<T>` or `Any` columns). |
@@ -158,13 +159,16 @@ The walk uses an explicit heap work stack instead of recursion (safe on Wasm32's
 | `Field(key)` | Immediate field `key` on the current JSON object. |
 | `Path(["a", "b"])` | Nested object-only key chain starting from the current object (no array fan-out). |
 | `Ctx(var_name)` | A variable captured by an enclosing `bind`, `EachElemIndexed`, or `EachEntry`. |
-| `Const(val)` | A constant `@latticelog.Value`. |
+| `Const(val)` | A constant `@latticelog.Value` (validated upfront for finite floats and `MAX_SET_DEPTH = 64`). |
+| `Coalesce([e1, e2, ...])` | Evaluates candidates iteratively left-to-right, returning the first present non-`null` value (`BranchMiss` falls back; structural `cur == null` under `Field`/`Path` returns `SkipRule` when `optional=true` or `InvalidJson` when `optional=false` without fabricating defaults; mid-`Path` `null` on a real object falls back, while wrong types / `TypeMismatch` / `JsonPrecisionError` are never swallowed). |
+
+> **`#non_exhaustive` enums (`v0.2.0`)**: `ShredStep` and `ShredExpr` (along with `AggOp`, `ColType`, `LatticeKind`, and `ErrorKind`) are marked `#non_exhaustive` so future variants remain SemVer-compatible; `Value` (9 variants) and `JsonIntEncoding` stay exhaustive.
 
 ### Upfront Validation & `optional=true` Safety
 
-Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically: `max_depth > 0`, `Index >= 0`, every `Ctx(...)` variable is in lexical scope, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`).
+Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically (iteratively): `max_depth > 0`, `ShredRule` nesting depth `<= 64` and expanded rule node count `<= 4096`, `Index >= 0`, non-empty `Coalesce` with nesting depth `<= 64` and expanded node count `<= 4096`, every `Ctx(...)` (including inside `Coalesce`) is in lexical scope, every `Const(v)` has finite floats, `Set` depth `<= 64`, and expanded tree nodes `<= 262,144`, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`). During traversal, online `max_facts` and `max_arena_cells` circuit breakers abort runaway fan-outs before committing.
 
-Setting `optional=true` on a `ShredRule` skips that rule (or row) silently **only** when a key is missing, an array index is out of bounds, or the value is `null`. **Real type or precision errors still fail loudly** — for instance, `"NOT_INT"` in an `Int` column raises `InvalidJson` and rolls back the entire batch cleanly.
+Setting `optional=true` on a `ShredRule` skips that rule (including its `children` when a parent `bind` or `cols` row is skipped, preventing phantom child rows) silently **only** when a key is missing, an array index is out of bounds, or the value is `null`. **Real type or precision errors still fail loudly** — for instance, `"NOT_INT"` in an `Int` column raises `InvalidJson` and rolls back the entire batch cleanly.
 
 ```moonbit
 let spec = @latticelog.ShredSpec::new([
@@ -265,10 +269,10 @@ Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B
 
 | Target | `query_typed_rows` (`RowView`) | `query_typed` (JSON) | Speedup |
 | :--- | ---: | ---: | ---: |
-| `wasm-gc` | **77.26 µs** | 326.33 µs | **4.2×** |
-| `js` | **134.02 µs** | 860.82 µs | **6.4×** |
-| `wasm` | **226.19 µs** | 1.17 ms | **5.2×** |
-| `native` | **315.35 µs** | 1.15 ms | **3.6×** |
+| `wasm-gc` | **87.25 µs** | 418.84 µs | **4.8×** |
+| `js` | **128.58 µs** | 956.40 µs | **7.4×** |
+| `wasm` | **233.83 µs** | 1.30 ms | **5.6×** |
+| `native` | **324.61 µs** | 1.36 ms | **4.2×** |
 
 | What You Need | Recommended API |
 | :--- | :--- |

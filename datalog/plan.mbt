@@ -65,6 +65,23 @@ priv enum NegMode {
 }
 
 ///|
+/// One side of a symmetric 2-way `ProbeIntersectMin` join (outer `ProbeIndex` + inner `ProbePk`).
+priv struct IntersectSide {
+  rel_id : Int32
+  pos_idx : Int32
+  role : WindowRole
+  idx_id : Int32
+  probe_regs : FixedArray[Int32]
+  eq_outer : FixedArray[(Int32, Int32)]
+  intra_outer : FixedArray[(Int32, Int32)]
+  binds_outer : FixedArray[(Int32, Int32)]
+  key_regs_inner : FixedArray[Int32]
+  eq_inner : FixedArray[(Int32, Int32)]
+  intra_inner : FixedArray[(Int32, Int32)]
+  binds_inner : FixedArray[(Int32, Int32)]
+}
+
+///|
 /// Linear instruction stream executed by `exec_ops` over a flat register frame (`Cut 4`).
 /// Pure immutable data; leaf `EmitHead` funnels all derivations through a single
 /// `emit_head` seam (`Cut 5`) for Stage 5 Provenance.
@@ -76,6 +93,7 @@ priv enum PlanOp {
     eq_checks~ : FixedArray[(Int32, Int32)],
     intra_eq~ : FixedArray[(Int32, Int32)],
     binds~ : FixedArray[(Int32, Int32)],
+    zone_preds~ : FixedArray[ZonePred],
   )
   ProbePk(
     rel_id~ : Int32,
@@ -95,6 +113,14 @@ priv enum PlanOp {
     eq_checks~ : FixedArray[(Int32, Int32)],
     intra_eq~ : FixedArray[(Int32, Int32)],
     binds~ : FixedArray[(Int32, Int32)],
+  )
+  ProbeIntersectMin(side_a~ : IntersectSide, side_b~ : IntersectSide)
+  DedupCut(
+    slot~ : Int32,
+    live_regs~ : FixedArray[Int32],
+    precheck_rel_id~ : Int32,
+    precheck_idx_id~ : Int32,
+    precheck_regs~ : FixedArray[Int32],
   )
   NegCheck(
     rel_id~ : Int32,
@@ -130,6 +156,7 @@ priv enum PlanOp {
 priv struct CompiledBranch {
   drive_in_stratum : Bool
   atom_checks : FixedArray[(Int32, WindowRole)]
+  dedup_slot_widths : FixedArray[Int32]
   ops : FixedArray[PlanOp]
 }
 
@@ -191,14 +218,7 @@ fn plan_expr_can_error(expr : Expr) -> Bool {
     | LitIntervalEmpty(_)
     | Var(_) => false
     LitFloat(d, _) => !d.is_finite()
-    LitSet(xs, _) => {
-      for x in xs {
-        if plan_expr_can_error(x) {
-          return true
-        }
-      }
-      false
-    }
+    LitSet(_, _) => true
     Unary(Not, inner, _) => !plan_expr_is_guaranteed_bool(inner)
     Unary(Neg, _, _) => true
     Binary(Eq | Ne, l, r, _) => plan_expr_can_error(l) || plan_expr_can_error(r)
@@ -274,7 +294,7 @@ fn plan_item_can_error(item : BodyItem) -> Bool {
     NegAtom(_) => false
     Filter(e) => !plan_expr_is_guaranteed_bool(e)
     LetBind(expr~, ..) => plan_expr_can_error(expr)
-    AggBind(op~, ..) => op != Count
+    AggBind(op~, ..) => op != Count && op != CountDistinct
     PosAtom(_) => false
   }
 }
@@ -408,6 +428,643 @@ fn array_to_fixed_i32(xs : Array[Int32]) -> FixedArray[Int32] {
 }
 
 ///|
+fn array_to_fixed_zpreds(xs : Array[ZonePred]) -> FixedArray[ZonePred] {
+  if xs.length() == 0 {
+    return []
+  }
+  FixedArray::makei(xs.length(), i => xs[i])
+}
+
+///|
+fn val_id_expr_type(vid : ValId) -> ExprType {
+  if vid == val_top {
+    TopLit
+  } else if vid == val_interval_empty || vid.tag() == TAG_INTERVAL {
+    Scalar(Interval)
+  } else if vid == val_true || vid == val_false {
+    Scalar(Bool)
+  } else {
+    let t = vid.tag()
+    if t == TAG_INLINE_INT || t == TAG_BIG_INT {
+      Scalar(Int)
+    } else if t == TAG_FLOAT {
+      Scalar(Float)
+    } else if t == TAG_STR {
+      Scalar(Str)
+    } else if t == TAG_SET {
+      Scalar(Set)
+    } else {
+      Scalar(Any)
+    }
+  }
+}
+
+///|
+fn schema_col_expr_type(sch : RelSchema, col : Int32) -> ExprType {
+  let klen = sch.key_cols.length()
+  if col < klen {
+    Scalar(sch.key_cols[col].1)
+  } else {
+    match sch.lattice {
+      Some((_, lk)) => lattice_expr_type(lk)
+      None => Scalar(Any)
+    }
+  }
+}
+
+///|
+fn narrow_proven_type(cur : ExprType, col_et : ExprType) -> ExprType {
+  if cur == Scalar(Any) {
+    col_et
+  } else if col_et != Scalar(Any) {
+    col_et
+  } else {
+    cur
+  }
+}
+
+///|
+fn compiled_expr_type(
+  ce : CompiledExpr,
+  reg_types : Array[ExprType],
+  const_vals : Array[ValId],
+  var_count : Int32,
+) -> ExprType {
+  match ce {
+    Const(vid) => val_id_expr_type(vid)
+    Reg(r) =>
+      if r >= 0 && r < var_count {
+        reg_types[r]
+      } else if r >= var_count && r - var_count < const_vals.length() {
+        val_id_expr_type(const_vals[r - var_count])
+      } else {
+        Scalar(Any)
+      }
+    SetLit(_) => Scalar(Set)
+    Unary(Not, _) => Scalar(Bool)
+    Unary(Neg, inner) =>
+      compiled_expr_type(inner, reg_types, const_vals, var_count)
+    Binary(Eq | Ne | Lt | Le | Gt | Ge | And | Or | In | NotIn, _, _) =>
+      Scalar(Bool)
+    Binary(Mod, _, _) => Scalar(Int)
+    Binary(_, l, _) => compiled_expr_type(l, reg_types, const_vals, var_count)
+    Call(name, args) =>
+      match name {
+        "iv_empty"
+        | "iv_top"
+        | "iv"
+        | "iv_point"
+        | "iv_le"
+        | "iv_ge"
+        | "iv_lt"
+        | "iv_gt"
+        | "iv_meet"
+        | "iv_join"
+        | "iv_add"
+        | "iv_sub"
+        | "iv_mul" => Scalar(Interval)
+        "is_top"
+        | "is_subset"
+        | "iv_is_empty"
+        | "iv_not_empty"
+        | "iv_is_bounded"
+        | "iv_lo_le"
+        | "iv_hi_ge"
+        | "iv_contains"
+        | "str_contains"
+        | "str_starts_with"
+        | "str_ends_with" => Scalar(Bool)
+        "size"
+        | "str_len"
+        | "str_index_of"
+        | "str_last_index_of"
+        | "to_int"
+        | "parse_int"
+        | "iv_lo"
+        | "iv_hi" => Scalar(Int)
+        "to_float" => Scalar(Float)
+        "str_concat"
+        | "str_lower"
+        | "str_upper"
+        | "str_trim"
+        | "str_slice"
+        | "to_str" => Scalar(Str)
+        "union" | "intersect" | "diff" | "str_split_set" => Scalar(Set)
+        "flat" if args.length() == 1 =>
+          match compiled_expr_type(args[0], reg_types, const_vals, var_count) {
+            Scalar(c) | Flat(c) => Flat(c)
+            TopLit => Flat(Any)
+            Custom(n) => Custom(n)
+          }
+        "flat_unwrap" if args.length() == 1 =>
+          match compiled_expr_type(args[0], reg_types, const_vals, var_count) {
+            Flat(c) => Scalar(c)
+            other => other
+          }
+        "abs" if args.length() == 1 =>
+          compiled_expr_type(args[0], reg_types, const_vals, var_count)
+        "min_val" | "max_val" if args.length() == 2 =>
+          match
+            (
+              compiled_expr_type(args[0], reg_types, const_vals, var_count),
+              compiled_expr_type(args[1], reg_types, const_vals, var_count),
+            ) {
+            (Scalar(Int), Scalar(Int)) => Scalar(Int)
+            (Scalar(Float), Scalar(Float)) => Scalar(Float)
+            _ => Scalar(Any)
+          }
+        _ => Scalar(Any)
+      }
+  }
+}
+
+///|
+fn compiled_expr_can_error(
+  ce : CompiledExpr,
+  reg_types : Array[ExprType],
+  const_vals : Array[ValId],
+  var_count : Int32,
+) -> Bool {
+  match ce {
+    Const(_) | Reg(_) => false
+    SetLit(_) => true
+    Unary(Not, inner) =>
+      !compiled_expr_is_guaranteed_bool(inner, reg_types, const_vals, var_count)
+    Unary(Neg, _) => true
+    Binary(Eq | Ne, l, r) =>
+      compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+      compiled_expr_can_error(r, reg_types, const_vals, var_count)
+    Binary(And | Or, l, r) =>
+      !(compiled_expr_is_guaranteed_bool(l, reg_types, const_vals, var_count) &&
+      compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count))
+    Binary(Lt | Le | Gt | Ge, l, r) => {
+      if compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+        compiled_expr_can_error(r, reg_types, const_vals, var_count) {
+        return true
+      }
+      match
+        (
+          compiled_expr_type(l, reg_types, const_vals, var_count),
+          compiled_expr_type(r, reg_types, const_vals, var_count),
+        ) {
+        (Scalar(Int), Scalar(Int))
+        | (Scalar(Float), Scalar(Float))
+        | (Scalar(Str), Scalar(Str)) => false
+        _ => true
+      }
+    }
+    Binary(In | NotIn, l, r) =>
+      compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+      compiled_expr_can_error(r, reg_types, const_vals, var_count) ||
+      compiled_expr_type(r, reg_types, const_vals, var_count) != Scalar(Set)
+    Binary(_, _, _) => true
+    Call(name, args) =>
+      match name {
+        "iv_empty" | "iv_top" if args.length() == 0 => false
+        "is_top" | "flat" | "flat_unwrap" if args.length() == 1 =>
+          compiled_expr_can_error(args[0], reg_types, const_vals, var_count)
+        "iv_is_empty" | "iv_not_empty" | "iv_is_bounded" if args.length() == 1 =>
+          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
+          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
+          Scalar(Interval)
+        "iv_lo_le" | "iv_hi_ge" | "iv_contains" if args.length() == 2 =>
+          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
+          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
+          Scalar(Interval) ||
+          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
+          Scalar(Int)
+        "is_subset" if args.length() == 2 =>
+          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
+          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
+          Scalar(Set) ||
+          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
+          Scalar(Set)
+        "str_contains" | "str_starts_with" | "str_ends_with" if args.length() == 2 =>
+          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
+          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
+          Scalar(Str) ||
+          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
+          Scalar(Str)
+        _ => true
+      }
+  }
+}
+
+///|
+fn compiled_expr_is_guaranteed_bool(
+  ce : CompiledExpr,
+  reg_types : Array[ExprType],
+  const_vals : Array[ValId],
+  var_count : Int32,
+) -> Bool {
+  match ce {
+    Const(vid) => vid == val_true || vid == val_false
+    Reg(_) =>
+      compiled_expr_type(ce, reg_types, const_vals, var_count) == Scalar(Bool)
+    Unary(Not, inner) =>
+      compiled_expr_is_guaranteed_bool(inner, reg_types, const_vals, var_count)
+    Binary(And | Or, l, r) =>
+      compiled_expr_is_guaranteed_bool(l, reg_types, const_vals, var_count) &&
+      compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count)
+    Binary(Eq | Ne | Lt | Le | Gt | Ge | In | NotIn, _, _) =>
+      !compiled_expr_can_error(ce, reg_types, const_vals, var_count)
+    Call(name, _) =>
+      match name {
+        "is_top"
+        | "is_subset"
+        | "iv_is_empty"
+        | "iv_not_empty"
+        | "iv_is_bounded"
+        | "iv_lo_le"
+        | "iv_hi_ge"
+        | "iv_contains"
+        | "str_contains"
+        | "str_starts_with"
+        | "str_ends_with" =>
+          !compiled_expr_can_error(ce, reg_types, const_vals, var_count)
+        _ => false
+      }
+    _ => false
+  }
+}
+
+///|
+fn head_col_type_guaranteed(expected : ColType, actual : ExprType) -> Bool {
+  if expected == Any {
+    true
+  } else {
+    actual == Scalar(expected)
+  }
+}
+
+///|
+fn head_lat_type_guaranteed(kind : LatticeKind, actual : ExprType) -> Bool {
+  match kind {
+    MinInt | MaxInt => actual == Scalar(Int)
+    MinFloat | MaxFloat => actual == Scalar(Float)
+    BoolOr | BoolAnd => actual == Scalar(Bool)
+    SetUnion => actual == Scalar(Set)
+    Interval => actual == Scalar(Interval)
+    Flat(Any) =>
+      match actual {
+        Custom(_) => false
+        _ => true
+      }
+    Flat(inner) =>
+      actual == TopLit || actual == Flat(inner) || actual == Scalar(inner)
+    Custom(_) => false
+  }
+}
+
+///|
+fn collect_compiled_expr_regs(
+  ce : CompiledExpr,
+  var_count : Int32,
+  out : Array[Bool],
+) -> Unit {
+  match ce {
+    Const(_) => ()
+    Reg(r) => if r >= 0 && r < var_count { out[r] = true }
+    SetLit(xs) =>
+      for i = 0; i < xs.length(); i = i + 1 {
+        collect_compiled_expr_regs(xs.unsafe_get(i), var_count, out)
+      }
+    Unary(_, inner) => collect_compiled_expr_regs(inner, var_count, out)
+    Binary(_, l, r) => {
+      collect_compiled_expr_regs(l, var_count, out)
+      collect_compiled_expr_regs(r, var_count, out)
+    }
+    Call(_, args) =>
+      for i = 0; i < args.length(); i = i + 1 {
+        collect_compiled_expr_regs(args.unsafe_get(i), var_count, out)
+      }
+  }
+}
+
+///|
+/// Pure read-only access classifier used by Step 2 before `ProbeIntersectMin` pairing.
+/// Returns `(is_probe_index, newly_bound_var_names)` without mutating `bound` or `index_reg`.
+fn classify_pos_atom_access(
+  atom : AtomPat,
+  sch : RelSchema,
+  bound : Map[String, Bool],
+  atom_stratum : Int32,
+  rule_stratum : Int32,
+) -> (Bool, Array[String]) {
+  let klen = sch.key_cols.length()
+  let new_vars : Array[String] = []
+  let seen_new : Map[String, Bool] = Map([])
+  let mut bound_keys = 0
+  for c = 0; c < klen; c = c + 1 {
+    match atom.keys[c] {
+      Wildcard(_) => ()
+      Var(v, _) =>
+        if bound.contains(v) {
+          bound_keys += 1
+        } else if !seen_new.contains(v) {
+          seen_new[v] = true
+          new_vars.push(v)
+        }
+      _ => bound_keys += 1
+    }
+  }
+  let mut val_bound = false
+  if atom.lat_val is Some(vp) {
+    match vp {
+      Wildcard(_) => ()
+      Var(v, _) =>
+        if bound.contains(v) {
+          val_bound = true
+        } else if !seen_new.contains(v) {
+          seen_new[v] = true
+          new_vars.push(v)
+        }
+      _ => val_bound = true
+    }
+  }
+  if klen == 0 || bound_keys == klen {
+    return (false, new_vars)
+  }
+  let allow_val_col = atom_stratum < rule_stratum && sch.lattice is Some(_)
+  let is_probe_idx = bound_keys > 0 || (val_bound && allow_val_col)
+  (is_probe_idx, new_vars)
+}
+
+///|
+fn atom_all_keys_bound_with(
+  atom : AtomPat,
+  sch : RelSchema,
+  bound : Map[String, Bool],
+  extra : Array[String],
+) -> Bool {
+  let klen = sch.key_cols.length()
+  for c = 0; c < klen; c = c + 1 {
+    match atom.keys[c] {
+      Wildcard(_) => return false
+      Var(v, _) =>
+        if !bound.contains(v) {
+          let mut found = false
+          for ev in extra {
+            if ev == v {
+              found = true
+              break
+            }
+          }
+          if !found {
+            return false
+          }
+        }
+      _ => ()
+    }
+  }
+  true
+}
+
+///|
+fn count_shared_strings(a : Array[String], b : Array[String]) -> Int32 {
+  let mut cnt = 0
+  for x in a {
+    for y in b {
+      if x == y {
+        cnt += 1
+        break
+      }
+    }
+  }
+  cnt
+}
+
+///|
+fn flip_zone_op(op : ZoneOp) -> ZoneOp {
+  match op {
+    ZLt => ZGt
+    ZLe => ZGe
+    ZGt => ZLt
+    ZGe => ZLe
+  }
+}
+
+///|
+fn binop_to_zone_op(op : BinOp) -> ZoneOp? {
+  match op {
+    Lt => Some(ZLt)
+    Le => Some(ZLe)
+    Gt => Some(ZGt)
+    Ge => Some(ZGe)
+    _ => None
+  }
+}
+
+///|
+fn advance_proven_types(
+  op : PlanOp,
+  schemas : Array[RelSchema],
+  reg_types : Array[ExprType],
+  const_vals : Array[ValId],
+  var_count : Int32,
+) -> Unit {
+  let apply_pairs = fn(sch : RelSchema, pairs : FixedArray[(Int32, Int32)]) {
+    for i = 0; i < pairs.length(); i = i + 1 {
+      let (col, reg) = pairs.unsafe_get(i)
+      if reg >= 0 && reg < var_count {
+        reg_types[reg] = narrow_proven_type(
+          reg_types[reg],
+          schema_col_expr_type(sch, col),
+        )
+      }
+    }
+  }
+  let apply_keys = fn(sch : RelSchema, key_regs : FixedArray[Int32]) {
+    for c = 0; c < key_regs.length(); c = c + 1 {
+      let reg = key_regs.unsafe_get(c)
+      if reg >= 0 && reg < var_count {
+        reg_types[reg] = narrow_proven_type(
+          reg_types[reg],
+          schema_col_expr_type(sch, c),
+        )
+      }
+    }
+  }
+  match op {
+    ScanFull(rel_id~, eq_checks~, binds~, ..) => {
+      let sch = schemas[rel_id]
+      apply_pairs(sch, eq_checks)
+      apply_pairs(sch, binds)
+    }
+    ProbePk(rel_id~, key_regs~, eq_checks~, binds~, ..) => {
+      let sch = schemas[rel_id]
+      apply_keys(sch, key_regs)
+      apply_pairs(sch, eq_checks)
+      apply_pairs(sch, binds)
+    }
+    ProbeIndex(rel_id~, eq_checks~, binds~, ..) => {
+      let sch = schemas[rel_id]
+      apply_pairs(sch, eq_checks)
+      apply_pairs(sch, binds)
+    }
+    ProbeIntersectMin(side_a~, side_b~) => {
+      let sch_a = schemas[side_a.rel_id]
+      let sch_b = schemas[side_b.rel_id]
+      apply_pairs(sch_a, side_a.eq_outer)
+      apply_pairs(sch_a, side_a.binds_outer)
+      apply_keys(sch_b, side_b.key_regs_inner)
+      apply_pairs(sch_b, side_b.eq_inner)
+      apply_pairs(sch_b, side_b.binds_inner)
+    }
+    EvalLet(dst_reg~, expr~) =>
+      if dst_reg >= 0 && dst_reg < var_count {
+        reg_types[dst_reg] = narrow_proven_type(
+          reg_types[dst_reg],
+          compiled_expr_type(expr, reg_types, const_vals, var_count),
+        )
+      }
+    Agg(dst_reg~, static_ty~, ..) =>
+      if dst_reg >= 0 && dst_reg < var_count {
+        reg_types[dst_reg] = narrow_proven_type(
+          reg_types[dst_reg],
+          Scalar(static_ty),
+        )
+      }
+    CheckLetEq(_) | Filter(_) | NegCheck(_) | DedupCut(_) | EmitHead(_) => ()
+  }
+}
+
+///|
+fn op_defs_and_uses(
+  op : PlanOp,
+  var_count : Int32,
+  defs : Array[Bool],
+  uses : Array[Bool],
+) -> Unit {
+  let mark = fn(arr : Array[Bool], r : Int32) {
+    if r >= 0 && r < var_count {
+      arr[r] = true
+    }
+  }
+  match op {
+    ScanFull(eq_checks~, binds~, zone_preds~, ..) => {
+      for i = 0; i < binds.length(); i = i + 1 {
+        mark(defs, binds.unsafe_get(i).1)
+      }
+      for i = 0; i < eq_checks.length(); i = i + 1 {
+        mark(uses, eq_checks.unsafe_get(i).1)
+      }
+      for i = 0; i < zone_preds.length(); i = i + 1 {
+        mark(uses, zone_preds.unsafe_get(i).bound_reg)
+      }
+    }
+    ProbePk(key_regs~, eq_checks~, binds~, ..) => {
+      for i = 0; i < binds.length(); i = i + 1 {
+        mark(defs, binds.unsafe_get(i).1)
+      }
+      for i = 0; i < key_regs.length(); i = i + 1 {
+        mark(uses, key_regs.unsafe_get(i))
+      }
+      for i = 0; i < eq_checks.length(); i = i + 1 {
+        mark(uses, eq_checks.unsafe_get(i).1)
+      }
+    }
+    ProbeIndex(probe_regs~, eq_checks~, binds~, ..) => {
+      for i = 0; i < binds.length(); i = i + 1 {
+        mark(defs, binds.unsafe_get(i).1)
+      }
+      for i = 0; i < probe_regs.length(); i = i + 1 {
+        mark(uses, probe_regs.unsafe_get(i))
+      }
+      for i = 0; i < eq_checks.length(); i = i + 1 {
+        mark(uses, eq_checks.unsafe_get(i).1)
+      }
+    }
+    ProbeIntersectMin(side_a~, side_b~) => {
+      for i = 0; i < side_a.binds_outer.length(); i = i + 1 {
+        mark(defs, side_a.binds_outer.unsafe_get(i).1)
+      }
+      for i = 0; i < side_b.binds_inner.length(); i = i + 1 {
+        mark(defs, side_b.binds_inner.unsafe_get(i).1)
+      }
+      for i = 0; i < side_a.probe_regs.length(); i = i + 1 {
+        mark(uses, side_a.probe_regs.unsafe_get(i))
+      }
+      for i = 0; i < side_b.probe_regs.length(); i = i + 1 {
+        mark(uses, side_b.probe_regs.unsafe_get(i))
+      }
+      for i = 0; i < side_a.key_regs_inner.length(); i = i + 1 {
+        mark(uses, side_a.key_regs_inner.unsafe_get(i))
+      }
+      for i = 0; i < side_b.key_regs_inner.length(); i = i + 1 {
+        mark(uses, side_b.key_regs_inner.unsafe_get(i))
+      }
+      for i = 0; i < side_a.eq_outer.length(); i = i + 1 {
+        mark(uses, side_a.eq_outer.unsafe_get(i).1)
+      }
+      for i = 0; i < side_b.eq_outer.length(); i = i + 1 {
+        mark(uses, side_b.eq_outer.unsafe_get(i).1)
+      }
+      for i = 0; i < side_a.eq_inner.length(); i = i + 1 {
+        mark(uses, side_a.eq_inner.unsafe_get(i).1)
+      }
+      for i = 0; i < side_b.eq_inner.length(); i = i + 1 {
+        mark(uses, side_b.eq_inner.unsafe_get(i).1)
+      }
+    }
+    DedupCut(live_regs~, precheck_regs~, ..) => {
+      for i = 0; i < live_regs.length(); i = i + 1 {
+        mark(uses, live_regs.unsafe_get(i))
+      }
+      for i = 0; i < precheck_regs.length(); i = i + 1 {
+        mark(uses, precheck_regs.unsafe_get(i))
+      }
+    }
+    NegCheck(mode~, eq_checks~, ..) => {
+      match mode {
+        NegPk(kregs) =>
+          for i = 0; i < kregs.length(); i = i + 1 {
+            mark(uses, kregs.unsafe_get(i))
+          }
+        NegIndex(_, pregs) =>
+          for i = 0; i < pregs.length(); i = i + 1 {
+            mark(uses, pregs.unsafe_get(i))
+          }
+        NegScan => ()
+      }
+      for i = 0; i < eq_checks.length(); i = i + 1 {
+        mark(uses, eq_checks.unsafe_get(i).1)
+      }
+    }
+    Filter(ce) => collect_compiled_expr_regs(ce, var_count, uses)
+    EvalLet(dst_reg~, expr~) => {
+      mark(defs, dst_reg)
+      collect_compiled_expr_regs(expr, var_count, uses)
+    }
+    CheckLetEq(dst_reg~, expr~) => {
+      mark(uses, dst_reg)
+      collect_compiled_expr_regs(expr, var_count, uses)
+    }
+    Agg(dst_reg~, agg_col_outer_reg~, group_regs~, eq_checks~, ..) => {
+      mark(defs, dst_reg)
+      mark(uses, agg_col_outer_reg)
+      for i = 0; i < group_regs.length(); i = i + 1 {
+        mark(uses, group_regs.unsafe_get(i))
+      }
+      for i = 0; i < eq_checks.length(); i = i + 1 {
+        mark(uses, eq_checks.unsafe_get(i).1)
+      }
+    }
+    EmitHead(key_exprs~, lat_expr~, ..) => {
+      for i = 0; i < key_exprs.length(); i = i + 1 {
+        collect_compiled_expr_regs(key_exprs.unsafe_get(i), var_count, uses)
+      }
+      if lat_expr is Some(le) {
+        collect_compiled_expr_regs(le, var_count, uses)
+      }
+    }
+  }
+}
+
+///|
 /// Greedy static score for choosing the next `PosAtom` in a join order.
 /// Strict preference: full-PK point lookup (`ProbePk`) > connected partial bound
 /// (`ProbeIndex` / EDB / literal selectivity) > disconnected scan (never Cartesian
@@ -467,6 +1124,364 @@ fn score_pos_atom(
     score += 40
   }
   score
+}
+
+///|
+/// Post-pass extracting Min/Max `ZonePred`s for each `ScanFull`, halting at the
+/// first potentially data-erroring op so runtime errors are never suppressed.
+fn attach_zone_preds(
+  ops : Array[PlanOp],
+  schemas : Array[RelSchema],
+  var_count : Int32,
+  const_list : Array[ValId],
+  alloc_const : (ValId) -> Int32,
+) -> Unit {
+  let bound_before = Array::make(var_count, false)
+  let proven_before : Array[ExprType] = Array::make(var_count, Scalar(Any))
+  let tmp_defs = Array::make(var_count, false)
+  let tmp_uses = Array::make(var_count, false)
+  for scan_idx = 0; scan_idx < ops.length(); scan_idx = scan_idx + 1 {
+    if ops[scan_idx]
+      is ScanFull(rel_id~, pos_idx~, role~, eq_checks~, intra_eq~, binds~, ..) {
+      let sch = schemas[rel_id]
+      let scan_var_col : Map[Int32, (Int32, Int32)] = Map([])
+      for bi = 0; bi < binds.length(); bi = bi + 1 {
+        let (col, reg) = binds.unsafe_get(bi)
+        let zk = schema_col_zone_kind(sch, col)
+        if zk > 0 {
+          scan_var_col[reg] = (col, zk)
+        }
+      }
+      if scan_var_col.length() > 0 {
+        let zpreds : Array[ZonePred] = []
+        let fwd_types = proven_before.copy()
+        advance_proven_types(
+          ops[scan_idx],
+          schemas,
+          fwd_types,
+          const_list,
+          var_count,
+        )
+        let resolve_bound_reg = fn(
+          e : CompiledExpr,
+          target_zk : Int32,
+        ) -> Int32 {
+          match e {
+            Const(vid) => {
+              let t = vid.tag()
+              if (target_zk == 1 && (t == TAG_INLINE_INT || t == TAG_BIG_INT)) ||
+                (target_zk == 2 && t == TAG_FLOAT) {
+                alloc_const(vid)
+              } else {
+                -1
+              }
+            }
+            Reg(r) =>
+              if r >= 0 && r < var_count {
+                if !bound_before[r] {
+                  -1
+                } else if (target_zk == 1 && proven_before[r] == Scalar(Int)) ||
+                  (target_zk == 2 && proven_before[r] == Scalar(Float)) {
+                  r
+                } else {
+                  -1
+                }
+              } else if r >= var_count && r - var_count < const_list.length() {
+                let t = const_list[r - var_count].tag()
+                if (target_zk == 1 && (t == TAG_INLINE_INT || t == TAG_BIG_INT)) ||
+                  (target_zk == 2 && t == TAG_FLOAT) {
+                  r
+                } else {
+                  -1
+                }
+              } else {
+                -1
+              }
+            _ => -1
+          }
+        }
+        fn extract_zone_from_expr(e : CompiledExpr) -> Unit {
+          match e {
+            Binary(And, a, b) => {
+              extract_zone_from_expr(a)
+              extract_zone_from_expr(b)
+            }
+            Binary(op, l, r) =>
+              match binop_to_zone_op(op) {
+                None => ()
+                Some(zop) =>
+                  match l {
+                    Reg(lr) =>
+                      match scan_var_col.get(lr) {
+                        Some((col, zk)) => {
+                          let breg = resolve_bound_reg(r, zk)
+                          if breg >= 0 {
+                            zpreds.push({ col, op: zop, bound_reg: breg, })
+                          }
+                        }
+                        None =>
+                          if r is Reg(rr) {
+                            match scan_var_col.get(rr) {
+                              Some((col, zk)) => {
+                                let breg = resolve_bound_reg(l, zk)
+                                if breg >= 0 {
+                                  zpreds.push({
+                                    col,
+                                    op: flip_zone_op(zop),
+                                    bound_reg: breg,
+                                  })
+                                }
+                              }
+                              None => ()
+                            }
+                          }
+                      }
+                    _ =>
+                      if r is Reg(rr) {
+                        match scan_var_col.get(rr) {
+                          Some((col, zk)) => {
+                            let breg = resolve_bound_reg(l, zk)
+                            if breg >= 0 {
+                              zpreds.push({
+                                col,
+                                op: flip_zone_op(zop),
+                                bound_reg: breg,
+                              })
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                  }
+              }
+            _ => ()
+          }
+        }
+        for k = scan_idx + 1; k < ops.length(); k = k + 1 {
+          match ops[k] {
+            Filter(ce) =>
+              if compiled_expr_is_guaranteed_bool(
+                  ce, fwd_types, const_list, var_count,
+                ) {
+                extract_zone_from_expr(ce)
+              } else {
+                break
+              }
+            EvalLet(expr~, ..) | CheckLetEq(expr~, ..) =>
+              if compiled_expr_can_error(expr, fwd_types, const_list, var_count) {
+                break
+              }
+            Agg(op~, ..) => if op != Count && op != CountDistinct { break }
+            EmitHead(_) => break
+            _ => ()
+          }
+          advance_proven_types(
+            ops[k],
+            schemas,
+            fwd_types,
+            const_list,
+            var_count,
+          )
+        }
+        if zpreds.length() > 0 {
+          ops[scan_idx] = ScanFull(
+            rel_id~,
+            pos_idx~,
+            role~,
+            eq_checks~,
+            intra_eq~,
+            binds~,
+            zone_preds=array_to_fixed_zpreds(zpreds),
+          )
+        }
+      }
+    }
+    for r = 0; r < var_count; r = r + 1 {
+      tmp_defs[r] = false
+      tmp_uses[r] = false
+    }
+    op_defs_and_uses(ops[scan_idx], var_count, tmp_defs, tmp_uses)
+    for r = 0; r < var_count; r = r + 1 {
+      if tmp_defs[r] {
+        bound_before[r] = true
+      }
+    }
+    advance_proven_types(
+      ops[scan_idx],
+      schemas,
+      proven_before,
+      const_list,
+      var_count,
+    )
+  }
+}
+
+///|
+/// Backward-liveness `DedupCut` insertion enforcing all 3 soundness iron rules
+/// and fusing immediate-next `ProbeIndex` semi-join pre-checks.
+fn insert_dedup_cuts(
+  ops : Array[PlanOp],
+  schemas : Array[RelSchema],
+  var_count : Int32,
+  const_list : Array[ValId],
+  head_key_types : FixedArray[ColType],
+  head_lat_kind : LatticeKind?,
+) -> (Array[PlanOp], Array[Int32]) {
+  let dedup_widths : Array[Int32] = []
+  if head_lat_kind is Some(Custom(_)) {
+    return (ops, dedup_widths)
+  }
+  let n_ops = ops.length()
+  let proven_per_op : Array[Array[ExprType]] = Array(capacity=n_ops)
+  let cur_types : Array[ExprType] = Array::make(var_count, Scalar(Any))
+  for i = 0; i < n_ops; i = i + 1 {
+    proven_per_op.push(cur_types.copy())
+    advance_proven_types(ops[i], schemas, cur_types, const_list, var_count)
+  }
+  let op_defs : Array[Array[Bool]] = Array(capacity=n_ops)
+  let op_uses : Array[Array[Bool]] = Array(capacity=n_ops)
+  for i = 0; i < n_ops; i = i + 1 {
+    let d = Array::make(var_count, false)
+    let u = Array::make(var_count, false)
+    op_defs_and_uses(ops[i], var_count, d, u)
+    op_defs.push(d)
+    op_uses.push(u)
+  }
+  let live_after : Array[Array[Bool]] = Array::makei(n_ops, _ => {
+    Array::make(var_count, false)
+  })
+  for i = n_ops - 2; i >= 0; i = i - 1 {
+    let next_after = live_after[i + 1]
+    let next_uses = op_uses[i + 1]
+    let next_defs = op_defs[i + 1]
+    let cur_after = live_after[i]
+    for r = 0; r < var_count; r = r + 1 {
+      cur_after[r] = (next_after[r] || next_uses[r]) && !next_defs[r]
+    }
+  }
+  let suffix_safe = Array::make(n_ops, true)
+  let suffix_has_work = Array::make(n_ops, false)
+  let op_is_safe = fn(k : Int32) -> Bool {
+    let pt = proven_per_op[k]
+    match ops[k] {
+      Agg(_) => false
+      Filter(ce) =>
+        compiled_expr_is_guaranteed_bool(ce, pt, const_list, var_count)
+      EvalLet(expr~, ..) | CheckLetEq(expr~, ..) =>
+        !compiled_expr_can_error(expr, pt, const_list, var_count)
+      EmitHead(key_exprs~, lat_expr~, ..) => {
+        for ci = 0; ci < key_exprs.length(); ci = ci + 1 {
+          let ke = key_exprs.unsafe_get(ci)
+          if compiled_expr_can_error(ke, pt, const_list, var_count) {
+            return false
+          }
+          let et = compiled_expr_type(ke, pt, const_list, var_count)
+          if !head_col_type_guaranteed(head_key_types.unsafe_get(ci), et) {
+            return false
+          }
+        }
+        match (lat_expr, head_lat_kind) {
+          (Some(le), Some(lk)) => {
+            if compiled_expr_can_error(le, pt, const_list, var_count) {
+              return false
+            }
+            let et = compiled_expr_type(le, pt, const_list, var_count)
+            head_lat_type_guaranteed(lk, et)
+          }
+          _ => true
+        }
+      }
+      _ => true
+    }
+  }
+  let op_is_work = fn(k : Int32) -> Bool {
+    match ops[k] {
+      ScanFull(_)
+      | ProbePk(_)
+      | ProbeIndex(_)
+      | ProbeIntersectMin(_)
+      | NegCheck(_) => true
+      _ => false
+    }
+  }
+  for i = n_ops - 2; i >= 0; i = i - 1 {
+    suffix_safe[i] = suffix_safe[i + 1] && op_is_safe(i + 1)
+    suffix_has_work[i] = suffix_has_work[i + 1] || op_is_work(i + 1)
+  }
+  let out : Array[PlanOp] = Array(capacity=n_ops + 2)
+  let active_vars = Array::make(var_count, false)
+  let mut saw_join_since_cut = false
+  for i = 0; i < n_ops; i = i + 1 {
+    out.push(ops[i])
+    let defs_i = op_defs[i]
+    for r = 0; r < var_count; r = r + 1 {
+      if defs_i[r] {
+        active_vars[r] = true
+      }
+    }
+    match ops[i] {
+      ScanFull(_) | ProbePk(_) | ProbeIndex(_) | ProbeIntersectMin(_) =>
+        saw_join_since_cut = true
+      _ => ()
+    }
+    if i + 1 < n_ops &&
+      saw_join_since_cut &&
+      suffix_safe[i] &&
+      suffix_has_work[i] {
+      let at_end_of_run = match ops[i + 1] {
+        Filter(_) | CheckLetEq(_) => false
+        _ =>
+          match ops[i] {
+            ScanFull(_)
+            | ProbePk(_)
+            | ProbeIndex(_)
+            | ProbeIntersectMin(_)
+            | Filter(_)
+            | CheckLetEq(_) => true
+            _ => false
+          }
+      }
+      if at_end_of_run {
+        let la = live_after[i]
+        let mut dead_here = 0
+        for r = 0; r < var_count; r = r + 1 {
+          if active_vars[r] && !la[r] {
+            dead_here += 1
+          }
+        }
+        if dead_here > 0 {
+          let live_arr : Array[Int32] = []
+          for r = 0; r < var_count; r = r + 1 {
+            if la[r] {
+              live_arr.push(r)
+            }
+          }
+          let (pc_rel, pc_idx, pc_regs) : (Int32, Int32, FixedArray[Int32]) = match
+            ops[i + 1] {
+            ProbeIndex(rel_id=pr, idx_id=pi, probe_regs=pregs, ..) =>
+              (pr, pi, pregs)
+            _ => (-1, -1, [])
+          }
+          let slot = dedup_widths.length()
+          dedup_widths.push(live_arr.length())
+          out.push(
+            DedupCut(
+              slot~,
+              live_regs=array_to_fixed_i32(live_arr),
+              precheck_rel_id=pc_rel,
+              precheck_idx_id=pc_idx,
+              precheck_regs=pc_regs,
+            ),
+          )
+          for r = 0; r < var_count; r = r + 1 {
+            active_vars[r] = la[r]
+          }
+          saw_join_since_cut = false
+        }
+      }
+    }
+  }
+  (out, dedup_widths)
 }
 
 ///|
@@ -707,6 +1722,7 @@ fn compile_program(
       pos_idx : Int32,
       role : WindowRole,
       bound : Map[String, Bool],
+      track_counts : Bool,
     ) -> PlanOp raise DatalogError {
       let klen = sch.key_cols.length()
       let total_cols = match sch.lattice {
@@ -793,7 +1809,12 @@ fn compile_program(
           cand_cols.push(c)
         }
       }
-      let idx_id = index_reg.register(sch, cand_cols, allow_val_col)
+      let idx_id = index_reg.register(
+        sch,
+        cand_cols,
+        allow_val_col,
+        track_counts~,
+      )
       if idx_id >= 0 {
         let spec = index_reg.per_rel[sch.id][idx_id]
         let probe_regs = FixedArray::make(spec.cols.length(), 0)
@@ -819,6 +1840,7 @@ fn compile_program(
         eq_checks=array_to_fixed_pairs(all_eq),
         intra_eq=array_to_fixed_pairs(intra_eq),
         binds=array_to_fixed_pairs(binds),
+        zone_preds=[],
       )
     }
 
@@ -1058,12 +2080,20 @@ fn compile_program(
         let pos_done = Array::make(n_pos, false)
         pos_done[br] = true
         ops.push(
-          compile_pos_atom_op(pos_atoms[br], pos_schemas[br], br, Delta, bound),
+          compile_pos_atom_op(
+            pos_atoms[br],
+            pos_schemas[br],
+            br,
+            Delta,
+            bound,
+            false,
+          ),
         )
         drain_safe_pushdowns()
 
-        // Step 2: Greedy static Delta-First ordering for remaining `PosAtom`s
-        for _step = 1; _step < n_pos; _step = _step + 1 {
+        // Step 2: Greedy static Delta-First ordering with 2-way `ProbeIntersectMin` pairing
+        let mut rem_pos = n_pos - 1
+        while rem_pos > 0 {
           let mut best_i = -1
           let mut best_score = -1
           for i = 0; i < n_pos; i = i + 1 {
@@ -1082,17 +2112,191 @@ fn compile_program(
               best_i = i
             }
           }
-          pos_done[best_i] = true
-          ops.push(
-            compile_pos_atom_op(
+
+          // Try symmetric 2-way `ProbeIntersectMin` pairing when no `ProbePk` is available
+          let mut partner_j = -1
+          if best_score < 9_000 && rem_pos >= 2 {
+            let (a_is_idx, a_new_vars) = classify_pos_atom_access(
               pos_atoms[best_i],
               pos_schemas[best_i],
-              best_i,
-              roles[best_i],
               bound,
-            ),
-          )
-          drain_safe_pushdowns()
+              checked.rel_stratum[pos_schemas[best_i].id],
+              rule_stratum,
+            )
+            if a_is_idx && a_new_vars.length() > 0 {
+              let mut best_j_score = -1
+              for j = 0; j < n_pos; j = j + 1 {
+                if pos_done[j] || j == best_i {
+                  continue
+                }
+                let (b_is_idx, b_new_vars) = classify_pos_atom_access(
+                  pos_atoms[j],
+                  pos_schemas[j],
+                  bound,
+                  checked.rel_stratum[pos_schemas[j].id],
+                  rule_stratum,
+                )
+                if b_is_idx &&
+                  count_shared_strings(a_new_vars, b_new_vars) == 1 &&
+                  atom_all_keys_bound_with(
+                    pos_atoms[j],
+                    pos_schemas[j],
+                    bound,
+                    a_new_vars,
+                  ) &&
+                  atom_all_keys_bound_with(
+                    pos_atoms[best_i],
+                    pos_schemas[best_i],
+                    bound,
+                    b_new_vars,
+                  ) {
+                  let sc_j = score_pos_atom(
+                    pos_atoms[j],
+                    pos_schemas[j],
+                    bound,
+                    checked.rel_stratum[pos_schemas[j].id],
+                    rule_stratum,
+                  )
+                  if sc_j > best_j_score {
+                    best_j_score = sc_j
+                    partner_j = j
+                  }
+                }
+              }
+            }
+          }
+
+          if partner_j >= 0 {
+            let a = best_i
+            let b = partner_j
+            let bound_ab : Map[String, Bool] = Map([])
+            bound.each((k, v) => bound_ab[k] = v)
+            let op_a1 = compile_pos_atom_op(
+              pos_atoms[a],
+              pos_schemas[a],
+              a,
+              roles[a],
+              bound_ab,
+              true,
+            )
+            let op_b2 = compile_pos_atom_op(
+              pos_atoms[b],
+              pos_schemas[b],
+              b,
+              roles[b],
+              bound_ab,
+              false,
+            )
+            let bound_ba : Map[String, Bool] = Map([])
+            bound.each((k, v) => bound_ba[k] = v)
+            let op_b1 = compile_pos_atom_op(
+              pos_atoms[b],
+              pos_schemas[b],
+              b,
+              roles[b],
+              bound_ba,
+              true,
+            )
+            let op_a2 = compile_pos_atom_op(
+              pos_atoms[a],
+              pos_schemas[a],
+              a,
+              roles[a],
+              bound_ba,
+              false,
+            )
+            bound_ab.each((k, v) => bound[k] = v)
+            match (op_a1, op_b2, op_b1, op_a2) {
+              (
+                ProbeIndex(
+                  rel_id=rid_a,
+                  pos_idx=pidx_a,
+                  role=role_a,
+                  idx_id=idx_a,
+                  probe_regs=pregs_a,
+                  eq_checks=eq_a1,
+                  intra_eq=intra_a1,
+                  binds=binds_a1,
+                ),
+                ProbePk(
+                  key_regs=kregs_b2,
+                  eq_checks=eq_b2,
+                  intra_eq=intra_b2,
+                  binds=binds_b2,
+                  ..
+                ),
+                ProbeIndex(
+                  rel_id=rid_b,
+                  pos_idx=pidx_b,
+                  role=role_b,
+                  idx_id=idx_b,
+                  probe_regs=pregs_b,
+                  eq_checks=eq_b1,
+                  intra_eq=intra_b1,
+                  binds=binds_b1,
+                ),
+                ProbePk(
+                  key_regs=kregs_a2,
+                  eq_checks=eq_a2,
+                  intra_eq=intra_a2,
+                  binds=binds_a2,
+                  ..
+                ),
+              ) => {
+                let side_a : IntersectSide = {
+                  rel_id: rid_a,
+                  pos_idx: pidx_a,
+                  role: role_a,
+                  idx_id: idx_a,
+                  probe_regs: pregs_a,
+                  eq_outer: eq_a1,
+                  intra_outer: intra_a1,
+                  binds_outer: binds_a1,
+                  key_regs_inner: kregs_a2,
+                  eq_inner: eq_a2,
+                  intra_inner: intra_a2,
+                  binds_inner: binds_a2,
+                }
+                let side_b : IntersectSide = {
+                  rel_id: rid_b,
+                  pos_idx: pidx_b,
+                  role: role_b,
+                  idx_id: idx_b,
+                  probe_regs: pregs_b,
+                  eq_outer: eq_b1,
+                  intra_outer: intra_b1,
+                  binds_outer: binds_b1,
+                  key_regs_inner: kregs_b2,
+                  eq_inner: eq_b2,
+                  intra_inner: intra_b2,
+                  binds_inner: binds_b2,
+                }
+                ops.push(ProbeIntersectMin(side_a~, side_b~))
+                pos_done[a] = true
+                pos_done[b] = true
+                rem_pos -= 2
+                drain_safe_pushdowns()
+              }
+              _ =>
+                abort(
+                  "internal invariant violated: ProbeIntersectMin pair did not compile to ProbeIndex + ProbePk",
+                )
+            }
+          } else {
+            pos_done[best_i] = true
+            rem_pos -= 1
+            ops.push(
+              compile_pos_atom_op(
+                pos_atoms[best_i],
+                pos_schemas[best_i],
+                best_i,
+                roles[best_i],
+                bound,
+                false,
+              ),
+            )
+            drain_safe_pushdowns()
+          }
         }
       }
 
@@ -1162,16 +2366,41 @@ fn compile_program(
         ),
       )
 
+      // Step 5: Post-pass Min/Max ZonePred extraction for `ScanFull`
+      if n_pos > 0 {
+        attach_zone_preds(
+          ops,
+          checked.schemas,
+          var_count,
+          const_list,
+          alloc_const,
+        )
+      }
+
+      // Step 6: Backward liveness + `DedupCut` insertion with semi-join pre-check fusion
+      let (final_ops, dedup_widths) = if n_pos >= 1 {
+        insert_dedup_cuts(
+          ops,
+          checked.schemas,
+          var_count,
+          const_list,
+          head_key_types,
+          head_lat_kind,
+        )
+      } else {
+        (ops, [])
+      }
+
       let ops_fixed = FixedArray::make(
-        ops.length(),
+        final_ops.length(),
         EmitHead(
           head_rel_id=head_id,
           key_exprs=head_key_exprs,
           lat_expr=head_lat_expr,
         ),
       )
-      for oi = 0; oi < ops.length(); oi = oi + 1 {
-        ops_fixed.unsafe_set(oi, ops[oi])
+      for oi = 0; oi < final_ops.length(); oi = oi + 1 {
+        ops_fixed.unsafe_set(oi, final_ops[oi])
       }
       let checks_fixed = FixedArray::make(atom_checks_arr.length(), (0, Total))
       for ci = 0; ci < atom_checks_arr.length(); ci = ci + 1 {
@@ -1185,6 +2414,7 @@ fn compile_program(
       branches.push({
         drive_in_stratum,
         atom_checks: checks_fixed,
+        dedup_slot_widths: array_to_fixed_i32(dedup_widths),
         ops: ops_fixed,
       })
     }

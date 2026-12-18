@@ -21,6 +21,7 @@ pub(all) enum JsonIntEncoding {
 
 ///|
 /// One navigation step in a `ShredRule` path over nested JSON values.
+#non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum ShredStep {
   /// Descend into object field by exact key (safe for keys containing `.`, `/`, `@`, `:`).
@@ -37,6 +38,7 @@ pub(all) enum ShredStep {
 
 ///|
 /// Column or context binding expression evaluated at the current JSON node during `ShredSpec` traversal.
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ShredExpr {
   /// The current JSON node itself.
@@ -49,6 +51,8 @@ pub(all) enum ShredExpr {
   Ctx(String)
   /// Constant `Value`.
   Const(Value)
+  /// Evaluates candidate expressions left-to-right and returns the first present non-null value.
+  Coalesce(Array[ShredExpr])
 }
 
 ///|
@@ -632,6 +636,100 @@ fn parse_hex_bytes(s : String) -> Bytes raise DatalogError {
 }
 
 ///|
+/// Sanitizes a UTF-16 `String` for RFC 8259 / UTF-8 JSON export by replacing any
+/// unpaired UTF-16 surrogate code unit with `U+FFFD` (`'\u{FFFD}'`).
+/// Zero-allocation fast path when `s` contains no lone surrogates.
+fn sanitize_json_str(s : String) -> String {
+  let n = s.length()
+  let mut i = 0
+  let mut first_bad = -1
+  while i < n {
+    let u = s.unsafe_get(i)
+    if u >= 0xD800 && u <= 0xDBFF {
+      if i + 1 < n {
+        let low = s.unsafe_get(i + 1)
+        if low >= 0xDC00 && low <= 0xDFFF {
+          i += 2
+          continue
+        }
+      }
+      first_bad = i
+      break
+    } else if u >= 0xDC00 && u <= 0xDFFF {
+      first_bad = i
+      break
+    }
+    i += 1
+  }
+  if first_bad < 0 {
+    return s
+  }
+  let buf = StringBuilder(capacity=n)
+  let mut run_start = 0
+  i = first_bad
+  while i < n {
+    let u = s.unsafe_get(i)
+    if u >= 0xD800 && u <= 0xDBFF {
+      if i + 1 < n {
+        let low = s.unsafe_get(i + 1)
+        if low >= 0xDC00 && low <= 0xDFFF {
+          i += 2
+          continue
+        }
+      }
+      if i > run_start {
+        buf.write_view(s.unsafe_view(start=run_start, end=i))
+      }
+      buf.write_char('\u{FFFD}')
+      i += 1
+      run_start = i
+    } else if u >= 0xDC00 && u <= 0xDFFF {
+      if i > run_start {
+        buf.write_view(s.unsafe_view(start=run_start, end=i))
+      }
+      buf.write_char('\u{FFFD}')
+      i += 1
+      run_start = i
+    } else {
+      i += 1
+    }
+  }
+  if run_start < n {
+    buf.write_view(s.unsafe_view(start=run_start, end=n))
+  }
+  buf.to_string()
+}
+
+///|
+fn safe_json_string(s : String) -> Json {
+  Json::string(sanitize_json_str(s))
+}
+
+///|
+/// Encodes a finite canonical `Float` preserving exact `Float` identity across
+/// both in-memory `Json` and `.stringify()` text round-trips.
+///
+/// Fractional floats (`c != c.trunc()`) stay allocation-free (`repr=None`)
+/// because both in-memory decoders and RFC 8259 stringification always classify
+/// them as `Float`; integer-valued floats (`0.0`, `1.0`, `9007199254740992.0`)
+/// carry explicit `.0`/exponent `repr` so `Any`/`Set` columns never conflate them with `Int`.
+fn encode_float_json(d : Double) -> Json raise DatalogError {
+  let c = canon_float(d)
+  if c != c.trunc() {
+    return Json::number(c)
+  }
+  if c == 0.0 {
+    return Json::number(0.0, repr="0.0")
+  }
+  let s = c.to_string()
+  if raw_has_frac_or_exp(s) {
+    Json::number(c, repr=s)
+  } else {
+    Json::number(c, repr=s + ".0")
+  }
+}
+
+///|
 fn encode_int_json(v : Int64, enc : JsonIntEncoding) -> Json raise DatalogError {
   match enc {
     AsString => Json::string(v.to_string())
@@ -649,21 +747,23 @@ fn encode_int_json(v : Int64, enc : JsonIntEncoding) -> Json raise DatalogError 
 }
 
 ///|
-/// Canonical JSON encoder shared by `query_json`, `query_typed`, and `explain()`.
+/// Bounded canonical JSON encoder shared by `query_json`, `query_typed`, and `explain()`.
 /// Propagates `enc` recursively into `Set` elements and `Interval` bounds.
-fn encode_value_json(
+fn encode_value_json_bounded(
   v : Value,
   enc : JsonIntEncoding,
+  budget : NodeBudget,
 ) -> Json raise DatalogError {
+  budget.charge(1, "JSON encoding")
   match v {
     Int(i) => encode_int_json(i, enc)
-    Float(d) => Json::number(canon_float(d))
+    Float(d) => encode_float_json(d)
     Bool(b) => Json::boolean(b)
-    Str(s) => Json::string(s)
+    Str(s) => safe_json_string(s)
     Set(xs) => {
       let arr : Array[Json] = Array(capacity=xs.length())
       for x in xs {
-        arr.push(encode_value_json(x, enc))
+        arr.push(encode_value_json_bounded(x, enc, budget))
       }
       Json::array(arr)
     }
@@ -698,6 +798,21 @@ fn encode_value_json(
       Json::object(m)
     }
   }
+}
+
+///|
+/// Canonical JSON encoder shared by `query_json`, `query_typed`, and `explain()`.
+/// Propagates `enc` recursively into `Set` elements and `Interval` bounds.
+fn encode_value_json(
+  v : Value,
+  enc : JsonIntEncoding,
+  budget? : NodeBudget,
+) -> Json raise DatalogError {
+  let b = match budget {
+    Some(b) => b
+    None => new_node_budget(MAX_SET_TREE_NODES)
+  }
+  encode_value_json_bounded(v, enc, b)
 }
 
 ///|
@@ -838,13 +953,19 @@ fn is_json_top_sentinel(j : Json) -> Bool {
 }
 
 ///|
-/// Iterative decoder for `Set` (nested JSON arrays up to `MAX_SET_JSON_DEPTH = 64`).
+/// Iterative decoder for `Set` (nested JSON arrays up to `MAX_SET_JSON_DEPTH = 64`
+/// and bounded expanded tree node count).
 fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError {
   guard root is Array(root_elems) else {
     raise DatalogError::make(InvalidJson, "expected JSON array for Set column")
   }
+  if root_elems.length() == 0 {
+    return val_empty_set
+  }
+  let budget = new_node_budget(vt.set_tree_node_limit())
+  budget.charge(1, "JSON Set")
   let frames : Array[(Array[Json], Int32, Array[ValId])] = [
-    (root_elems, 0, Array(capacity=root_elems.length())),
+    (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
   ]
   while true {
     let top_idx = frames.length() - 1
@@ -860,9 +981,15 @@ fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError 
               "nested Set depth exceeds limit \{MAX_SET_JSON_DEPTH}",
             )
           }
-          frames.push((sub, 0, Array(capacity=sub.length())))
+          budget.charge(1, "JSON Set")
+          frames.push(
+            (sub, 0, Array(capacity=bounded_cap(sub.length(), budget))),
+          )
         }
-        other => acc.push(decode_json_any_scalar(other, vt))
+        other => {
+          budget.charge(1, "JSON Set")
+          acc.push(decode_json_any_scalar(other, vt))
+        }
       }
     } else {
       let sid = vt.intern_set(acc)
@@ -896,7 +1023,14 @@ fn decode_json_any_scalar(j : Json, vt : ValTable) -> ValId raise DatalogError {
       }
     Number(d, repr=None) => {
       let cf = canon_float(d)
-      if cf >= MIN_SAFE_JSON_F64 && cf <= MAX_SAFE_JSON_F64 && cf == cf.trunc() {
+      if cf == cf.trunc() {
+        if cf < MIN_SAFE_JSON_F64 || cf > MAX_SAFE_JSON_F64 {
+          raise DatalogError::make(
+            JsonPrecisionError,
+            "pre-parsed JSON number \{cf} outside safe integer range ±(2^53 - 1)",
+            hint="Use `load_json_str_*` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats.",
+          )
+        }
         vt.intern_int(cf.to_int64())
       } else {
         vt.intern_float(cf)
@@ -1042,13 +1176,19 @@ fn decode_json_row_for_schema(
 }
 
 ///|
-/// Iterative read-only `Set` JSON decoder (zero `ValTable` mutation, capped at `MAX_SET_JSON_DEPTH`).
+/// Iterative read-only `Set` JSON decoder (zero `ValTable` mutation, capped at
+/// `MAX_SET_JSON_DEPTH` and `MAX_SET_TREE_NODES`).
 fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
   guard root is Array(root_elems) else {
     raise DatalogError::make(InvalidJson, "expected JSON array for Set column")
   }
+  if root_elems.length() == 0 {
+    return Set([])
+  }
+  let budget = new_node_budget(MAX_SET_TREE_NODES)
+  budget.charge(1, "JSON Set")
   let frames : Array[(Array[Json], Int32, Array[Value])] = [
-    (root_elems, 0, Array(capacity=root_elems.length())),
+    (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
   ]
   while true {
     let top_idx = frames.length() - 1
@@ -1064,9 +1204,15 @@ fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
               "nested Set depth exceeds limit \{MAX_SET_JSON_DEPTH}",
             )
           }
-          frames.push((sub, 0, Array(capacity=sub.length())))
+          budget.charge(1, "JSON Set")
+          frames.push(
+            (sub, 0, Array(capacity=bounded_cap(sub.length(), budget))),
+          )
         }
-        other => acc.push(decode_json_any_scalar_to_value(other))
+        other => {
+          budget.charge(1, "JSON Set")
+          acc.push(decode_json_any_scalar_to_value(other))
+        }
       }
     } else {
       let sv = Value::Set(acc)
@@ -1101,7 +1247,14 @@ fn decode_json_any_scalar_to_value(j : Json) -> Value raise DatalogError {
       }
     Number(d, repr=None) => {
       let cf = canon_float(d)
-      if cf >= MIN_SAFE_JSON_F64 && cf <= MAX_SAFE_JSON_F64 && cf == cf.trunc() {
+      if cf == cf.trunc() {
+        if cf < MIN_SAFE_JSON_F64 || cf > MAX_SAFE_JSON_F64 {
+          raise DatalogError::make(
+            JsonPrecisionError,
+            "pre-parsed JSON number \{cf} outside safe integer range ±(2^53 - 1)",
+            hint="Use `explain_json_str` / `retract_key_json_str` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats.",
+          )
+        }
         Int(cf.to_int64())
       } else {
         Float(cf)

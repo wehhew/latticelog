@@ -35,6 +35,8 @@ flowchart TD
 
 **Golden rule of thumb**: inside a loop, only use safe operations that move in the same direction as that lattice. Move equality checks (`==`), opposite-direction thresholds, `flat_unwrap`, `iv_lo`/`iv_hi`, and key projections into a **separate table in the next phase** — once the loop finishes, its values are frozen and anything goes.
 
+> **Value-domain monotonicity vs. fail-fast runtime errors**: `E006` guarantees evaluation-order confluence over the **error-free value domain** (and statically blocks same-SCC `Flat<Any>` from entering numeric `flat_add`/`flat_sub`/`flat_mul`, which require `Flat<Int>` or `Flat<Float>` inside an SCC). Because `latticelog` is intentionally fail-fast rather than silently swallowing faults, runtime errors such as `DivisionByZero` (`E010`) inside short-circuit `BoolOr` (`v || (1 / 0 == 0)`) or `IntegerOverflow` (`E011`) on a `Min<Int>` boundary (`INT64_MAX + 1`) abort immediately if an intermediate pre-convergence value triggers them before a later update would mask them. Guard potentially faulting expressions explicitly or run them in a higher stratum.
+
 ---
 
 ## Full Diagnostic Code Reference (`E001`–`E019`)

@@ -4,7 +4,7 @@
 
 1. **因果溯源图（`explain()`，术语叫 Why-Provenance DAG）**——直接问引擎“这条结果怎么算出来的”，返回一张带编号的证据图，一步步追回原始输入和触发的规则。
 2. **无损 JSON 桥接（RFC 8259 JSON Fact Bridge）**——支持结构化行导入导出、按规则从嵌套 JSON 里挑字段写表（`ShredSpec`），以及无须提前写结构、把任意 JSON 拆成 4 张通用表（`load_json_str_doc`），完整保住 64 位整数精度，绝不混淆缺键、`null`、`[]` 和 `{}`。
-3. **零 JSON 快速读取（`RowView` / `FromRow`）**——不经 JSON 中转、直接按列下标把结果读成 MoonBit 结构体，比走 JSON 快 **3.6×–6.4×**，且天然支持 `Int32` 与 `Int64` 混排。
+3. **零 JSON 快速读取（`RowView` / `FromRow`）**——不经 JSON 中转、直接按列下标把结果读成 MoonBit 结构体，比走 JSON 快 **4.2×–7.4×**，且天然支持 `Int32` 与 `Int64` 混排。
 
 ---
 
@@ -13,7 +13,7 @@
 做权限审计、漏洞排障或策略复核时，经常要追问“为什么会得出这条结论”。溯源记录默认**关闭**，需要时通过 `EngineConfig::new(enable_provenance=true)` 按需开启：
 
 - **默认关闭**：表不会分配 `proofs` 页，证据池（`ProofArena`）保持为空（`stats.proof_nodes() == 0`），规则执行零额外开销。
-- **开启后**：不动点计算耗时增加约 24%–53%（`B4-off` 对比 `B4-on`：`wasm-gc` 上为 722 µs → 897 µs）；单次冷导出 8 跳 `explain()` 仅需 **5.85 µs**（`wasm-gc`）到 **22.74 µs**（`native`）。
+- **开启后**：不动点计算耗时增加约 40%–69%（`B4-off` 对比 `B4-on`：`wasm-gc` 上为 694 µs → 976 µs）；单次冷导出 8 跳 `explain()` 仅需 **7.31 µs**（`wasm-gc`）到 **27.47 µs**（`native`）。
 
 ### 调用约定与错误矩阵
 
@@ -54,20 +54,21 @@ let global_proof : @json.Json? = eng.explain("Alert", [])
 }
 ```
 
-- **严格拓扑序**：所有子节点引用（`premises`、`negations`、`inputs`、`prev_node`、`trigger_node`）都严格满足 `0 <= child < parent`。单次从 `0` 扫到 `root` 就能按因果先后渲染或校验整张图。
+- **严格拓扑序**：所有子节点引用（`premises`、`negations`、`inputs`、`prev_node`、`trigger_node`、`prior_node`、`rhs_node`）都严格满足 `0 <= child < parent`。单次从 `0` 扫到 `root` 就能按因果先后渲染或校验整张图。
 - **回收无关的确定性**：不管后台 `ProofArena` 跑过多少次标记压缩回收（Mark-and-Compact GC），相同的推导过程总能导出字节级完全一致的 JSON。
 - **无损值编码**：`explain()` 里的所有值字段统一用字符串编码 `Int64`（`AsString`），并采用下方第 2 节的 `$` 哨兵格式。
 
-### 全部 5 类证据节点字段规范
+### 全部 6 类证据节点字段规范
 
-`"nodes"` 里的每个节点都有 `"type"` 字段，共 5 种：
+`"nodes"` 里的每个节点都有 `"type"` 字段，共 6 种：
 
 | `type` | 精确 JSON 字段 | 含义与可选字段说明 |
 | :--- | :--- | :--- |
 | `EdbFact` | `type`, `rel`, `key`, `value?`, `epoch` | 外部输入的原始事实（EDB）。`value` **仅**在 `lat` 格表时输出。 |
-| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head`（`{rel, key, value?}`）, `premises`, `negations`, `aggregates` | 单次规则触发。无正前提原子时 `premises` 为 `[]`；`head.value` 仅在 `lat` 表头时出现。`aggregates` 每项是 O(1) 摘要：`{"op": "count"\|"sum"\|"min"\|"max", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`，不会因聚合 10 万行而把 JSON 撑爆。 |
+| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head`（`{rel, key, value?}`）, `premises`, `negations`, `aggregates` | 单次规则触发。无正前提原子时 `premises` 为 `[]`；`head.value` 仅在 `lat` 表头时出现。`aggregates` 每项是 O(1) 摘要：`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`，不会因聚合 10 万行而把 JSON 撑爆。 |
 | `LatticeJoin` | `type`, `rel`, `key`, `value`, `inputs` | 多路来源合并出一个格值（`inputs.length() >= 2`）。同一个 `(rel, key)` 上的多层嵌套合并会沿 `prev_id` 和 `contrib_id` 两条链迭代拍平为单个 `inputs` 数组。 |
 | `Widened` | `type`, `rel`, `key`, `prev_node`, `trigger_node`, `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` | **仅**在加宽真正改写了边界时产出（`widened_value != joined_value`）。`trigger_value` 对应 `trigger_node` 的推导值；`joined_value` 为加宽前的 `join(prev_value, trigger_value)`；`threshold_k` 等于 `EngineConfig::widen_delay`。 |
+| `Narrowed` | `type`, `rel`, `key`, `prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step` | **仅**在有界窄化（`narrow_iterations > 0`）严格收紧了已加宽的值时产出（`narrowed_value != prior_value`）。`prior_node` 指向窄化前的后不动点证据，`rhs_node` 指向重算规则右端产出 `rhs_value` 的证据，`step` 为 1-based 窄化轮次。 |
 | `NegatedAbsence` | `type`, `rel`, `key_pattern`, `val_pattern?`, `stratum`, `epoch`, `reason`, `expected?`, `actual?` | 分层否定 `not Atom(...)` 成立的证据，分 3 种 `reason` 状态（见下）。 |
 
 **证据合并策略与 `NegatedAbsence` 三态**：
@@ -123,10 +124,10 @@ let rows : Array[AuditRowJson] = eng.query_typed(
 | `Value` 变体 | JSON 表示形式 | 规则与校验 |
 | :--- | :--- | :--- |
 | `Int(i)` | `"9007199254740993"`（`AsString`）/ `42`（`AsNumber`） | `AsNumber` 超出 `±(2^53 - 1)` 时报 `JsonPrecisionError`。 |
-| `Float(d)` | `1.25` | 仅接受有限数（`-0.0` 归一化为 `0.0`）；`NaN`/`±Inf` → `FloatNonFinite`。 |
+| `Float(d)` | `1.25`、`1.0`、`0.0` | 仅接受有限数（`-0.0` 归一化为 `0.0`）；`NaN`/`±Inf` → `FloatNonFinite`。导出时显式携带小数/指数 `repr`（如 `1.0`），确保整数值浮点在 `Any`/`Set` 列经内存态 `Json` 与 `.stringify()` 文本态均 100% 无损往返。预解析 `Json::number`（`repr=None`）若整数值超出 `±(2^53 - 1)`，在 `Any` 列与 `load_json_doc` 中统一报 `JsonPrecisionError`（`E014`）。 |
 | `Bool(b)` | `true` / `false` | 严格 JSON 布尔值。 |
-| `Str(s)` | `"hello"` | UTF-16 字符串；未配对代理项报 `InvalidJson`。 |
-| `Set(xs)` | `[elem0, elem1, ...]` | 按规范排序的普通 JSON 数组（无 `$set` 哨兵）；迭代解码嵌套上限 64 层；向下透传 `int_encoding`。 |
+| `Str(s)` | `"hello"` | UTF-16 字符串；JSON 输入拒绝未配对代理项（`InvalidJson`）。JSON 导出（`query_json`、`query_typed`、`explain`）会将孤立 UTF-16 代理码元（例如 `str_slice` 切出的半个代理对）统一替换为 `U+FFFD`，确保 `.stringify()` 在四端永不 Panic；如需无损读取孤立代理，请使用 `RowView::get_str` 或 `Engine::query`。 |
+| `Set(xs)` | `[elem0, elem1, ...]` | 按规范排序的普通 JSON 数组（无 `$set` 哨兵）；嵌套上限 64 层且单集合展开树节点上限 `min(max_arena_cells, 262,144)`（指数级共享 DAG 报 `ResourceLimitExceeded`）；向下透传 `int_encoding`。 |
 | `IntervalEmpty` | `{"$interval": "empty"}` | 严格单键哨兵对象。 |
 | `Interval(lo~, hi~)` | `{"$interval": {"lo": <int\|null>, "hi": <int\|null>}}` | 外层严格 1 键、内层严格 `lo`/`hi` 两键。**`null` 仅在此处合法**（`lo: null` 表示 `-∞`，`hi: null` 表示 `+∞`）。 |
 | `Top` | `{"$top": true}` | 严格单键哨兵对象（用于 `Flat<T>` 或 `Any` 列）。 |
@@ -158,13 +159,16 @@ let rows : Array[AuditRowJson] = eng.query_typed(
 | `Field(key)` | 当前 JSON 对象的直接字段 `key`。 |
 | `Path(["a", "b"])` | 从当前对象出发的嵌套对象键链（不做数组展开）。 |
 | `Ctx(var_name)` | 外层 `bind`、`EachElemIndexed` 或 `EachEntry` 绑定的上下文变量。 |
-| `Const(val)` | 常量 `@latticelog.Value`。 |
+| `Const(val)` | 常量 `@latticelog.Value`（加载前静态校验有限浮点数与 `MAX_SET_DEPTH = 64`）。 |
+| `Coalesce([e1, e2, ...])` | 非递归从左到右求值候选表达式，返回首个存在且非 `null` 的值（`BranchMiss` 回退下一分支；当前节点 `cur == null` 遇 `Field`/`Path` 判结构不匹配：`optional=true` 返回 `SkipRule` 跳过、`optional=false` 报 `InvalidJson`，绝不伪造默认值；真实对象上的 `Path` 中间步命中 `null` 视为 `BranchMiss` 正常回退，命中非 `null` 错类型或发生 `TypeMismatch`/`JsonPrecisionError` 绝不吞错）。 |
+
+> **`#non_exhaustive` 枚举边界（`v0.2.0`）**：`ShredStep` 与 `ShredExpr`（以及 `AggOp`、`ColType`、`LatticeKind`、`ErrorKind`）已标记 `#non_exhaustive` 以保证后续新增变体不破坏 SemVer；`Value`（9 变体）与 `JsonIntEncoding` 保持穷举匹配。
 
 ### 静态预检与 `optional=true` 的严格边界
 
-在读 JSON 之前，`load_json_shred` 会先静态校验整份 `ShredSpec`：`max_depth > 0`、`Index >= 0`、每个 `Ctx(...)` 都在词法作用域内、`rel=None` 不能配 `cols`、每个 `rel=Some(r)` 都已声明（`UnknownRelation` 带拼写提示）且列数匹配（`TypeMismatch`）。
+在读 JSON 之前，`load_json_shred` 会先迭代静态校验整份 `ShredSpec`：`max_depth > 0`、`ShredRule` 树嵌套深度 `<= 64` 且展开规则节点总数 `<= 4096`、`Index >= 0`、`Coalesce` 非空且嵌套深度 `<= 64`、展开节点总数 `<= 4096`、每个 `Ctx(...)`（含 `Coalesce` 内部）都在词法作用域内、每个 `Const(v)` 均通过有限浮点、`Set` 深度 `<= 64` 及展开树节点 `<= 262,144` 校验、`rel=None` 不能配 `cols`、每个 `rel=Some(r)` 都已声明（`UnknownRelation` 带拼写提示）且列数匹配（`TypeMismatch`）。遍历期间同时启用 `max_facts` 与 `max_arena_cells` 在线熔断，防止扇出爆炸在提交前耗尽内存。
 
-给 `ShredRule` 设置 `optional=true` 后，**仅**在缺键、数组越界或字段值为 `null` 时静默跳过当前规则/行；**真正的类型或精度错误照样大声报错**（例如给 `Int` 列传了 `"NOT_INT"` 会报 `InvalidJson`，并干净回滚整批导入）。
+给 `ShredRule` 设置 `optional=true` 后，**仅**在缺键、数组越界或字段值为 `null` 时静默跳过当前规则/行（父规则的 `bind` 或 `cols` 被跳过时同步跳过其 `children`，彻底杜绝幽灵子行）；**真正的类型或精度错误照样大声报错**（例如给 `Int` 列传了 `"NOT_INT"` 会报 `InvalidJson`，并干净回滚整批导入）。
 
 ```moonbit
 let spec = @latticelog.ShredSpec::new([
@@ -265,10 +269,10 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 | 编译目标 | `query_typed_rows`（`RowView`） | `query_typed`（JSON） | 加速比 |
 | :--- | ---: | ---: | ---: |
-| `wasm-gc` | **77.26 µs** | 326.33 µs | **4.2×** |
-| `js` | **134.02 µs** | 860.82 µs | **6.4×** |
-| `wasm` | **226.19 µs** | 1.17 ms | **5.2×** |
-| `native` | **315.35 µs** | 1.15 ms | **3.6×** |
+| `wasm-gc` | **87.25 µs** | 418.84 µs | **4.8×** |
+| `js` | **128.58 µs** | 956.40 µs | **7.4×** |
+| `wasm` | **233.83 µs** | 1.30 ms | **5.6×** |
+| `native` | **324.61 µs** | 1.36 ms | **4.2×** |
 
 | 你的使用需求 | 推荐接口 |
 | :--- | :--- |
