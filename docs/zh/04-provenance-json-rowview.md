@@ -123,10 +123,10 @@ let rows : Array[AuditRowJson] = eng.query_typed(
 | `Value` 变体 | JSON 表示形式 | 规则与校验 |
 | :--- | :--- | :--- |
 | `Int(i)` | `"9007199254740993"`（`AsString`）/ `42`（`AsNumber`） | `AsNumber` 超出 `±(2^53 - 1)` 时报 `JsonPrecisionError`。 |
-| `Float(d)` | `1.25` | 仅接受有限数（`-0.0` 归一化为 `0.0`）；`NaN`/`±Inf` → `FloatNonFinite`。 |
+| `Float(d)` | `1.25`、`1.0`、`0.0` | 仅接受有限数（`-0.0` 归一化为 `0.0`）；`NaN`/`±Inf` → `FloatNonFinite`。导出时显式携带小数/指数 `repr`（如 `1.0`），确保整数值浮点在 `Any`/`Set` 列经内存态 `Json` 与 `.stringify()` 文本态均 100% 无损往返。预解析 `Json::number`（`repr=None`）若整数值超出 `±(2^53 - 1)`，在 `Any` 列与 `load_json_doc` 中统一报 `JsonPrecisionError`（`E014`）。 |
 | `Bool(b)` | `true` / `false` | 严格 JSON 布尔值。 |
-| `Str(s)` | `"hello"` | UTF-16 字符串；未配对代理项报 `InvalidJson`。 |
-| `Set(xs)` | `[elem0, elem1, ...]` | 按规范排序的普通 JSON 数组（无 `$set` 哨兵）；迭代解码嵌套上限 64 层；向下透传 `int_encoding`。 |
+| `Str(s)` | `"hello"` | UTF-16 字符串；JSON 输入拒绝未配对代理项（`InvalidJson`）。JSON 导出（`query_json`、`query_typed`、`explain`）会将孤立 UTF-16 代理码元（例如 `str_slice` 切出的半个代理对）统一替换为 `U+FFFD`，确保 `.stringify()` 在四端永不 Panic；如需无损读取孤立代理，请使用 `RowView::get_str` 或 `Engine::query`。 |
+| `Set(xs)` | `[elem0, elem1, ...]` | 按规范排序的普通 JSON 数组（无 `$set` 哨兵）；嵌套上限 64 层且单集合展开树节点上限 `min(max_arena_cells, 262,144)`（指数级共享 DAG 报 `ResourceLimitExceeded`）；向下透传 `int_encoding`。 |
 | `IntervalEmpty` | `{"$interval": "empty"}` | 严格单键哨兵对象。 |
 | `Interval(lo~, hi~)` | `{"$interval": {"lo": <int\|null>, "hi": <int\|null>}}` | 外层严格 1 键、内层严格 `lo`/`hi` 两键。**`null` 仅在此处合法**（`lo: null` 表示 `-∞`，`hi: null` 表示 `+∞`）。 |
 | `Top` | `{"$top": true}` | 严格单键哨兵对象（用于 `Flat<T>` 或 `Any` 列）。 |
@@ -165,9 +165,9 @@ let rows : Array[AuditRowJson] = eng.query_typed(
 
 ### 静态预检与 `optional=true` 的严格边界
 
-在读 JSON 之前，`load_json_shred` 会先迭代静态校验整份 `ShredSpec`：`max_depth > 0`、`Index >= 0`、`Coalesce` 非空且嵌套深度 `<= 64`、展开节点总数 `<= 4096`、每个 `Ctx(...)`（含 `Coalesce` 内部）都在词法作用域内、每个 `Const(v)` 均通过有限浮点与 `Set` 深度 `<= 64` 校验、`rel=None` 不能配 `cols`、每个 `rel=Some(r)` 都已声明（`UnknownRelation` 带拼写提示）且列数匹配（`TypeMismatch`）。
+在读 JSON 之前，`load_json_shred` 会先迭代静态校验整份 `ShredSpec`：`max_depth > 0`、`ShredRule` 树嵌套深度 `<= 64` 且展开规则节点总数 `<= 4096`、`Index >= 0`、`Coalesce` 非空且嵌套深度 `<= 64`、展开节点总数 `<= 4096`、每个 `Ctx(...)`（含 `Coalesce` 内部）都在词法作用域内、每个 `Const(v)` 均通过有限浮点、`Set` 深度 `<= 64` 及展开树节点 `<= 262,144` 校验、`rel=None` 不能配 `cols`、每个 `rel=Some(r)` 都已声明（`UnknownRelation` 带拼写提示）且列数匹配（`TypeMismatch`）。遍历期间同时启用 `max_facts` 与 `max_arena_cells` 在线熔断，防止扇出爆炸在提交前耗尽内存。
 
-给 `ShredRule` 设置 `optional=true` 后，**仅**在缺键、数组越界或字段值为 `null` 时静默跳过当前规则/行；**真正的类型或精度错误照样大声报错**（例如给 `Int` 列传了 `"NOT_INT"` 会报 `InvalidJson`，并干净回滚整批导入）。
+给 `ShredRule` 设置 `optional=true` 后，**仅**在缺键、数组越界或字段值为 `null` 时静默跳过当前规则/行（父规则的 `bind` 或 `cols` 被跳过时同步跳过其 `children`，彻底杜绝幽灵子行）；**真正的类型或精度错误照样大声报错**（例如给 `Int` 列传了 `"NOT_INT"` 会报 `InvalidJson`，并干净回滚整批导入）。
 
 ```moonbit
 let spec = @latticelog.ShredSpec::new([

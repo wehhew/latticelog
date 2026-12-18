@@ -107,6 +107,43 @@ const MAX_SLOT_CAP : Int32 = 0x4000_0000
 const MAX_SET_DEPTH : Int32 = 64
 
 ///|
+/// Maximum expanded tree node count permitted for any single interned or decoded
+/// `Value::Set`, preventing exponentially shared DAGs from bypassing budgets.
+const MAX_SET_TREE_NODES : Int32 = 262_144
+
+///|
+/// Maximum total expanded nodes materialized or JSON-encoded in a single query/export call.
+const MAX_MATERIALIZE_NODES : Int32 = 4_000_000
+
+///|
+priv struct NodeBudget {
+  mut rem : Int32
+  limit : Int32
+}
+
+///|
+fn new_node_budget(limit : Int32) -> NodeBudget {
+  let clamped = if limit < 0 { 0 } else { limit }
+  { rem: clamped, limit: clamped, }
+}
+
+///|
+fn NodeBudget::charge(
+  self : NodeBudget,
+  n : Int32,
+  context : String,
+) -> Unit raise DatalogError {
+  if n < 0 || n > self.rem {
+    raise DatalogError::make(
+      ResourceLimitExceeded,
+      "\{context} expanded node count exceeds limit \{self.limit}",
+      hint="Avoid exponentially shared nested Set DAGs or raise `max_arena_cells`.",
+    )
+  }
+  self.rem -= n
+}
+
+///|
 const IV_FLAG_LO_NEG_INF : Byte = b'\x01'
 
 ///|
@@ -172,6 +209,7 @@ priv struct ValTable {
   set_elems : Array[ValId]
   set_offsets : Array[Int32]
   set_depths : Array[Int32]
+  set_tree_nodes : Array[Int32]
   mut set_slots : FixedArray[Int32]
   mut set_mask : Int32
   // Parallel flat Interval pool
@@ -195,6 +233,7 @@ fn new_val_table(
   let init_mask = init_cap - 1
   let set_offsets : Array[Int32] = [0, 0] // slot 0 = empty set []
   let set_depths : Array[Int32] = [1] // slot 0 (`set[]`) has nesting depth 1
+  let set_tree_nodes : Array[Int32] = [1] // slot 0 (`set[]`) has 1 tree node
   let set_slots = FixedArray::make(init_cap, -1)
   let empty_h = finalize_hash(mix_u32(HASH_SEED, 0U))
   set_slots[(empty_h & init_mask.reinterpret_as_uint()).reinterpret_as_int()] = 0
@@ -228,6 +267,7 @@ fn new_val_table(
     set_elems: [],
     set_offsets,
     set_depths,
+    set_tree_nodes,
     set_slots,
     set_mask: init_mask,
     iv_lo,
@@ -649,6 +689,15 @@ fn ValTable::rehash_set(self : ValTable) -> Unit raise DatalogError {
 }
 
 ///|
+fn ValTable::set_tree_node_limit(self : ValTable) -> Int32 {
+  if self.max_arena_cells < MAX_SET_TREE_NODES {
+    self.max_arena_cells
+  } else {
+    MAX_SET_TREE_NODES
+  }
+}
+
+///|
 /// Interns a strictly sorted, deduplicated slice of `ValId`s into the CSR pool.
 fn ValTable::intern_sorted_set(
   self : ValTable,
@@ -680,6 +729,23 @@ fn ValTable::intern_sorted_set(
           hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
         )
       }
+      let max_nodes = self.set_tree_node_limit()
+      let mut tree_nodes = 1
+      for x in xs {
+        let child_nodes = if x.tag() == TAG_SET {
+          self.set_tree_nodes[x.payload()]
+        } else {
+          1
+        }
+        if child_nodes > max_nodes - tree_nodes {
+          raise DatalogError::make(
+            ResourceLimitExceeded,
+            "expanded Set tree size exceeds limit \{max_nodes}",
+            hint="Avoid exponentially shared nested Set DAGs or raise `max_arena_cells`.",
+          )
+        }
+        tree_nodes += child_nodes
+      }
       let idx = self.set_offsets.length() - 1
       self.check_pool_idx(idx)
       self.charge_arena(xs.length() + 1)
@@ -688,6 +754,7 @@ fn ValTable::intern_sorted_set(
       }
       self.set_offsets.push(self.set_elems.length())
       self.set_depths.push(depth)
+      self.set_tree_nodes.push(tree_nodes)
       self.set_slots[pos] = idx
       if need_rehash(idx + 1, self.set_mask) {
         self.rehash_set()
@@ -855,6 +922,7 @@ fn ValTable::intern_value_depth(
   self : ValTable,
   v : Value,
   depth : Int32,
+  budget : NodeBudget,
 ) -> ValId raise DatalogError {
   match v {
     Int(i) => self.intern_int(i)
@@ -869,9 +937,19 @@ fn ValTable::intern_value_depth(
           hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
         )
       }
+      if xs.length() == 0 {
+        if depth > 0 {
+          budget.charge(1, "Set")
+        }
+        return val_empty_set
+      }
+      budget.charge(1, "Set")
       let ids : Array[ValId] = Array(capacity=xs.length())
       for x in xs {
-        ids.push(self.intern_value_depth(x, depth + 1))
+        if !(x is Set(_)) {
+          budget.charge(1, "Set")
+        }
+        ids.push(self.intern_value_depth(x, depth + 1, budget))
       }
       self.intern_set(ids)
     }
@@ -888,7 +966,8 @@ fn ValTable::intern_value(
   self : ValTable,
   v : Value,
 ) -> ValId raise DatalogError {
-  self.intern_value_depth(v, 0)
+  let budget = new_node_budget(self.set_tree_node_limit())
+  self.intern_value_depth(v, 0, budget)
 }
 
 ///|
@@ -896,6 +975,7 @@ fn ValTable::lookup_value_depth(
   self : ValTable,
   v : Value,
   depth : Int32,
+  budget : NodeBudget,
 ) -> ValId? raise DatalogError {
   match v {
     Int(i) => {
@@ -961,12 +1041,19 @@ fn ValTable::lookup_value_depth(
         )
       }
       if xs.length() == 0 {
+        if depth > 0 {
+          budget.charge(1, "Set")
+        }
         return Some(val_empty_set)
       }
+      budget.charge(1, "Set")
       let ids : Array[ValId] = Array(capacity=xs.length())
       let mut all_found = true
       for x in xs {
-        match self.lookup_value_depth(x, depth + 1) {
+        if !(x is Set(_)) {
+          budget.charge(1, "Set")
+        }
+        match self.lookup_value_depth(x, depth + 1, budget) {
           Some(id) => ids.push(id)
           None => all_found = false
         }
@@ -1064,7 +1151,8 @@ fn ValTable::lookup_value(
   self : ValTable,
   v : Value,
 ) -> ValId? raise DatalogError {
-  self.lookup_value_depth(v, 0)
+  let budget = new_node_budget(MAX_SET_TREE_NODES)
+  self.lookup_value_depth(v, 0, budget)
 }
 
 ///|
@@ -1172,6 +1260,7 @@ fn ValTable::rollback_to(self : ValTable, snap : ValTableSnapshot) -> Unit {
     while self.set_offsets.length() - 1 > snap.sets_len {
       ignore(self.set_offsets.pop())
       ignore(self.set_depths.pop())
+      ignore(self.set_tree_nodes.pop())
     }
     while self.set_elems.length() > snap.set_elems_len {
       ignore(self.set_elems.pop())
@@ -1265,6 +1354,7 @@ fn ValTable::clone(self : ValTable) -> ValTable {
     set_elems: self.set_elems.copy(),
     set_offsets: self.set_offsets.copy(),
     set_depths: self.set_depths.copy(),
+    set_tree_nodes: self.set_tree_nodes.copy(),
     set_slots: self.set_slots.copy(),
     set_mask: self.set_mask,
     iv_lo: self.iv_lo.copy(),

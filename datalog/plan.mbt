@@ -218,14 +218,7 @@ fn plan_expr_can_error(expr : Expr) -> Bool {
     | LitIntervalEmpty(_)
     | Var(_) => false
     LitFloat(d, _) => !d.is_finite()
-    LitSet(xs, _) => {
-      for x in xs {
-        if plan_expr_can_error(x) {
-          return true
-        }
-      }
-      false
-    }
+    LitSet(_, _) => true
     Unary(Not, inner, _) => !plan_expr_is_guaranteed_bool(inner)
     Unary(Neg, _, _) => true
     Binary(Eq | Ne, l, r, _) => plan_expr_can_error(l) || plan_expr_can_error(r)

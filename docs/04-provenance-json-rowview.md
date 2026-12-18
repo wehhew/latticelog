@@ -123,10 +123,10 @@ This single encoding format is shared across `load_json[_str]_rows`, `load_json[
 | `Value` Variant | JSON Representation | Rules & Validation |
 | :--- | :--- | :--- |
 | `Int(i)` | `"9007199254740993"` (`AsString`) / `42` (`AsNumber`) | `AsNumber` raises `JsonPrecisionError` outside `±(2^53 - 1)`. |
-| `Float(d)` | `1.25` | Finite numbers only (`-0.0` canonicalized to `0.0`); `NaN`/`±Inf` → `FloatNonFinite`. |
+| `Float(d)` | `1.25`, `1.0`, `0.0` | Finite numbers only (`-0.0` canonicalized to `0.0`); `NaN`/`±Inf` → `FloatNonFinite`. Exports carry an explicit decimal/exponent `repr` (e.g. `1.0`) so integer-valued floats round-trip losslessly in `Any`/`Set` across both in-memory `Json` and `.stringify()` text APIs. Pre-parsed `Json::number` (`repr=None`) with an integer value outside `±(2^53 - 1)` raises `JsonPrecisionError` (`E014`) in `Any` columns and `load_json_doc`. |
 | `Bool(b)` | `true` / `false` | Strict JSON boolean. |
-| `Str(s)` | `"hello"` | UTF-16 string; unpaired surrogates rejected with `InvalidJson`. |
-| `Set(xs)` | `[elem0, elem1, ...]` | Plain canonically sorted JSON array (no `$set` sentinel); iterative decode caps nesting at depth 64; propagates `int_encoding`. |
+| `Str(s)` | `"hello"` | UTF-16 string; JSON inputs reject unpaired surrogates (`InvalidJson`). JSON exports (`query_json`, `query_typed`, `explain`) replace any lone UTF-16 surrogate (e.g. produced by raw UTF-16 `str_slice`) with `U+FFFD` so `.stringify()` never panics on any target; use `RowView::get_str` or `Engine::query` when lossless lone surrogates are required. |
+| `Set(xs)` | `[elem0, elem1, ...]` | Plain canonically sorted JSON array (no `$set` sentinel); caps nesting at depth 64 and expanded tree size at `min(max_arena_cells, 262,144)` (`ResourceLimitExceeded` on exponential DAGs); propagates `int_encoding`. |
 | `IntervalEmpty` | `{"$interval": "empty"}` | Exact 1-key sentinel object. |
 | `Interval(lo~, hi~)` | `{"$interval": {"lo": <int\|null>, "hi": <int\|null>}}` | Exact 1 outer key and exact `lo`/`hi` keys. **`null` is ONLY legal here** (`lo: null` = `-∞`, `hi: null` = `+∞`). |
 | `Top` | `{"$top": true}` | Exact 1-key sentinel object (`Flat<T>` or `Any` columns). |
@@ -165,9 +165,9 @@ The walk uses an explicit heap work stack instead of recursion (safe on Wasm32's
 
 ### Upfront Validation & `optional=true` Safety
 
-Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically (iteratively): `max_depth > 0`, `Index >= 0`, non-empty `Coalesce` with nesting depth `<= 64` and expanded node count `<= 4096`, every `Ctx(...)` (including inside `Coalesce`) is in lexical scope, every `Const(v)` has finite floats and `Set` depth `<= 64`, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`).
+Before reading a single byte of the JSON payload, `load_json_shred` validates your `ShredSpec` statically (iteratively): `max_depth > 0`, `ShredRule` nesting depth `<= 64` and expanded rule node count `<= 4096`, `Index >= 0`, non-empty `Coalesce` with nesting depth `<= 64` and expanded node count `<= 4096`, every `Ctx(...)` (including inside `Coalesce`) is in lexical scope, every `Const(v)` has finite floats, `Set` depth `<= 64`, and expanded tree nodes `<= 262,144`, a rule with `rel=None` does not specify `cols`, and every `rel=Some(r)` exists (`UnknownRelation` with typo hint) with matching column count (`TypeMismatch`). During traversal, online `max_facts` and `max_arena_cells` circuit breakers abort runaway fan-outs before committing.
 
-Setting `optional=true` on a `ShredRule` skips that rule (or row) silently **only** when a key is missing, an array index is out of bounds, or the value is `null`. **Real type or precision errors still fail loudly** — for instance, `"NOT_INT"` in an `Int` column raises `InvalidJson` and rolls back the entire batch cleanly.
+Setting `optional=true` on a `ShredRule` skips that rule (including its `children` when a parent `bind` or `cols` row is skipped, preventing phantom child rows) silently **only** when a key is missing, an array index is out of bounds, or the value is `null`. **Real type or precision errors still fail loudly** — for instance, `"NOT_INT"` in an `Int` column raises `InvalidJson` and rolls back the entire batch cleanly.
 
 ```moonbit
 let spec = @latticelog.ShredSpec::new([

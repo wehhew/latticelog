@@ -288,8 +288,13 @@ fn eval_expr_tone(
             NonMono
           }
         "flat_add" | "flat_sub" | "flat_mul" =>
-          match combine_same_mono(tones[0], tones[1]) {
-            Mono(Flat(c)) => Mono(Flat(c))
+          match (tones[0], tones[1]) {
+            (Mono(Flat(Int)), Discrete)
+            | (Discrete, Mono(Flat(Int)))
+            | (Mono(Flat(Int)), Mono(Flat(Int))) => Mono(Flat(Int))
+            (Mono(Flat(Float)), Discrete)
+            | (Discrete, Mono(Flat(Float)))
+            | (Mono(Flat(Float)), Mono(Flat(Float))) => Mono(Flat(Float))
             _ => NonMono
           }
         // Numeric monotone ops & conversions
@@ -598,8 +603,10 @@ fn topo_sort_binds(
   let state = Array::make(m, 0) // 0=unvisited, 1=visiting, 2=done
   let order : Array[Int32] = Array(capacity=m)
 
-  fn visit(u : Int32) -> Unit raise DatalogError {
-    state[u] = 1
+  let collect_node_edges = fn(
+    u : Int32,
+  ) -> Array[(Int32, String, Span, Bool)] raise DatalogError {
+    let edges : Array[(Int32, String, Span, Bool)] = []
     let b_idx = bind_indices[u]
     match rule.body[b_idx] {
       LetBind(target~, expr~, ..) => {
@@ -615,110 +622,137 @@ fn topo_sort_binds(
               source=src,
             )
           }
-          match dep_owner.get(vname) {
-            Some(dep_u) =>
-              if state[dep_u] == 1 {
-                raise DatalogError::make(
-                  UnboundVariable,
-                  "cyclic dependency involving `\{vname}`",
-                  span=vsp,
-                  source=src,
-                  hint="break the cycle between `let` and `agg` bindings",
-                )
-              } else if state[dep_u] == 0 {
-                visit(dep_u)
-              }
-            None => ()
+          if dep_owner.get(vname) is Some(dep_u) {
+            edges.push((dep_u, vname, vsp, false))
           }
         }
       }
       AggBind(target~, atom~, ..) => {
-        let check_pat = fn(p : Pattern) -> Unit raise DatalogError {
-          if p is Var(vname, vsp) && vname != target {
-            match dep_owner.get(vname) {
-              Some(dep_u) =>
-                if state[dep_u] == 1 {
-                  raise DatalogError::make(
-                    UnboundVariable,
-                    "cyclic dependency between `agg` and `let` involving `\{vname}`",
-                    span=vsp,
-                    source=src,
-                    hint="break the cycle between `agg` group-by variables and `let` bindings",
-                  )
-                } else if state[dep_u] == 0 {
-                  visit(dep_u)
-                }
-              None => ()
+        for kp in atom.keys {
+          if kp is Var(vname, vsp) && vname != target {
+            if dep_owner.get(vname) is Some(dep_u) {
+              edges.push((dep_u, vname, vsp, true))
             }
           }
         }
-        for kp in atom.keys {
-          check_pat(kp)
-        }
-        if atom.lat_val is Some(vp) {
-          check_pat(vp)
+        if atom.lat_val is Some(Var(vname, vsp)) && vname != target {
+          if dep_owner.get(vname) is Some(dep_u) {
+            edges.push((dep_u, vname, vsp, true))
+          }
         }
       }
       _ => ()
     }
-    state[u] = 2
-    order.push(b_idx)
+    edges
   }
 
-  for u = 0; u < m; u = u + 1 {
-    if state[u] == 0 {
-      visit(u)
+  let dfs_stack : Array[(Int32, Array[(Int32, String, Span, Bool)], Int32)] = []
+  for start = 0; start < m; start = start + 1 {
+    if state[start] != 0 {
+      continue
+    }
+    state[start] = 1
+    dfs_stack.push((start, collect_node_edges(start), 0))
+    while dfs_stack.length() > 0 {
+      let top = dfs_stack.length() - 1
+      let (u, edges, ei) = dfs_stack[top]
+      if ei < edges.length() {
+        dfs_stack[top] = (u, edges, ei + 1)
+        let (dep_u, vname, vsp, is_agg) = edges[ei]
+        if state[dep_u] == 1 {
+          if is_agg {
+            raise DatalogError::make(
+              UnboundVariable,
+              "cyclic dependency between `agg` and `let` involving `\{vname}`",
+              span=vsp,
+              source=src,
+              hint="break the cycle between `agg` group-by variables and `let` bindings",
+            )
+          } else {
+            raise DatalogError::make(
+              UnboundVariable,
+              "cyclic dependency involving `\{vname}`",
+              span=vsp,
+              source=src,
+              hint="break the cycle between `let` and `agg` bindings",
+            )
+          }
+        } else if state[dep_u] == 0 {
+          state[dep_u] = 1
+          dfs_stack.push((dep_u, collect_node_edges(dep_u), 0))
+        }
+      } else {
+        state[u] = 2
+        order.push(bind_indices[u])
+        ignore(dfs_stack.pop())
+      }
     }
   }
   order
 }
 
 ///|
-/// Tarjan SCC in reverse topological order (leaf dependencies first).
+/// Iterative Tarjan SCC in reverse topological order (leaf dependencies first).
 fn tarjan_scc(n : Int32, adj : Array[Array[Int32]]) -> Array[Array[Int32]] {
   let index = Array::make(n, -1)
   let lowlink = Array::make(n, 0)
   let on_stack = Array::make(n, false)
   let stack : Array[Int32] = []
   let sccs : Array[Array[Int32]] = []
+  let call_stack : Array[(Int32, Int32)] = []
   let mut next_idx = 0
 
-  fn strongconnect(v : Int32) -> Unit {
-    index[v] = next_idx
-    lowlink[v] = next_idx
+  for start = 0; start < n; start = start + 1 {
+    if index[start] != -1 {
+      continue
+    }
+    index[start] = next_idx
+    lowlink[start] = next_idx
     next_idx += 1
-    stack.push(v)
-    on_stack[v] = true
-    for w in adj[v] {
-      if index[w] == -1 {
-        strongconnect(w)
-        if lowlink[w] < lowlink[v] {
-          lowlink[v] = lowlink[w]
+    stack.push(start)
+    on_stack[start] = true
+    call_stack.push((start, 0))
+    while call_stack.length() > 0 {
+      let top = call_stack.length() - 1
+      let (v, ei) = call_stack[top]
+      let nbrs = adj[v]
+      if ei < nbrs.length() {
+        let w = nbrs[ei]
+        call_stack[top] = (v, ei + 1)
+        if index[w] == -1 {
+          index[w] = next_idx
+          lowlink[w] = next_idx
+          next_idx += 1
+          stack.push(w)
+          on_stack[w] = true
+          call_stack.push((w, 0))
+        } else if on_stack[w] {
+          if index[w] < lowlink[v] {
+            lowlink[v] = index[w]
+          }
         }
-      } else if on_stack[w] {
-        if index[w] < lowlink[v] {
-          lowlink[v] = index[w]
+      } else {
+        if lowlink[v] == index[v] {
+          let comp : Array[Int32] = []
+          while true {
+            let w = stack.pop().unwrap()
+            on_stack[w] = false
+            comp.push(w)
+            if w == v {
+              break
+            }
+          }
+          comp.sort()
+          sccs.push(comp)
+        }
+        ignore(call_stack.pop())
+        if call_stack.length() > 0 {
+          let parent = call_stack[call_stack.length() - 1].0
+          if lowlink[v] < lowlink[parent] {
+            lowlink[parent] = lowlink[v]
+          }
         }
       }
-    }
-    if lowlink[v] == index[v] {
-      let comp : Array[Int32] = []
-      while true {
-        let w = stack.pop().unwrap()
-        on_stack[w] = false
-        comp.push(w)
-        if w == v {
-          break
-        }
-      }
-      comp.sort()
-      sccs.push(comp)
-    }
-  }
-
-  for v = 0; v < n; v = v + 1 {
-    if index[v] == -1 {
-      strongconnect(v)
     }
   }
   sccs
