@@ -68,6 +68,7 @@ def _rewrite_root_en(text: str) -> str:
     out = out.replace("](datalog/README.md)", "](reference/datalog.md)")
     out = out.replace("](datalog/lattice/README.md)", "](reference/lattice.md)")
     out = out.replace("](LICENSE)", f"]({GITHUB_BLOB_MAIN}/LICENSE)")
+    out = out.replace("](CHANGELOG.md)", f"]({GITHUB_BLOB_MAIN}/CHANGELOG.md)")
     return out
 
 
@@ -82,6 +83,7 @@ def _rewrite_root_zh(text: str) -> str:
     out = out.replace("](datalog/README.md)", "](../reference/datalog.md)")
     out = out.replace("](datalog/lattice/README.md)", "](../reference/lattice.md)")
     out = out.replace("](LICENSE)", f"]({GITHUB_BLOB_MAIN}/LICENSE)")
+    out = out.replace("](CHANGELOG.md)", f"]({GITHUB_BLOB_MAIN}/CHANGELOG.md)")
     return out
 
 

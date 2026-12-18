@@ -15,7 +15,7 @@ A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party depe
 | **[01. Getting Started & 10-Minute Mental Model](https://github.com/wehhew/latticelog/blob/main/docs/01-getting-started.md)** | `rel` vs `lat`, why absent key = `Bottom`, when to pick Lattice Datalog over SQL / manual graph loops, first program & CI `validate_program` |
 | **[02. DSL Semantics & 10-Lattice Selection Handbook](https://github.com/wehhew/latticelog/blob/main/docs/02-dsl-and-lattices.md)** | Choosing among all 9 built-in lattices, custom `LatticeOps` + `check_lattice_laws`, `agg` rules, acyclic `let`, Kleene 3VL `Skip` |
 | **[03. E006 Monotonicity & Diagnostics Troubleshooting](https://github.com/wehhew/latticelog/blob/main/docs/03-e006-and-diagnostics.md)** | Full `E001`–`E019` reference + 6 common `^~~~` error anti-patterns and exact stratum-splitting fixes |
-| **[04. Why-Provenance DAG, JSON Bridge & `FromRow`](https://github.com/wehhew/latticelog/blob/main/docs/04-provenance-json-rowview.md)** | All 5 `explain()` JSON node kinds, `ShredSpec` selective shredding, 4-table `load_json_doc`, exact `Int64` & `RowView` performance |
+| **[04. Why-Provenance DAG, JSON Bridge & `FromRow`](https://github.com/wehhew/latticelog/blob/main/docs/04-provenance-json-rowview.md)** | All 6 `explain()` JSON node kinds (incl. `Narrowed`), `ShredSpec` + `Coalesce`, 4-table `load_json_doc`, exact `Int64` & `RowView` performance |
 | **[05. Industrial Recipes Cookbook](https://github.com/wehhew/latticelog/blob/main/docs/05-cookbook.md)** | 4 complete recipes: Enterprise RBAC, CycloneDX SBOM CVE & license audit, cyclic microservice failover, SSA `Flat<Int>` + `Interval` widening |
 | **[06. Architecture, Wasm32 Budgets & Recovery](https://github.com/wehhew/latticelog/blob/main/docs/06-architecture-and-budgets.md)** | `ValId`, SoA `Table`, `FlatHashIndex`, `EpochWindow`, `ProofArena` Mark-and-Compact GC, tuning all 6 budgets & `aborted` lock recovery |
 | **[`wehhew/latticelog/lattice` Standalone Guide](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)** | Reusing the mathematical lattices, saturating `Interval` arithmetic, and law verifiers without the Datalog engine |
@@ -199,7 +199,7 @@ Enable via `EngineConfig::new(enable_provenance=true)` (default `false` has zero
 }
 ```
 
-- **Node kinds**: `EdbFact`, `RuleDerivation` (with O(1) `aggregates` summaries), flattened `LatticeJoin`, `Widened` (`prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k`), and 3-state `NegatedAbsence` (`absent_in_stratum` with `"_"` wildcards, `bottom_value`, `value_mismatch` with `expected`/`actual`).
+- **6 node kinds**: `EdbFact`, `RuleDerivation` (with O(1) `aggregates` summaries across all 6 aggregate ops), flattened `LatticeJoin`, `Widened` (`prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k`), `Narrowed` (`prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step`), and 3-state `NegatedAbsence` (`absent_in_stratum` with `"_"` wildcards, `bottom_value`, `value_mismatch` with `expected`/`actual`).
 - **JSON-keyed explanation (`v0.1.1`)**: `Engine::explain_json(rel, key_json, strict_keys=false)` and `Engine::explain_json_str(rel, key_json_str, strict_keys=false)` decode positional JSON arrays (`[...]`) or named objects (`{"col": ...}`, including full `query_json` rows when `strict_keys=false`) strictly read-only with zero `ValTable` allocation.
 - **Memory safety**: append-only integer `ProofNodeId` arena (zero RC cycles) with reserve-before-read on-demand Mark-and-Compact GC.
 
@@ -237,38 +237,41 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 
 ## Resource Budgets, Transaction Lock & Incremental Semantics
 
-`EngineConfig::new(...)` enforces 6 Wasm32-safe hard budgets (`max_iterations`, `max_facts`, `max_arena_cells`, `max_index_entries`, `max_string_bytes`, `max_proof_nodes`) plus `widen_delay` and `enable_provenance`:
+`EngineConfig::new(...)` enforces 6 Wasm32-safe hard budgets (`max_iterations`, `max_facts`, `max_arena_cells`, `max_index_entries`, `max_string_bytes`, `max_proof_nodes`) plus `widen_delay`, `widen_thresholds`, `narrow_iterations`, and `enable_provenance`:
 
 - **Atomic load/ingest**: failures in `load_program`, `add_fact`, `load_json_*` roll back `ValTable` cleanly without setting `aborted`.
 - **Runtime transaction lock**: arithmetic faults (`/ 0`, `% 0`, `INT64_MIN / -1`, overflow, `NaN`/`±Inf`) or budget hits inside `run()` set `engine.is_aborted() == true`; remove offending EDB facts via `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str` (all read-only on `ValTable` and permitted while aborted) and call `clear_derived()` to unlock and re-run cleanly.
-- **Isolated What-If branching (`v0.1.1`)**: `Engine::fork()` deep-copies all mutable tables, hash-consing pools, indexes, strata, proof nodes, and registries (raising `EngineAborted` if aborted), enabling concurrent/speculative `retract_key_json` + `run()` simulations without mutating the parent engine.
-- **Incremental, narrowing & E006 contract**: non-widening strata perform true semi-naive incremental updates on `add_fact` and skip unaffected lower strata (`RunStats::strata_evaluated()`). Widenable recursive strata (`Interval` or custom `widen`) automatically recompute the stratum and its downstream closure on upstream changes (`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`); when `narrow_iterations > 0`, bounded narrowing refines narrowable lattices while preserving a sound Tarski post-fixpoint $T_P(I^*) \sqsubseteq I^*$ without recomputing non-narrowable same-SCC relations. `E006` guarantees evaluation-order confluence over the error-free value domain (and blocks same-SCC `Flat<Any>` in `flat_add`/`flat_sub`/`flat_mul`); fail-fast runtime faults (`E010`/`E011`) abort immediately on first encounter.
+- **Isolated What-If branching (`Engine::fork()`) vs. long-lived `reset()`**: `Engine::fork()` deep-copies all mutable tables, hash-consing pools, indexes, strata, proof nodes, and registries (raising `EngineAborted` if aborted), making it the recommended tool for transient What-If simulations. In long-lived streaming services that churn unique values across many `clear_derived()` cycles, call `Engine::reset()` periodically to reclaim monotonic `ValTable` pools (normal non-aborted `clear_derived()` keeps `ValTable` monotonic so escaped `RowView` snapshots stay valid).
+- **Incremental, narrowing & E006 contract**: non-widening strata perform true semi-naive incremental updates on `add_fact` and skip unaffected lower strata (`RunStats::strata_evaluated()`). Widenable recursive strata (`Interval` or custom `widen`) automatically recompute the stratum and its downstream closure on upstream changes (`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`); when `narrow_iterations > 0`, bounded narrowing refines narrowable lattices while preserving a sound Tarski post-fixpoint $T_P(I^*) \sqsubseteq I^*$ without recomputing non-narrowable same-SCC relations. `E006` guarantees evaluation-order confluence over the error-free value domain (and blocks same-SCC `Flat<Any>` in `flat_add`/`flat_sub`/`flat_mul`); fail-fast runtime faults (`E010` in short-circuit `BoolOr` `v || (1 / 0 == 0)` or `E011` in `Min<Int>` `INT64_MAX + 1`) abort immediately on first encounter.
 
 ---
 
-## Benchmarks & Wasm Binary Size
+## Benchmarks (B1–B7) & Wasm Binary Size
 
-Measured with `moon bench --release` on **Intel Core i5-12500H, Windows 11, `moonc v1.0.0-rc1+3c0520448`**:
+Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core i5-12500H, Windows 11, `moonc v1.0.0-rc1+3c0520448`**:
 
 | Benchmark | Workload | `wasm-gc` | `js` | `wasm` | `native` |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **B1a** | Semi-Naive `Engine` cyclic SSSP (35 nodes, 105 edges, 1,225 pairs) | **1.05 ms** | **1.69 ms** | **2.98 ms** | **3.05 ms** |
-| **B1b** | Clean-room Naive Jacobi `RefOracle` (same 35-node SSSP) | 80.74 ms (**76.9×**) | 122.49 ms (**72.5×**) | 268.67 ms (**90.2×**) | 263.45 ms (**86.4×**) |
-| **B2a** | 80-node cyclic Transitive Closure (160 edges -> 6,400 tuples) | **1.93 ms** | 3.49 ms | 3.40 ms | 3.45 ms |
-| **B2b** | Skewed Hub Andersen 3-way pointer analysis (500 objs) | **42.92 ms** | 67.48 ms | 78.92 ms | 85.64 ms |
-| **B3a** | 50-variable `Interval` widening convergence (`widen_delay=3`) | **134.12 µs** | 335.99 µs | 536.22 µs | 530.50 µs |
-| **B3b-1** | Cold 50-node 2-stratum `Min<Int>` SSSP + `HotReach` | **1.04 ms** | 1.98 ms | 2.31 ms | 2.73 ms |
-| **B3b-2** | Incremental `Min<Int>` SSSP single shortcut `add_fact + run` | **836.51 µs** | 1.21 ms | 1.47 ms | 1.85 ms |
-| **B3b-3** | Incremental upper-stratum `add_fact` skipping lower SSSP | **34.36 µs** (30.3×) | 50.97 µs (38.8×) | 58.91 µs (39.2×) | **29.48 µs** (92.6×) |
-| **B4-off / on** | 40-node SSSP + `SetUnion` (`provenance=false` vs `true`) | 722 µs / 897 µs (+24%) | 1.17 ms / 1.77 ms (+51%) | 1.52 ms / 2.09 ms (+38%) | 1.67 ms / 2.55 ms (+53%) |
-| **B4-explain** | Cold `explain()` JSON Proof DAG export (8-hop SSSP `0 -> 20`) | **5.85 µs** | 14.50 µs | 22.68 µs | 22.74 µs |
-| **B5-shred** | 200-component CycloneDX SBOM `load_json_str_shred` + fixpoint | **349.67 µs** | 724.89 µs | 990.85 µs | 916.32 µs |
-| **B5-rowview** | 1,000-row mixed `Int32`/`Int64` via `query_typed_rows` (`RowView`) | **77.26 µs** (**4.2×**) | **134.02 µs** (**6.4×**) | **226.19 µs** (**5.2×**) | **315.35 µs** (**3.6×**) |
-| **B5-typed** | 1,000-row mixed `Int32`/`Int64` via `query_typed` (JSON) | 326.33 µs | 860.82 µs | 1.17 ms | 1.15 ms |
+| **B1a** | Semi-Naive `Engine` cyclic SSSP (35 nodes, 105 edges, 1,225 pairs) | **1.23 ms** | **1.69 ms** | **3.08 ms** | **3.29 ms** |
+| **B1b** | Clean-room Naive Jacobi `RefOracle` (same 35-node SSSP) | 76.95 ms (**62.6×**) | 135.44 ms (**80.1×**) | 269.27 ms (**87.4×**) | 271.48 ms (**82.5×**) |
+| **B2a** | 80-node cyclic Transitive Closure (160 edges -> 6,400 tuples) | **1.71 ms** | **2.43 ms** | **3.33 ms** | **3.26 ms** |
+| **B2b** | Skewed Hub Andersen 3-way pointer analysis (500 objs, `DedupCut`) | **7.35 ms** | **10.99 ms** | **16.60 ms** | **10.97 ms** |
+| **B3a** | 50-variable `Interval` widening convergence (`widen_delay=3`) | **141.67 µs** | **319.76 µs** | **556.31 µs** | **512.55 µs** |
+| **B3b-1** | Cold 50-node 2-stratum `Min<Int>` SSSP + `HotReach` | **1.07 ms** | **1.87 ms** | **2.54 ms** | **2.84 ms** |
+| **B3b-2** | Incremental `Min<Int>` SSSP single shortcut `add_fact + run` | **909.21 µs** | **1.20 ms** | **1.56 ms** | **1.85 ms** |
+| **B3b-3** | Incremental upper-stratum `add_fact` skipping lower SSSP | **39.52 µs** (27.1×) | **51.97 µs** (36.0×) | **60.34 µs** (42.1×) | **29.62 µs** (95.9×) |
+| **B4-off / on** | 40-node SSSP + `SetUnion` (`provenance=false` vs `true`) | 694 µs / 976 µs (+41%) | 1.05 ms / 1.77 ms (+69%) | 1.64 ms / 2.29 ms (+40%) | 1.81 ms / 2.61 ms (+44%) |
+| **B4-explain** | Cold `explain()` JSON Proof DAG export (8-hop SSSP `0 -> 20`) | **7.31 µs** | **15.39 µs** | **24.25 µs** | **27.47 µs** |
+| **B5-shred** | 200-component CycloneDX SBOM `load_json_str_shred` + fixpoint | **376.84 µs** | **696.21 µs** | **1.12 ms** | **968.14 µs** |
+| **B5-rowview** | 1,000-row mixed `Int32`/`Int64` via `query_typed_rows` (`RowView`) | **87.25 µs** (**4.8×**) | **128.58 µs** (**7.4×**) | **233.83 µs** (**5.6×**) | **324.61 µs** (**4.2×**) |
+| **B5-typed** | 1,000-row mixed `Int32`/`Int64` via `query_typed` (JSON) | 418.84 µs | 956.40 µs | 1.30 ms | 1.36 ms |
+| **B7-widen** | 50-var guarded `Interval` analysis (`narrow_iterations=0`) | **181.20 µs** | **459.65 µs** | **723.83 µs** | **681.87 µs** |
+| **B7-narrow** | 50-var guarded `Interval` analysis (`narrow_iterations=4`) | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
+| **B7-thresh** | 50-var guarded `Interval` (`widen_thresholds` + `narrow_iterations=4`) | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm binary size** (full executable probe exercising `Engine`, `validate_program`, `query_typed_rows`, `explain()`, `load_json_str_rows`, `query_json`, `load_json_str_shred`, `load_json_str_doc`, zero `BigInt`/`quickcheck` leakage):
-- `wasm-gc --release --strip`: **405.8 KB raw / 152.3 KB gzip**
-- `wasm --release --strip`: **480.1 KB raw / 202.0 KB gzip**
+**Release Wasm binary size** (full executable probe exercising `Engine`, `validate_program[_with]`, `fork`, `query_typed_rows`, `explain[_json_str]`, `retract_key_json_str`, `load_json_str_rows`, `query_json`, `load_json_str_shred` + `Coalesce`, `load_json_str_doc`, zero `BigInt`/`quickcheck` leakage):
+- `wasm-gc --release --strip`: **514.6 KB raw / 190.8 KB gzip** (`514,642 B` / `190,771 B`)
+- `wasm --release --strip`: **618.9 KB raw / 261.0 KB gzip** (`618,875 B` / `261,043 B`)
 
 Reproduce locally:
 
@@ -283,17 +286,17 @@ moon bench --release --target native
 
 ## Comparison with Existing MoonBit Datalog Packages
 
-As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-purpose **Lattice Datalog** engine in MoonBit (supporting Flix/Ascent-style lifted lattices, E006 monotonicity stratification, Why-Provenance DAGs, and 4-target deterministic compilation):
+As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-purpose **Lattice Datalog** engine in MoonBit (supporting Flix/Ascent-style lifted lattices, threshold widening & bounded narrowing, E006 monotonicity stratification, Why-Provenance DAGs, and 4-target deterministic compilation):
 
 | Capability | `wehhew/latticelog` | `haol-05/moondatalog` | `icyaaaww/moondelta` |
 | :--- | :--- | :--- | :--- |
-| **Core model** | General **Lattice Datalog** (9 built-in lifted lattices + custom `LatticeOps` + Cousot widening) | Classic batch Datalog (sets only, no lattices) | Positive Datalog over string tuples |
+| **Core model** | General **Lattice Datalog** (9 built-in lifted lattices + custom `LatticeOps` + threshold widening & bounded narrowing) | Classic batch Datalog (sets only, no lattices) | Positive Datalog over string tuples |
 | **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`), 51 builtins | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
-| **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata); affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
-| **Provenance & data bridge** | Flat JSON Why-Provenance DAG (`explain()` + Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `load_json_doc`) | None | None |
-| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
+| **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata) + `Engine::fork()` isolation; affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
+| **Provenance & data bridge** | Flat JSON Why-Provenance DAG (6 node kinds incl. `Narrowed`, Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `Coalesce`, `load_json_doc`) | None | None |
+| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps, 64-bit Soufflé differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
 
-> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` v0.1.0 deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening, stratified negation, and aggregation; lattice-aware DRed is planned for v0.2.0.
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.0` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
 
 ---
 

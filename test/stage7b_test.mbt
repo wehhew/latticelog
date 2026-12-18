@@ -1,6 +1,6 @@
 ///|
 /// Blackbox Stage 7B (`v0.1.1`) ergonomics API test suite covering ONLY public `.mbti`:
-/// - `version() == "0.1.1"`
+/// - `version() == "0.2.0"`
 /// - `Show for Value` + `Value::to_string()` (all 9 variants + `-0.0` + deep nested `Set`)
 /// - `validate_program_with(...)` (custom lattices/fns, E006 monotone flag, validation errors)
 /// - `Engine::explain_json` / `explain_json_str` (positional, named, `query_json` rows,
@@ -10,8 +10,8 @@
 /// - `Engine::fork()` (What-If isolation, chained forks, empty engine, aborted E018)
 
 ///|
-test "stage7b: version is 0.1.1 and Show for Value formats all 9 variants deterministically" {
-  assert_eq(@latticelog.version(), "0.1.1")
+test "stage7b: version is 0.2.0 and Show for Value formats all 9 variants deterministically" {
+  assert_eq(@latticelog.version(), "0.2.0")
 
   let v_int : @latticelog.Value = Int(42L)
   let v_min : @latticelog.Value = Int(-9223372036854775808L)

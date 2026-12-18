@@ -4,7 +4,7 @@
 
 1. **因果溯源图（`explain()`，术语叫 Why-Provenance DAG）**——直接问引擎“这条结果怎么算出来的”，返回一张带编号的证据图，一步步追回原始输入和触发的规则。
 2. **无损 JSON 桥接（RFC 8259 JSON Fact Bridge）**——支持结构化行导入导出、按规则从嵌套 JSON 里挑字段写表（`ShredSpec`），以及无须提前写结构、把任意 JSON 拆成 4 张通用表（`load_json_str_doc`），完整保住 64 位整数精度，绝不混淆缺键、`null`、`[]` 和 `{}`。
-3. **零 JSON 快速读取（`RowView` / `FromRow`）**——不经 JSON 中转、直接按列下标把结果读成 MoonBit 结构体，比走 JSON 快 **3.6×–6.4×**，且天然支持 `Int32` 与 `Int64` 混排。
+3. **零 JSON 快速读取（`RowView` / `FromRow`）**——不经 JSON 中转、直接按列下标把结果读成 MoonBit 结构体，比走 JSON 快 **4.2×–7.4×**，且天然支持 `Int32` 与 `Int64` 混排。
 
 ---
 
@@ -13,7 +13,7 @@
 做权限审计、漏洞排障或策略复核时，经常要追问“为什么会得出这条结论”。溯源记录默认**关闭**，需要时通过 `EngineConfig::new(enable_provenance=true)` 按需开启：
 
 - **默认关闭**：表不会分配 `proofs` 页，证据池（`ProofArena`）保持为空（`stats.proof_nodes() == 0`），规则执行零额外开销。
-- **开启后**：不动点计算耗时增加约 24%–53%（`B4-off` 对比 `B4-on`：`wasm-gc` 上为 722 µs → 897 µs）；单次冷导出 8 跳 `explain()` 仅需 **5.85 µs**（`wasm-gc`）到 **22.74 µs**（`native`）。
+- **开启后**：不动点计算耗时增加约 40%–69%（`B4-off` 对比 `B4-on`：`wasm-gc` 上为 694 µs → 976 µs）；单次冷导出 8 跳 `explain()` 仅需 **7.31 µs**（`wasm-gc`）到 **27.47 µs**（`native`）。
 
 ### 调用约定与错误矩阵
 
@@ -54,20 +54,21 @@ let global_proof : @json.Json? = eng.explain("Alert", [])
 }
 ```
 
-- **严格拓扑序**：所有子节点引用（`premises`、`negations`、`inputs`、`prev_node`、`trigger_node`）都严格满足 `0 <= child < parent`。单次从 `0` 扫到 `root` 就能按因果先后渲染或校验整张图。
+- **严格拓扑序**：所有子节点引用（`premises`、`negations`、`inputs`、`prev_node`、`trigger_node`、`prior_node`、`rhs_node`）都严格满足 `0 <= child < parent`。单次从 `0` 扫到 `root` 就能按因果先后渲染或校验整张图。
 - **回收无关的确定性**：不管后台 `ProofArena` 跑过多少次标记压缩回收（Mark-and-Compact GC），相同的推导过程总能导出字节级完全一致的 JSON。
 - **无损值编码**：`explain()` 里的所有值字段统一用字符串编码 `Int64`（`AsString`），并采用下方第 2 节的 `$` 哨兵格式。
 
-### 全部 5 类证据节点字段规范
+### 全部 6 类证据节点字段规范
 
-`"nodes"` 里的每个节点都有 `"type"` 字段，共 5 种：
+`"nodes"` 里的每个节点都有 `"type"` 字段，共 6 种：
 
 | `type` | 精确 JSON 字段 | 含义与可选字段说明 |
 | :--- | :--- | :--- |
 | `EdbFact` | `type`, `rel`, `key`, `value?`, `epoch` | 外部输入的原始事实（EDB）。`value` **仅**在 `lat` 格表时输出。 |
-| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head`（`{rel, key, value?}`）, `premises`, `negations`, `aggregates` | 单次规则触发。无正前提原子时 `premises` 为 `[]`；`head.value` 仅在 `lat` 表头时出现。`aggregates` 每项是 O(1) 摘要：`{"op": "count"\|"sum"\|"min"\|"max", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`，不会因聚合 10 万行而把 JSON 撑爆。 |
+| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head`（`{rel, key, value?}`）, `premises`, `negations`, `aggregates` | 单次规则触发。无正前提原子时 `premises` 为 `[]`；`head.value` 仅在 `lat` 表头时出现。`aggregates` 每项是 O(1) 摘要：`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`，不会因聚合 10 万行而把 JSON 撑爆。 |
 | `LatticeJoin` | `type`, `rel`, `key`, `value`, `inputs` | 多路来源合并出一个格值（`inputs.length() >= 2`）。同一个 `(rel, key)` 上的多层嵌套合并会沿 `prev_id` 和 `contrib_id` 两条链迭代拍平为单个 `inputs` 数组。 |
 | `Widened` | `type`, `rel`, `key`, `prev_node`, `trigger_node`, `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` | **仅**在加宽真正改写了边界时产出（`widened_value != joined_value`）。`trigger_value` 对应 `trigger_node` 的推导值；`joined_value` 为加宽前的 `join(prev_value, trigger_value)`；`threshold_k` 等于 `EngineConfig::widen_delay`。 |
+| `Narrowed` | `type`, `rel`, `key`, `prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step` | **仅**在有界窄化（`narrow_iterations > 0`）严格收紧了已加宽的值时产出（`narrowed_value != prior_value`）。`prior_node` 指向窄化前的后不动点证据，`rhs_node` 指向重算规则右端产出 `rhs_value` 的证据，`step` 为 1-based 窄化轮次。 |
 | `NegatedAbsence` | `type`, `rel`, `key_pattern`, `val_pattern?`, `stratum`, `epoch`, `reason`, `expected?`, `actual?` | 分层否定 `not Atom(...)` 成立的证据，分 3 种 `reason` 状态（见下）。 |
 
 **证据合并策略与 `NegatedAbsence` 三态**：
@@ -268,10 +269,10 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 | 编译目标 | `query_typed_rows`（`RowView`） | `query_typed`（JSON） | 加速比 |
 | :--- | ---: | ---: | ---: |
-| `wasm-gc` | **77.26 µs** | 326.33 µs | **4.2×** |
-| `js` | **134.02 µs** | 860.82 µs | **6.4×** |
-| `wasm` | **226.19 µs** | 1.17 ms | **5.2×** |
-| `native` | **315.35 µs** | 1.15 ms | **3.6×** |
+| `wasm-gc` | **87.25 µs** | 418.84 µs | **4.8×** |
+| `js` | **128.58 µs** | 956.40 µs | **7.4×** |
+| `wasm` | **233.83 µs** | 1.30 ms | **5.6×** |
+| `native` | **324.61 µs** | 1.36 ms | **4.2×** |
 
 | 你的使用需求 | 推荐接口 |
 | :--- | :--- |

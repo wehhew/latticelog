@@ -1,0 +1,93 @@
+# Changelog
+
+All notable changes to `wehhew/latticelog` are documented in this file.
+This project adheres to [Semantic Versioning](https://semver.org/) within the `0.x` pre-1.0 cycle: minor releases (`0.x.0`) may introduce documented breaking changes, while patch releases (`0.x.y`) stay strictly backward-compatible.
+
+---
+
+## [0.2.0] - 2026-12-18
+
+### Breaking Changes
+
+- **`#non_exhaustive` on 5 evolving public enums** (`datalog/pkg.generated.mbti`):
+  - `AggOp`, `ColType`, `LatticeKind`, `ShredStep`, and `ShredExpr` are now marked `#non_exhaustive` (matching `ErrorKind`), so external `match` expressions must include a wildcard `_ => ...` arm.
+  - **`Value` (9 variants) and `JsonIntEncoding` remain exhaustive** by design so downstream pattern matching on runtime values stays ergonomic and compiler-checked.
+
+### Added
+
+- **Lightweight Query Optimizer (Stage 8, Closes #21)**:
+  - `PlanOp::DedupCut`: compile-time backward live-variable analysis with flat open-addressed generation-stamped deduplication before fan-out probes (guarded by three strict soundness invariants: no lattice-head variable influence, no `agg` subtree, zero runtime-error subtree; disabled when `enable_provenance=true` to preserve exact dual-path parity). Speeds up skewed Hub Andersen pointer analysis (`B2b`) by **4.8×–7.8×** across all 4 targets (`wasm-gc`: `42.92 ms -> 7.35 ms`; `native`: `85.64 ms -> 10.97 ms`).
+  - `PlanOp::ProbeIntersectMin`: dynamic short-bucket intersection on 2-way joins sharing a single unbound variable, backed by $O(1)$ per-bucket `bucket_counts` on `FlatHashIndex` with strict dual `EpochWindow` verification.
+  - **Page-level Min/Max Zone Maps**: per-page `(min, max, valid)` summaries over the existing 1024-slot paged SoA columns (`Int`/`Float`) to skip entire non-overlapping pages during `ScanFull` range predicates (`<`, `<=`, `>`, `>=`).
+  - **`pk_slots` 25% shrink hysteresis** (`Table::remove_tid`): halves capacity only when `len <= cap / 4` (retaining full clear when `len == 0`), eliminating shrink/rehash thrashing at the 50% boundary (`S1b`: **11.9×** faster).
+- **Threshold Widening, Bounded Narrowing & Interval Refinement (Stage 9, Closes #22)**:
+  - `datalog/lattice`: added `WideningLattice::narrow` (with default identity implementation), `Interval::{meet, narrow, widen_with_thresholds, narrow_with_thresholds, le, ge, lt, gt}`, and law verifiers `check_narrowing_laws`, `check_narrow_fn_laws`, `check_meet_laws`, `check_threshold_widening_laws` (preserving frozen `LawViolation` with dedicated violation enums).
+  - `EngineConfig::new` / getters: added `widen_thresholds : ArrayView[Int64]` and `narrow_iterations : Int32` (default `0`), plus `RunStats::narrowing_applied()`.
+  - `LatticeOps::new`: added optional `narrow?` callback with runtime soundness checks (`rhs <= narrowed <= old`).
+  - **6 Interval DSL built-ins**: `iv_meet`, `iv_join` (same-SCC `Mono(Interval)`), and discrete constructors `iv_le`, `iv_ge`, `iv_lt` (`INT64_MIN -> Empty`), `iv_gt` (`INT64_MAX -> Empty`).
+  - **6th Why-Provenance node (`Narrowed`)**: `explain()` records bounded narrowing refinements (`prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step`) while preserving Tarski post-fixpoint soundness $T_P(I^*) \sqsubseteq I^*$.
+- **DSL & API v2 Ergonomics (Stage 10, Closes #23)**:
+  - **`ShredExpr::Coalesce(Array[ShredExpr])`**: iterative left-to-right fallback over missing fields and `null` (with `Found | BranchMiss | SkipRule` semantics — never fabricates defaults when `cur == null` under `Field`/`Path` and never swallows `TypeMismatch` or `JsonPrecisionError`).
+  - **11 new DSL built-in functions (40 → 51 total)**: `is_subset(a, b)` (asymmetric E006 polarity: anti-monotone in `a`, `Mono(BoolOr)` in `b`), plus pure-ASCII string & conversion helpers `str_ends_with`, `str_lower`, `str_upper`, `str_trim`, `str_index_of`, `str_last_index_of`, `str_slice`, `str_split_set`, `to_str`, `parse_int` (strict `^[+-]?[0-9]+$`, invalid/overflow -> Kleene `Skip`).
+  - **2 new stratified aggregates (4 → 6 total)**: `count_distinct(col)` and `collect_set(col)` (guarded by `MAX_SET_DEPTH = 64` and `max_arena_cells`).
+- **64-bit Soufflé Differential CI, Mutation Runner & Editor Support (Stage 11, Closes #24)**:
+  - Added isolated `tools/souffle_diff/` bridge + `scripts/souffle_diff.py` dual-text IR generator (bypassing `parser.mbt` sharing) and Linux CI job `souffle-diff` against 64-bit Soufflé 2.5 (verified with `3_000_000_000` and `9_007_199_254_740_993` 64-bit probes, 0 mismatches across 100 random + 10 curated programs).
+  - Added isolated `--target-dir` mutation regression runner `scripts/verify_mutations.py` (15/15 `KILLED`) + manual `workflow_dispatch` CI workflow `.github/workflows/verify-mutations.yml`.
+  - Added TextMate syntax highlighting bundle for `.dl` files under `editors/vscode/` with automated drift check against `datalog/builtins.mbt`.
+
+### Fixed (Pre-Release Falsification Hardening, PR #36 & PR #37)
+
+- **E006 `Flat<Any>` soundness**: blocked same-SCC `Mono(Flat(Any))` from entering numeric `flat_add`/`flat_sub`/`flat_mul` (`E006`); same-SCC numeric flat arithmetic requires `Flat<Int>` or `Flat<Float>`.
+- **Exponential shared `Set` DAG protection**: added $O(1)$ `set_tree_nodes` tracking in `ValTable::intern_set` alongside materialization and JSON decode/encode expansion caps (`min(max_arena_cells, 262_144)`), preventing exponential blowup before rows ever reach `RowView::to_values()`.
+- **Bounded narrowing precision & SCC safety**: fixed mixed-SCC narrowing so non-narrowable same-SCC relations are not spuriously re-evaluated, and prevented `eval_narrow_step` from regressing narrowed values.
+- **JSON & UTF-16 safety**:
+  - Replaced lone UTF-16 surrogates with `U+FFFD` via `safe_json_string` on all JSON exports (`query_json`, `query_typed`, `explain`), preventing `.stringify()` panics across all 4 targets.
+  - Emitted explicit decimal/exponent `repr` (e.g. `1.0`) for `Value::Float` in JSON exports so integer-valued floats round-trip losslessly in `Any`/`Set` across both in-memory `Json` and `.stringify()` text paths.
+  - Rejected pre-parsed `Json::number` (`repr=None`) integer values outside `±(2^53 - 1)` with `JsonPrecisionError` (`E014`) in `Any` columns and `load_json_doc`.
+  - Enforced `optional=true` parent skip propagation to `children` in `ShredRule` (preventing phantom child rows) and added iterative rule/expression node caps (`4096`) in `validate_shred_spec`.
+  - Fixed `to_str` live `max_string_bytes` budget check, `str_split_set(s, "")` lone-surrogate preservation, and `ZoneMap` float `-0.0`/boundary comparisons.
+
+### Measured `v0.2.0` (`9b7b169`) Snapshot & Operational Notes
+
+- **Bare-engine Wasm size (`--release --strip`, full public API probe)**:
+  - `wasm-gc`: **514.6 KB raw / 190.8 KB gzip** (`514,642 B` / `190,771 B`)
+  - `wasm`: **618.9 KB raw / 261.0 KB gzip** (`618,875 B` / `261,043 B`)
+- **Key benchmarks (`moon bench --release`, `wasm-gc` / `js` / `wasm` / `native`)**:
+  - `B2b` (Skewed Hub Andersen 500 objs): **7.35 ms** / **10.99 ms** / **16.60 ms** / **10.97 ms** (4.8×–7.8× faster than `v0.1.0`)
+  - `B5-rowview` vs `B5-typed` (1,000 rows): **4.8×** / **7.4×** / **5.6×** / **4.2×** faster
+  - `B7-widen / narrow / thresh-narrow` (50 vars): **181 µs / 244 µs / 304 µs** (`wasm-gc`)
+- **Operational best practices**:
+  1. Use **`Engine::fork()`** for transient What-If simulations; in long-lived streaming services that churn unique values across many `clear_derived()` cycles, periodically call **`Engine::reset()`** to reclaim monotonic `ValTable` pools.
+  2. JSON exports replace lone UTF-16 surrogates with `U+FFFD`; use **`RowView::get_str`** or **`Engine::query`** when raw lossless lone surrogates are required.
+  3. `E006` guarantees evaluation-order confluence over the **error-free value domain**; runtime errors such as `BoolOr` short-circuit `v || (1 / 0 == 0)` (`E010`) or `Min<Int>` `INT64_MAX + 1` (`E011`) remain intentionally fail-fast.
+
+---
+
+## [0.1.1] - 2026-12-16 *(merged to `main`, superseded by `0.2.0` on `mooncakes.io`)*
+
+### Added
+
+- `Show` implementation and `Value::to_string()` for `Value`.
+- `validate_program_with(source, custom_lattices?, custom_fns?)` for static validation of programs referencing custom lattices/functions without runtime closures.
+- Read-only JSON-keyed APIs with zero `ValTable` allocation: `Engine::explain_json`, `Engine::explain_json_str`, `Engine::retract_key_json`, `Engine::retract_key_json_str`.
+- `Engine::fork()`: full deep-copy snapshot cloning all mutable `ValTable` pools, paged `Table` arrays, `EdbStore`, `FlatHashIndex`, `StratumState`, `ProofArena`, budgets, and registries (raises `E018 EngineAborted` when aborted).
+- Repository Dogfooding CI gate `self-audit-dogfood` (`tools/ci_audit/` + `scripts/ci_self_audit.py`), using `wehhew/latticelog` itself to verify dependency purity, `.mbti` freeze, and module boundaries.
+
+### Fixed
+
+- Added cross-page shrinking to `Table::remove_tid` so deleted rows release pages and reclaim budget accurately.
+- Removed duplicate `E006: E006:` prefix in non-monotone lattice diagnostics.
+- Split monolithic source files cleanly into cohesive internal modules (`value_ops.mbt`, `row_view.mbt`, `builtins.mbt`, `check_types.mbt`, `e006.mbt`, `ingest.mbt`, `exec.mbt`, `json_codec.mbt`, `json_rows.mbt`, `json_shred.mbt`) with zero behavioral or `.mbti` changes.
+
+---
+
+## [0.1.0] - 2026-12-16
+
+### Added
+
+- Initial public release of `wehhew/latticelog` and standalone `wehhew/latticelog/lattice` on `mooncakes.io` (zero third-party dependencies; deterministic across `wasm-gc`, `wasm`, `js`, and `native`).
+- 9 uniformly lifted standard lattices (`MinInt`, `MaxInt`, `MinFloat`, `MaxFloat`, `BoolOr`, `BoolAnd`, `Flat[T]`, `Interval` with `UInt64` saturating arithmetic & Cousot widening, `ValSet[T]`), custom `LatticeOps`, and algebraic law checkers.
+- Runtime DSL compiler with `^~~~` caret diagnostics (`E001`–`E019`), two-pass order-independent type unification, domain-indexed `ValTone` `E006` monotonicity stratification, stratified `not`, acyclic `let`, stratified `agg` (`count`/`sum`/`min`/`max`), and 34 built-in functions.
+- Columnar paged SoA `Table`, `FlatHashIndex`, `EpochWindow` semi-naive fixpoint engine, 128-bit exact `Int` sum, PK-ordered `Float` sum, `RowView`/`FromRow` zero-JSON typed reads, 6 Wasm32 hard budgets, and `aborted` transaction lock recovery.
+- Opt-in Why-Provenance `ProofArena` with Mark-and-Compact GC and iterative flat JSON Proof DAG export (`explain()`), plus RFC 8259 exact `Int64` JSON bridge (`load_json[_str]_rows`, `query_json`, `query_typed`, `ShredSpec`, 4-table `load_json[_str]_doc`).
+- Bilingual documentation site (English & 简体中文) deployed via GitHub Pages.
