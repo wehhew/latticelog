@@ -113,11 +113,11 @@ All lattices are uniformly lifted above an internal `VAL_BOTTOM` (absent key):
 | `BoolOr` | `Bool` | `false < true` (`\|\|`) | None | Bare `b` or `b == true` monotone in filter |
 | `BoolAnd` | `Bool` | `true < false` (`&&`) | None | `!b` or `b == false` monotone in filter; bare `b` is non-monotone |
 | `SetUnion` | `Set` | Subset inclusion (`union`) | None | `x in s`, `is_subset(discrete_set, s)` (`Mono(BoolOr)`), `union(s, t)`, `intersect(s, t)`, `diff(s, discrete_set)`, `size(s) >= k` monotone; `is_subset(s, _)`, `diff(_, s)`, `size(s) <= k`, `not in` require next stratum |
-
-> **Note:** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top` (conflicts join to `Top`) | None | `is_top(c)`, `c == Top`, `flat_{add,sub,mul}` monotone; `flat(x)`/`flat_unwrap(c)` require next stratum |
 | `Interval` | `Interval` | `Empty < [lo, hi]` (hull join) | Cousot widening (optional `widen_thresholds` + bounded `narrow_iterations`) | `iv_{add,sub,mul,meet,join}`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` monotone; `iv`/`iv_point`/`iv_{le,ge,lt,gt}`/`iv_lo`/`iv_hi`/`iv_is_empty`/`iv_is_bounded` require next stratum |
 | `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Optional `widen` callback (checked extensive) | Custom monotone ops registered via `register_fn(..., is_monotone=true)` |
+
+> **Note (`SetUnion`):** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
 
 ---
 

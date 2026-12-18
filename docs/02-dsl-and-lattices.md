@@ -73,11 +73,11 @@ Every built-in and custom `lat` table starts with missing keys representing "not
 | `BoolOr` | `Bool` | `false` can upgrade to `true` (`\|\|`) | "Any path reaches this", taint/alert flags | Bare `b`, `b == true`, `\|\|`, `&&` |
 | `BoolAnd` | `Bool` | `true` can downgrade to `false` (`&&`) | "Every path passes this check" | `!b`, `b == false`, `&&`, `\|\|` (bare `b` is **unsafe** in a loop!) |
 | `SetUnion` | `Set` | Sets only grow (`union`) | Reachable nodes, points-to sets, merged roles | `x in s`, `is_subset(disc, s)`, `union`, `intersect`, `diff(s, disc)`, `size(s)` (`Mono(MaxInt)`) |
-
-> **Note:** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
 | `Flat<T>` | `T` + `Top` | Matching values stay; conflicts become `Top` | Constant propagation, conflict detection | `is_top(c)`, `c == Top`, `flat_add`, `flat_sub`, `flat_mul` (`Flat<Int>` / `Flat<Float>` only inside a loop) |
 | `Interval` | `Interval` | Bounding range grows (hull + loop cutoff) | Range analysis, loop bounds, SLA windows | `iv_add`, `iv_sub`, `iv_mul`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` |
 | `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Custom range cutoffs, security labels, version vectors | Custom functions registered with `is_monotone=true` |
+
+> **Note (`SetUnion`):** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
 
 ### Four Subtle Behaviors Worth Knowing
 

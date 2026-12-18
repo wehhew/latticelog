@@ -116,11 +116,11 @@ test "validate embedded policy rules" {
 | `BoolOr` | `Bool` | `false < true`（逻辑或 `\|\|`） | 无 | 过滤条件中裸写 `b` 或 `b == true` 单调 |
 | `BoolAnd` | `Bool` | `true < false`（逻辑与 `&&`） | 无 | 过滤条件中 `!b` 或 `b == false` 单调；裸写 `b` 非单调 |
 | `SetUnion` | `Set` | 子集包含关系（求并集 `union`） | 无 | `x in s`、`is_subset(discrete_set, s)`（`Mono(BoolOr)`）、`union(s, t)`、`intersect(s, t)`、`diff(s, discrete_set)`、`size(s) >= k` 单调；`is_subset(s, _)`、`diff(_, s)`、`size(s) <= k`、`not in` 必须放到下一层 |
-
-> **说明：** `x in s` 是**布尔成员判定过滤器**（`x` 必须已由正向原子或 `let` 绑定），不是集合展开生成器——在 `let parts = str_split_set(...)` 之后对未绑定的 `t` 写 `t in parts` 会报 `E002`。
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top`（两个不同常量冲突合并为 `Top`） | 无 | `is_top(c)`、`c == Top`、`flat_{add,sub,mul}` 单调；`flat(x)` / `flat_unwrap(c)` 必须放到下一层 |
 | `Interval` | `Interval` | `Empty < [lo, hi]`（取能包住两者的最小凸包区间） | Cousot 加宽（可选 `widen_thresholds` 阈值加宽 + 有界 `narrow_iterations` 窄化） | `iv_{add,sub,mul,meet,join}`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` 单调；`iv` / `iv_point` / `iv_{le,ge,lt,gt}` / `iv_lo` / `iv_hi` / `iv_is_empty` / `iv_is_bounded` 必须放到下一层 |
 | `CustomName` | 用户自定义 `Value` | 通过 `Engine::register_lattice` 注册 | 可选 `widen` 回调（会校验扩张性，即结果必须包住原值） | 自定义单调函数通过 `register_fn(..., is_monotone=true)` 注册 |
+
+> **说明（`SetUnion`）：** `x in s` 是**布尔成员判定过滤器**（`x` 必须已由正向原子或 `let` 绑定），不是集合展开生成器——在 `let parts = str_split_set(...)` 之后对未绑定的 `t` 写 `t in parts` 会报 `E002`。
 
 ---
 
