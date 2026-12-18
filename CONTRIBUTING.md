@@ -28,19 +28,25 @@ All changes must preserve these non-negotiable guarantees:
 
 ## 3. Local Verification Gate
 
+Install optional Python tooling used by workflow / docs contract tests (PyYAML):
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+```
+
 Run all of the following before opening a PR against `dev`:
 
 ```bash
 moon fmt
 moon -C datalog info
 moon check --package-path datalog/lattice --deny-warn
-moon -C datalog check
+moon -C datalog check --deny-warn
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
 moon test --target native
-python scripts/check_repo_hygiene.py
-python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py -v
+python3 scripts/check_repo_hygiene.py
+python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ## 4. License

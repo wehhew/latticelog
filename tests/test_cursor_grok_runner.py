@@ -870,7 +870,14 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(f"'/{casing}'", text)
         for casing in _cases("todo"):
             self.assertIn(f"'{casing}'", text)
-        import yaml
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            if os.environ.get("CI", "").lower() == "true":
+                raise
+            self.skipTest(
+                "PyYAML not installed; run: python3 -m pip install -r requirements-dev.txt"
+            )
 
         document = yaml.safe_load(text)
         self.assertIn("on", document)

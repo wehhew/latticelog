@@ -18,4 +18,4 @@
 - [ ] Local verification passed:
   - [ ] `moon check --package-path datalog/lattice --deny-warn`
   - [ ] `moon -C datalog test --target wasm-gc` / `wasm` / `js` / `native`
-  - [ ] `python scripts/check_repo_hygiene.py`
+  - [ ] `python3 scripts/check_repo_hygiene.py`

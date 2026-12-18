@@ -166,9 +166,10 @@ moon bench --release --target wasm
 moon bench --release --target native
 
 # Self-audit dogfooding + Python test suite (73 tests) + repository hygiene gate
-python scripts/ci_self_audit.py
-python -m unittest discover -s tests -p "test_*.py" -v
-python scripts/check_repo_hygiene.py
+moon -C tools/ci_audit build --target js
+python3 scripts/ci_self_audit.py
+python3 -m unittest discover -s tests -p "test_*.py" -v
+python3 scripts/check_repo_hygiene.py
 ```
 
 ---
