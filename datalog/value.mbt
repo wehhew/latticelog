@@ -1,3 +1,8 @@
+// 【文件说明】值的统一编码：对外的 `Value` 与内部 32 位 `ValId` 驻留池（ValTable）。
+// - 小整数直接内联进 ValId（零堆分配），字符串/大整数/浮点/集合/区间去重后放进扁平池，
+//   因此判等只需一次 32 位整数比较。
+// - 所有构池操作都受 `max_arena_cells` / `max_string_bytes` 预算保护。
+
 ///|
 /// Public runtime value exchanged at the `latticelog` API boundary.
 ///

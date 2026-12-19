@@ -77,6 +77,8 @@ Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str
 | `Interval` | `Interval` | 外包区间只扩不缩（外包 + 防死循环截断） | 变量取值范围、循环边界、SLA 耗时区间 | `iv_add`、`iv_sub`、`iv_mul`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` |
 | `CustomName` | 用户 `Value` | 通过 `Engine::register_lattice` 注册 | 自定义阈值截断区间、安全密级、版本向量 | 注册时声明了 `is_monotone=true` 的自定义函数 |
 
+> **说明（`SetUnion`）：** `x in s` 是**布尔成员判定过滤器**（`x` 必须已由正向原子或 `let` 绑定），不是集合展开生成器——在 `let parts = str_split_set(...)` 之后对未绑定的 `t` 写 `t in parts` 会报 `E002`。
+
 ### 四个容易踩坑的细节
 
 1. **`IntervalEmpty` 不等于“缺键”（`VAL_BOTTOM`）**：缺键表示“这条主键还没算到”（正向匹配直接忽略）。`IntervalEmpty` 则是表里真实存下来的一行，意思是“已经算过了，确定区间为空”（序关系 `Bottom < IntervalEmpty < [lo, hi]`）。`IntervalEmpty` 和 `[1, 5]` 合并会得到 `[1, 5]`；拿它做 `iv_add`、`iv_sub`、`iv_mul` 结果仍是 `IntervalEmpty`。

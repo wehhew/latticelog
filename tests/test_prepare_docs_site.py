@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -82,7 +83,14 @@ class PrepareDocsSiteTests(unittest.TestCase):
                 self.assertIn('package "wehhew/latticelog/lattice"', text)
 
     def test_mkdocs_config_and_pages_workflow_contract(self) -> None:
-        import yaml
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            if os.environ.get("CI", "").lower() == "true":
+                raise
+            self.skipTest(
+                "PyYAML not installed; run: python3 -m pip install -r requirements-dev.txt"
+            )
 
         mkdocs_text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
         sanitized = mkdocs_text.replace(

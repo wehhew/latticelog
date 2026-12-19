@@ -28,19 +28,25 @@
 
 ## 3. 本地验证门禁
 
+安装工作流 / 文档契约测试用到的可选 Python 依赖（PyYAML）：
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+```
+
 向 `dev` 提交 PR 之前，请在本地跑通以下全部命令（覆盖格式化、公开接口快照、零警告静态检查、四端全量测试、仓库卫生检查以及 Python 真值与测试脚手架验证）：
 
 ```bash
 moon fmt
 moon -C datalog info
 moon check --package-path datalog/lattice --deny-warn
-moon -C datalog check
+moon -C datalog check --deny-warn
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
 moon test --target native
-python scripts/check_repo_hygiene.py
-python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py -v
+python3 scripts/check_repo_hygiene.py
+python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ## 4. 开源协议

@@ -1,3 +1,7 @@
+// 【文件说明】有界窄化（Stage 9）：加宽收敛后用有限步下降把区间重新收紧。
+// - 只对可窄化的格生效，结果始终保持健全（仍是不动点的上近似）。
+// - 分层约束：本文件只被 exec.mbt 单向调用，绝不反向调用 exec.mbt。
+
 ///|
 /// Isolated full-$T_P$ descending narrowing helpers (Stage 9, Rank 9).
 ///

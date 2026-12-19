@@ -1,3 +1,8 @@
+// 【文件说明】执行内核：按分层跑不动点循环，解释执行 `PlanOp` 指令流。
+// - 所有推导结果都经由唯一出口 `emit_head` 写入轮次屏障暂存表（StagedTable），
+//   本轮结束后统一提交，保证同一轮内读到的数据不被本轮写入干扰。
+// - 只在循环扫描类指令处递归，Wasm32 调用栈深度被限制在正原子个数以内。
+
 ///|
 /// Single leaf emission seam (`Cut 5`) for all rule derivations into round-barrier `StagedTable`.
 fn Engine::emit_head(

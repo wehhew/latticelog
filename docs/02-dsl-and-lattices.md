@@ -77,6 +77,8 @@ Every built-in and custom `lat` table starts with missing keys representing "not
 | `Interval` | `Interval` | Bounding range grows (hull + loop cutoff) | Range analysis, loop bounds, SLA windows | `iv_add`, `iv_sub`, `iv_mul`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` |
 | `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Custom range cutoffs, security labels, version vectors | Custom functions registered with `is_monotone=true` |
 
+> **Note (`SetUnion`):** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
+
 ### Four Subtle Behaviors Worth Knowing
 
 1. **`IntervalEmpty` is NOT a missing key (`VAL_BOTTOM`)**: a missing key means "no row exists for this key yet" (so positive matches never see it). `IntervalEmpty` is a real stored fact meaning "we analyzed this key and proved its range is empty" (`Bottom < IntervalEmpty < [lo, hi]`). Merging `IntervalEmpty` with `[1, 5]` returns `[1, 5]`, and interval math (`iv_add`, `iv_sub`, `iv_mul`) with `IntervalEmpty` stays `IntervalEmpty`.
