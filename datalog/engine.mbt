@@ -1,3 +1,9 @@
+// 【文件说明】`Engine` 主体：引擎的状态容器与对外生命周期 API。
+// - 持有表结构、值驻留池（ValTable）、各分层运行状态、溯源证据池与资源预算。
+// - 事务模型：`run()` 开始时挂上 `aborted` 安全锁，正常收敛才解锁；
+//   运行期出错后只允许 `retract*` / `clear_derived()` / `reset()` 等恢复操作，
+//   杜绝读到算了一半的结果。
+
 ///|
 /// Per-stratum runtime evaluation state.
 priv struct StratumState {

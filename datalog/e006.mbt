@@ -1,3 +1,8 @@
+// 【文件说明】E006 单调性检查器：拦截“循环还没算完就做了会反悔的判断”。
+// - 给每个表达式打上安全标签 ValTone：Discrete（固定值）、Mono（只朝安全方向变化）、
+//   NonMono（可能反悔，直接报 E006）。
+// - 同一循环组（SCC）内只允许单调读取；判等、反向阈值、拆包等操作要挪到下一层。
+
 ///|
 fn is_nonneg_numeric_literal(e : Expr) -> Bool {
   match e {

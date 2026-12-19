@@ -1,3 +1,8 @@
+// 【文件说明】公开入口：版本号与纯静态校验接口。
+// - `validate_program` / `validate_program_with` 只做解析与静态检查
+//   （E002 范围受限、E003 分层、列类型、两遍 E006 单调性），不执行任何规则，
+//   适合放进单元测试里，在 CI 阶段提前拦截写错的规则。
+
 ///|
 /// Returns the library version string.
 pub fn version() -> String {

@@ -1,3 +1,8 @@
+// 【文件说明】扁平二级哈希索引（FlatHashIndex）。
+// - 只用 buckets + next_tid 两组整数数组串成拉链，没有每桶堆对象。
+// - 纯主键列索引增量补建；含格值列的索引按版本号判脏后整体重建，
+//   且禁止在格值还在变化的递归层内使用。
+
 ///|
 /// Flat intrusive secondary hash index (`buckets` + `next_tid: PagedI32`) over a
 /// sorted subset of columns on a `Table`.

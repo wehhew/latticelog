@@ -1,3 +1,10 @@
+// 【文件说明】查询计划编译器：把检查过的规则编译成线性 `PlanOp` 指令流。
+// - 半朴素求值：每条规则按“正原子”拆成多个分支，每个分支用 `EpochWindow`
+//   半开区间 (lo_excl, hi_incl] 限定只扫描本轮新增数据，避免重复推导。
+// - 角色（Old / Delta / Total）必须在贪心连接重排之前绑定，这是不重复推导的关键。
+// - v0.2.0 优化器：`DedupCut`（扇出前去重）、`ProbeIntersectMin`（双路求交选短桶）
+//   以及分页 Zone Map 跳页，均需满足健全性前提才会启用。
+
 ///|
 /// Role of a positive body atom relative to the driving `Delta` atom in a
 /// semi-naive rule branch (bound BEFORE greedy join reordering).

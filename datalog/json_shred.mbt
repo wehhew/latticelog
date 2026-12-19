@@ -1,3 +1,8 @@
+// 【文件说明】按规则拆解嵌套 JSON（`ShredSpec`），只把关心的字段写进窄表。
+// - 用显式工作栈迭代遍历，不依赖递归，避免撑爆 Wasm32 调用栈。
+// - `optional=true` 只跳过缺键 / 越界 / null，真实的类型或精度错误照样报错；
+//   整批写入要么全部提交，要么完全回滚。
+
 ///|
 /// Lexical context binding value inside `ShredSpec` (preserves raw `Json` with `repr=Some`).
 priv enum BoundVal {
