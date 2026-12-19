@@ -1,3 +1,8 @@
+// 【文件说明】推导溯源（Why-Provenance）：证据池、压缩回收与 JSON 导出。
+// - 证据节点只追加、用整数编号互指，且始终满足“子节点编号 < 父节点编号”，
+//   从根本上避免引用计数循环。
+// - 读取任何证据编号前必须先预留容量（先预留后读），防止中途压缩导致编号悬空。
+
 ///|
 /// Stage 5 Why-Provenance Arena, iterative order-preserving Mark-and-Compact,
 /// and cold-path iterative flat JSON Proof DAG exporter.
