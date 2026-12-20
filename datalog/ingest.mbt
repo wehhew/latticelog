@@ -770,7 +770,7 @@ pub fn Engine::add_fact(
 /// and executes custom lattice joins and all budget pre-checks BEFORE mutating any table.
 priv struct FactBatchStager {
   touched_rids : Array[Int32]
-  rid_to_slot : Map[Int32, Int32]
+  rid_to_slot : Array[Int32]
   edb_seen : Array[StagedTable]
   pk_seen : Array[StagedTable]
   add_edb_cells : Array[Int32]
@@ -785,10 +785,10 @@ priv struct FactBatchStager {
 }
 
 ///|
-fn new_fact_batch_stager() -> FactBatchStager {
+fn new_fact_batch_stager(n_rels : Int32) -> FactBatchStager {
   {
     touched_rids: [],
-    rid_to_slot: Map([]),
+    rid_to_slot: Array::make(n_rels, -1),
     edb_seen: [],
     pk_seen: [],
     add_edb_cells: [],
@@ -809,33 +809,32 @@ fn FactBatchStager::get_slot(
   eng : Engine,
   rid : Int32,
 ) -> Int32 {
-  match self.rid_to_slot.get(rid) {
-    Some(slot) => slot
-    None => {
-      let slot = self.touched_rids.length()
-      self.rid_to_slot[rid] = slot
-      self.touched_rids.push(rid)
-      let tbl = eng.tables[rid]
-      let w = tbl.cols.length()
-      self.edb_seen.push({
-        rel_id: rid,
-        key_arity: w,
-        total_cols: w,
-        lat_kind: None,
-        data: [],
-        row_count: 0,
-        proofs: [],
-        slots: [],
-        mask: -1,
-      })
-      self.pk_seen.push(new_staged_table(tbl))
-      self.add_edb_cells.push(0)
-      self.add_edb_rows.push(0)
-      self.add_pks.push(0)
-      self.add_page_ext.push(0)
-      slot
-    }
+  let existing = self.rid_to_slot[rid]
+  if existing >= 0 {
+    return existing
   }
+  let slot = self.touched_rids.length()
+  self.rid_to_slot[rid] = slot
+  self.touched_rids.push(rid)
+  let tbl = eng.tables[rid]
+  let w = tbl.cols.length()
+  self.edb_seen.push({
+    rel_id: rid,
+    key_arity: w,
+    total_cols: w,
+    lat_kind: None,
+    data: [],
+    row_count: 0,
+    proofs: [],
+    slots: [],
+    mask: -1,
+  })
+  self.pk_seen.push(new_staged_table(tbl))
+  self.add_edb_cells.push(0)
+  self.add_edb_rows.push(0)
+  self.add_pks.push(0)
+  self.add_page_ext.push(0)
+  slot
 }
 
 ///|
@@ -1035,7 +1034,7 @@ fn FactBatchStager::commit(
 
   // Infallible commit over already-deduplicated novel EDB rows
   let ep = eng.next_epoch()
-  let dirty_strata : Map[Int32, Bool] = Map([])
+  let dirty_strata = Array::make(eng.strata.length(), false)
   for pair in self.novel_rows {
     let (rid, row) = pair
     let tbl = eng.tables[rid]
@@ -1113,7 +1112,11 @@ fn FactBatchStager::commit(
       dirty_strata[s] = true
     }
   }
-  dirty_strata.each((s, _) => eng.propagate_dirty_from_add(s))
+  for s = 0; s < dirty_strata.length(); s = s + 1 {
+    if dirty_strata[s] {
+      eng.propagate_dirty_from_add(s)
+    }
+  }
   self.added_count
 }
 
@@ -1130,7 +1133,7 @@ fn Engine::commit_fact_batch(
   if batch.length() == 0 {
     return 0
   }
-  let stager = new_fact_batch_stager()
+  let stager = new_fact_batch_stager(self.tables.length())
   for pair in batch {
     stager.stage_row(self, pair.0, pair.1, false)
   }

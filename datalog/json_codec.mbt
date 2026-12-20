@@ -1125,14 +1125,14 @@ fn decode_json_row_for_schema(
   let klen = sch.key_cols.length()
   let total_cols = klen + (if sch.lattice is Some(_) { 1 } else { 0 })
   if strict_keys {
-    let allowed : Map[String, Bool] = Map([])
+    let allowed : Map[String, Int32] = Map([])
     let names : Array[String] = Array(capacity=total_cols)
     for p in sch.key_cols {
-      allowed[p.0] = true
+      allowed[p.0] = 1
       names.push(p.0)
     }
     if sch.lattice is Some((vn, _)) {
-      allowed[vn] = true
+      allowed[vn] = 1
       names.push(vn)
     }
     let bad_keys : Array[String] = []
@@ -1332,17 +1332,25 @@ fn decode_json_key_to_values(
     }
     Object(obj) => {
       if strict_keys {
-        let allowed : Map[String, Bool] = Map([])
+        let allowed : Map[String, Int32] = Map([])
         let names : Array[String] = Array(capacity=klen)
         for p in sch.key_cols {
-          allowed[p.0] = true
+          allowed[p.0] = 1
           names.push(p.0)
         }
-        let bad_keys : Array[String] = []
-        obj.each((k, _) => if !allowed.contains(k) { bad_keys.push(k) })
-        if bad_keys.length() > 0 {
-          bad_keys.sort_by((a, b) => a.lexical_compare(b))
-          let bk = bad_keys[0]
+        let mut min_bad : String? = None
+        obj.each((k, _) => {
+          if !allowed.contains(k) {
+            match min_bad {
+              None => min_bad = Some(k)
+              Some(cur) =>
+                if k.lexical_compare(cur) < 0 {
+                  min_bad = Some(k)
+                }
+            }
+          }
+        })
+        if min_bad is Some(bk) {
           let hint = match sch.lattice {
             Some((vn, _)) if bk == vn =>
               Some(
@@ -1381,4 +1389,24 @@ fn decode_json_key_to_values(
         "expected JSON array or object for primary key of `\{sch.name}`",
       )
   }
+}
+
+///|
+/// Lexicographically sorts a string array via `Array[Int32]::sort_by` so the
+/// core avoids monomorphizing `Array[String]::sort_by` and `Array::makei[String]`.
+fn sort_strings_lex(keys : Array[String]) -> Array[String] {
+  let n = keys.length()
+  if n <= 1 {
+    return keys
+  }
+  let idx : Array[Int32] = Array(capacity=n)
+  for i = 0; i < n; i = i + 1 {
+    idx.push(i)
+  }
+  idx.sort_by((a, b) => keys[a].lexical_compare(keys[b]))
+  let out : Array[String] = Array(capacity=n)
+  for i = 0; i < n; i = i + 1 {
+    out.push(keys[idx[i]])
+  }
+  out
 }

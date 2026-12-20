@@ -5,6 +5,144 @@ priv enum EvalOutcome {
 }
 
 ///|
+/// Registry of user-defined custom lattices backed by `Map[String, Int32]` +
+/// `Array[LatticeOps]` (avoiding `Map[String, LatticeOps]` monomorphization).
+priv struct CustomLatticeRegistry {
+  idx : Map[String, Int32]
+  ops : Array[LatticeOps]
+}
+
+///|
+fn CustomLatticeRegistry::new() -> CustomLatticeRegistry {
+  { idx: Map([]), ops: [] }
+}
+
+///|
+fn CustomLatticeRegistry::contains(
+  self : CustomLatticeRegistry,
+  name : String,
+) -> Bool {
+  self.idx.contains(name)
+}
+
+///|
+fn CustomLatticeRegistry::get(
+  self : CustomLatticeRegistry,
+  name : String,
+) -> LatticeOps? {
+  match self.idx.get(name) {
+    Some(i) => Some(self.ops[i])
+    None => None
+  }
+}
+
+///|
+fn CustomLatticeRegistry::set(
+  self : CustomLatticeRegistry,
+  name : String,
+  ops : LatticeOps,
+) -> Unit {
+  match self.idx.get(name) {
+    Some(i) => self.ops[i] = ops
+    None => {
+      let i = self.ops.length()
+      self.ops.push(ops)
+      self.idx[name] = i
+    }
+  }
+}
+
+///|
+fn CustomLatticeRegistry::clone(
+  self : CustomLatticeRegistry,
+) -> CustomLatticeRegistry {
+  let idx : Map[String, Int32] = Map([])
+  self.idx.each((k, v) => idx[k] = v)
+  { idx, ops: self.ops.copy() }
+}
+
+///|
+fn CustomLatticeRegistry::each_name(
+  self : CustomLatticeRegistry,
+  f : (String) -> Unit,
+) -> Unit {
+  self.idx.each((k, _) => f(k))
+}
+
+///|
+priv struct CustomFnEntry {
+  arity : Int32
+  is_monotone : Bool
+  func : (ArrayView[Value]) -> Value raise DatalogError
+}
+
+///|
+/// Registry of user-defined scalar/predicate functions backed by
+/// `Map[String, Int32]` + `Array[CustomFnEntry]`.
+priv struct CustomFnRegistry {
+  idx : Map[String, Int32]
+  entries : Array[CustomFnEntry]
+}
+
+///|
+fn CustomFnRegistry::new() -> CustomFnRegistry {
+  { idx: Map([]), entries: [] }
+}
+
+///|
+fn CustomFnRegistry::contains(self : CustomFnRegistry, name : String) -> Bool {
+  self.idx.contains(name)
+}
+
+///|
+fn CustomFnRegistry::get(
+  self : CustomFnRegistry,
+  name : String,
+) -> CustomFnEntry? {
+  match self.idx.get(name) {
+    Some(i) => Some(self.entries[i])
+    None => None
+  }
+}
+
+///|
+fn CustomFnRegistry::set(
+  self : CustomFnRegistry,
+  name : String,
+  arity : Int32,
+  is_monotone : Bool,
+  func : (ArrayView[Value]) -> Value raise DatalogError,
+) -> Unit {
+  let entry : CustomFnEntry = { arity, is_monotone, func }
+  match self.idx.get(name) {
+    Some(i) => self.entries[i] = entry
+    None => {
+      let i = self.entries.length()
+      self.entries.push(entry)
+      self.idx[name] = i
+    }
+  }
+}
+
+///|
+fn CustomFnRegistry::clone(self : CustomFnRegistry) -> CustomFnRegistry {
+  let idx : Map[String, Int32] = Map([])
+  self.idx.each((k, v) => idx[k] = v)
+  { idx, entries: self.entries.copy() }
+}
+
+///|
+fn CustomFnRegistry::each_meta(
+  self : CustomFnRegistry,
+  f : (String, Int32, Bool) -> Unit,
+) -> Unit {
+  self.idx.each((k, i) => {
+    let e = self.entries[i]
+    f(k, e.arity, e.is_monotone)
+  })
+}
+
+///|
 /// Per-branch soft-capped flat open-addressing deduplication set for `PlanOp::DedupCut`.
 ///
 /// Uses generation stamping (`gens[slot] == gen`) so top-level branch resets are O(1),
@@ -437,7 +575,7 @@ fn eval_agg_fold_group(
       for i = 0; i < cnt; i = i + 1 {
         vals.push(col.get(tids[i]))
       }
-      vals.sort_by((a, b) => a.0.compare(b.0))
+      sort_valids_u32(vals)
       let mut distinct = 1
       let mut prev = vals[0]
       for i = 1; i < cnt; i = i + 1 {
@@ -458,18 +596,8 @@ fn eval_agg_fold_group(
       for i = 0; i < cnt; i = i + 1 {
         vals.push(col.get(tids[i]))
       }
-      vals.sort_by((a, b) => a.0.compare(b.0))
-      let dedup : Array[ValId] = Array(capacity=cnt)
-      let mut prev = vals[0]
-      dedup.push(prev)
-      for i = 1; i < cnt; i = i + 1 {
-        let cur = vals[i]
-        if cur != prev {
-          dedup.push(cur)
-          prev = cur
-        }
-      }
-      (Val(vt.intern_sorted_set(dedup)), cnt)
+      sort_dedup_valids_inplace(vals)
+      (Val(vt.intern_sorted_set(vals)), cnt)
     }
     Sum => {
       let col = tbl.cols.unsafe_get(col_idx)
@@ -489,7 +617,7 @@ fn eval_agg_fold_group(
         return (Val(vt.intern_int(acc.to_i64())), cnt)
       }
       // Sort by canonical logical primary-key order before Float left-fold / mixed check
-      let memo : Map[Int32, Array[ValId]] = Map([])
+      let memo = SetSortMemo::new()
       tids.sort_by((a, b) => tbl.compare_keys(vt, a, b, memo))
       let ft = col.get(tids[0]).tag()
       if ft == TAG_FLOAT {
@@ -526,7 +654,7 @@ fn eval_agg_fold_group(
         }
         return (Val(vt.intern_int(best)), cnt)
       }
-      let memo : Map[Int32, Array[ValId]] = Map([])
+      let memo = SetSortMemo::new()
       tids.sort_by((a, b) => tbl.compare_keys(vt, a, b, memo))
       let first = col.get(tids[0])
       if first.tag() == TAG_FLOAT {
@@ -649,10 +777,7 @@ fn eval_compiled_expr(
   expr : CompiledExpr,
   regs : FixedArray[ValId],
   vt : ValTable,
-  custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ],
+  custom_fns : CustomFnRegistry,
 ) -> EvalOutcome raise DatalogError {
   match expr {
     Const(vid) => Val(vid)
@@ -856,10 +981,7 @@ fn eval_builtin_or_custom_call(
   name : String,
   args : FixedArray[ValId],
   vt : ValTable,
-  custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ],
+  custom_fns : CustomFnRegistry,
 ) -> EvalOutcome raise DatalogError {
   match name {
     "iv" =>
@@ -1326,12 +1448,12 @@ fn eval_builtin_or_custom_call(
       }
     _ =>
       match custom_fns.get(name) {
-        Some((_, _, f)) => {
+        Some(entry) => {
           let pub_args : Array[Value] = Array(capacity=args.length())
           for i = 0; i < args.length(); i = i + 1 {
             pub_args.push(vt.materialize_checked(args.unsafe_get(i)))
           }
-          Val(vt.intern_value(f(pub_args)))
+          Val(vt.intern_value((entry.func)(pub_args)))
         }
         None =>
           raise DatalogError::make(
@@ -1406,7 +1528,7 @@ fn lattice_join_vid(
   a : ValId,
   b : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
 ) -> ValId raise DatalogError {
   if a == b {
     return a
@@ -1464,7 +1586,7 @@ fn lattice_leq_vid(
   a : ValId,
   b : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
 ) -> Bool raise DatalogError {
   if a == b {
     return true
@@ -1497,7 +1619,7 @@ fn lattice_widen_vid(
   old : ValId,
   joined : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
   widen_thresholds : FixedArray[Int64],
 ) -> ValId raise DatalogError {
   match kind {
@@ -1540,7 +1662,7 @@ fn lattice_narrow_vid(
   old : ValId,
   rhs : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
 ) -> ValId raise DatalogError {
   match kind {
     Interval => vt.interval_narrow(old, rhs)

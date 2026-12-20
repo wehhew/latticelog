@@ -40,13 +40,13 @@ pub fn validate_program_with(
     if lname.length() == 0 {
       raise DatalogError::type_mismatch("custom lattice name must not be empty")
     }
-    if is_builtin_lattice_name(lname) || env.custom_lattices.contains(lname) {
+    if is_builtin_lattice_name(lname) || env.has_lattice(lname) {
       raise DatalogError::make(
         DuplicateDeclaration,
         "lattice `\{lname}` is already registered or built-in",
       )
     }
-    env.custom_lattices[lname] = true
+    env.add_lattice(lname)
   }
   for entry in custom_fns {
     let (fname, arity, is_monotone) = entry
@@ -60,13 +60,13 @@ pub fn validate_program_with(
         "function `\{fname}` arity must be non-negative",
       )
     }
-    if lookup_builtin_arity(fname) is Some(_) || env.custom_fns.contains(fname) {
+    if lookup_builtin_arity(fname) is Some(_) || env.has_fn(fname) {
       raise DatalogError::make(
         DuplicateDeclaration,
         "function `\{fname}` conflicts with an existing function or relation",
       )
     }
-    env.custom_fns[fname] = (arity, is_monotone)
+    env.add_fn(fname, arity, is_monotone)
   }
   let ast = parse_program(source.to_owned())
   let checked = check_program(ast, [], [], env)

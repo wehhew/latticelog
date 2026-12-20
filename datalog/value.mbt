@@ -795,6 +795,114 @@ fn ValTable::intern_sorted_set(
 }
 
 ///|
+/// Sorts `ids` in-place in ascending unsigned `UInt32` (`ValId.0`) order.
+/// Uses insertion sort for small slices (`<= 16`) and iterative bottom-up
+/// heapsort for larger slices (worst-case O(n log n), O(1) space, zero recursion).
+fn sort_valids_u32(ids : Array[ValId]) -> Unit {
+  let n = ids.length()
+  if n <= 1 {
+    return
+  }
+  if n <= 16 {
+    for i = 1; i < n; i = i + 1 {
+      let key = ids.unsafe_get(i)
+      let mut j = i - 1
+      while j >= 0 && ids.unsafe_get(j).0 > key.0 {
+        ids.unsafe_set(j + 1, ids.unsafe_get(j))
+        j -= 1
+      }
+      ids.unsafe_set(j + 1, key)
+    }
+    return
+  }
+  // Build max-heap
+  let mut start = (n - 2) >> 1
+  while start >= 0 {
+    let mut root = start
+    let val = ids.unsafe_get(root)
+    while true {
+      let left = (root << 1) + 1
+      if left >= n {
+        break
+      }
+      let right = left + 1
+      let mut best = left
+      let mut best_v = ids.unsafe_get(left)
+      if right < n {
+        let rv = ids.unsafe_get(right)
+        if rv.0 > best_v.0 {
+          best = right
+          best_v = rv
+        }
+      }
+      if best_v.0 > val.0 {
+        ids.unsafe_set(root, best_v)
+        root = best
+      } else {
+        break
+      }
+    }
+    ids.unsafe_set(root, val)
+    start -= 1
+  }
+  // Extract max repeatedly
+  let mut end = n - 1
+  while end > 0 {
+    let top = ids.unsafe_get(0)
+    let val = ids.unsafe_get(end)
+    ids.unsafe_set(end, top)
+    let mut root = 0
+    while true {
+      let left = (root << 1) + 1
+      if left >= end {
+        break
+      }
+      let right = left + 1
+      let mut best = left
+      let mut best_v = ids.unsafe_get(left)
+      if right < end {
+        let rv = ids.unsafe_get(right)
+        if rv.0 > best_v.0 {
+          best = right
+          best_v = rv
+        }
+      }
+      if best_v.0 > val.0 {
+        ids.unsafe_set(root, best_v)
+        root = best
+      } else {
+        break
+      }
+    }
+    ids.unsafe_set(root, val)
+    end -= 1
+  }
+}
+
+///|
+/// Sorts `ids` in ascending unsigned `UInt32` order and deduplicates in-place.
+fn sort_dedup_valids_inplace(ids : Array[ValId]) -> Unit {
+  let n = ids.length()
+  if n <= 1 {
+    return
+  }
+  sort_valids_u32(ids)
+  let mut w = 1
+  for i = 1; i < n; i = i + 1 {
+    let x = ids.unsafe_get(i)
+    if x != ids.unsafe_get(w - 1) {
+      if w != i {
+        ids.unsafe_set(w, x)
+      }
+      w += 1
+    }
+  }
+  while ids.length() > w {
+    ignore(ids.pop())
+  }
+}
+
+///|
 /// Interns an arbitrary `ArrayView[ValId]` as a canonical deduplicated set.
 fn ValTable::intern_set(
   self : ValTable,
@@ -807,14 +915,8 @@ fn ValTable::intern_set(
   for x in raw {
     buf.push(x)
   }
-  buf.sort_by(fn(a, b) { a.0.compare(b.0) })
-  let dedup : Array[ValId] = Array(capacity=buf.length())
-  for x in buf {
-    if dedup.length() == 0 || dedup[dedup.length() - 1] != x {
-      dedup.push(x)
-    }
-  }
-  self.intern_sorted_set(dedup)
+  sort_dedup_valids_inplace(buf)
+  self.intern_sorted_set(buf)
 }
 
 ///|
@@ -1086,14 +1188,8 @@ fn ValTable::lookup_value_depth(
       if !all_found {
         return None
       }
-      ids.sort_by((a, b) => a.0.compare(b.0))
-      let dedup : Array[ValId] = Array(capacity=ids.length())
-      for x in ids {
-        if dedup.length() == 0 || dedup[dedup.length() - 1] != x {
-          dedup.push(x)
-        }
-      }
-      let h = hash_valid_slice(dedup)
+      sort_dedup_valids_inplace(ids)
+      let h = hash_valid_slice(ids)
       let mask = self.set_mask
       let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
       while true {
@@ -1101,7 +1197,7 @@ fn ValTable::lookup_value_depth(
         if id == -1 {
           return None
         }
-        if self.set_equals_slice(id, dedup) {
+        if self.set_equals_slice(id, ids) {
           return Some(make_valid(TAG_SET, id))
         }
         pos = (pos + 1) & mask

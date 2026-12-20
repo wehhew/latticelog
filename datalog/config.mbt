@@ -20,13 +20,14 @@ fn normalize_widen_thresholds(ts : ArrayView[Int64]) -> FixedArray[Int64] {
   if ts.length() == 0 {
     return []
   }
-  let buf : Array[Int64] = Array(capacity=ts.length())
-  for x in ts {
-    buf.push(x)
+  let idx : Array[Int32] = Array(capacity=ts.length())
+  for i = 0; i < ts.length(); i = i + 1 {
+    idx.push(i)
   }
-  buf.sort_by((a, b) => a.compare(b))
-  let dedup : Array[Int64] = Array(capacity=buf.length())
-  for x in buf {
+  idx.sort_by((a, b) => ts[a].compare(ts[b]))
+  let dedup : Array[Int64] = Array(capacity=ts.length())
+  for k in idx {
+    let x = ts[k]
     if dedup.length() == 0 || dedup[dedup.length() - 1] != x {
       dedup.push(x)
     }

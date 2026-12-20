@@ -321,24 +321,11 @@ priv struct IndexSpec {
 /// `LatTable` full-key+val signatures subsumed by `pk_slots`.
 priv struct IndexRegistry {
   per_rel : Array[Array[IndexSpec]]
-  sig_map : Map[(Int32, String), Int32]
 }
 
 ///|
 fn new_index_registry(n_rels : Int32) -> IndexRegistry {
-  { per_rel: Array::makei(n_rels, _ => []), sig_map: Map([]), }
-}
-
-///|
-fn format_col_sig(cols : Array[Int32]) -> String {
-  let buf = StringBuilder()
-  for i = 0; i < cols.length(); i = i + 1 {
-    if i > 0 {
-      buf.write_char(',')
-    }
-    buf.write_string(cols[i].to_string())
-  }
-  buf.to_string()
+  { per_rel: Array::makei(n_rels, _ => []) }
 }
 
 ///|
@@ -365,7 +352,7 @@ fn IndexRegistry::register(
   if sorted.length() == 0 {
     return -1
   }
-  sorted.sort()
+  sorted.sort_by((a, b) => a.compare(b))
   let dedup : Array[Int32] = []
   for c in sorted {
     if dedup.length() == 0 || dedup[dedup.length() - 1] != c {
@@ -385,29 +372,36 @@ fn IndexRegistry::register(
   if keys_bound == key_arity {
     return -1
   }
-  let sig = format_col_sig(dedup)
-  match self.sig_map.get((schema.id, sig)) {
-    Some(existing) => {
-      if track_counts {
-        self.per_rel[schema.id][existing].track_counts = true
-      }
-      existing
-    }
-    None => {
-      let cols_arr = FixedArray::make(dedup.length(), 0)
+  let existing_list = self.per_rel[schema.id]
+  for existing = 0; existing < existing_list.length(); existing = existing + 1 {
+    let spec = existing_list[existing]
+    if spec.cols.length() == dedup.length() {
+      let mut same = true
       for i = 0; i < dedup.length(); i = i + 1 {
-        cols_arr.unsafe_set(i, dedup[i])
+        if spec.cols.unsafe_get(i) != dedup[i] {
+          same = false
+          break
+        }
       }
-      let idx_id = self.per_rel[schema.id].length()
-      self.per_rel[schema.id].push({
-        cols: cols_arr,
-        includes_val_col: includes_val,
-        track_counts,
-      })
-      self.sig_map[(schema.id, sig)] = idx_id
-      idx_id
+      if same {
+        if track_counts {
+          spec.track_counts = true
+        }
+        return existing
+      }
     }
   }
+  let cols_arr = FixedArray::make(dedup.length(), 0)
+  for i = 0; i < dedup.length(); i = i + 1 {
+    cols_arr.unsafe_set(i, dedup[i])
+  }
+  let idx_id = existing_list.length()
+  existing_list.push({
+    cols: cols_arr,
+    includes_val_col: includes_val,
+    track_counts,
+  })
+  idx_id
 }
 
 ///|
