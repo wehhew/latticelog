@@ -94,17 +94,7 @@ pub fn Engine::load_program(
   let batch_edb_seen : Array[StagedTable] = Array::makei(new_rel_count, rid => {
     let sch = checked.schemas[rid]
     let w = sch.key_cols.length() + (if sch.lattice is Some(_) { 1 } else { 0 })
-    {
-      rel_id: rid,
-      key_arity: w,
-      total_cols: w,
-      lat_kind: None,
-      data: [],
-      row_count: 0,
-      proofs: [],
-      slots: [],
-      mask: -1,
-    }
+    new_staged_table_raw(rid, w, w, None)
   })
   let batch_pk_seen : Array[StagedTable] = Array::makei(new_rel_count, rid => {
     let sch = checked.schemas[rid]
@@ -114,17 +104,7 @@ pub fn Engine::load_program(
       Some((_, k)) => Some(k)
       None => None
     }
-    {
-      rel_id: rid,
-      key_arity: klen,
-      total_cols: w,
-      lat_kind: lk,
-      data: [],
-      row_count: 0,
-      proofs: [],
-      slots: [],
-      mask: -1,
-    }
+    new_staged_table_raw(rid, klen, w, lk)
   })
 
   for pair in eval_facts {
@@ -519,78 +499,8 @@ pub fn Engine::load_program(
       }
       if tbl.edb is None ||
         (!self.strata[s].needs_recompute && !self.stratum_has_widen[s]) {
-        match tbl.lat_kind {
-          None =>
-            if tbl.pk_lookup_vals(row) < 0 {
-              let pid = if tbl.has_proofs {
-                self.alloc_edb_proof_unchecked(
-                  rid,
-                  row,
-                  tbl.key_arity,
-                  false,
-                  ep,
-                )
-              } else {
-                -1
-              }
-              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
-              self.total_facts += 1
-              edb_novel = true
-            }
-          Some(lk) => {
-            let existing_tid = tbl.pk_lookup_vals(row)
-            if existing_tid < 0 {
-              let pid = if tbl.has_proofs {
-                self.alloc_edb_proof_unchecked(
-                  rid,
-                  row,
-                  tbl.key_arity,
-                  true,
-                  ep,
-                )
-              } else {
-                -1
-              }
-              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
-              self.total_facts += 1
-            } else {
-              let klen = tbl.key_arity
-              let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
-              let cand = row[klen]
-              let merged = lattice_join_vid(
-                lk,
-                old_v,
-                cand,
-                self.vt,
-                self.custom_lattices,
-              )
-              if merged != old_v {
-                let new_pid = if tbl.has_proofs {
-                  let old_pid = tbl.proofs.get(existing_tid)
-                  let edb_pid = self.alloc_edb_proof_unchecked(
-                    rid, row, klen, true, ep,
-                  )
-                  if merged == cand {
-                    self.proofs.dead_hint += 1
-                    edb_pid
-                  } else {
-                    self.proofs.alloc_unchecked(
-                      LatticeJoin(
-                        rel_id=rid,
-                        key=snap_key_slice(row, klen),
-                        val=merged,
-                        prev_id=old_pid,
-                        contrib_id=edb_pid,
-                      ),
-                    )
-                  }
-                } else {
-                  -1
-                }
-                tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
-              }
-            }
-          }
+        if self.insert_or_join_live_edb_row(rid, row, ep, prechecked=true) {
+          edb_novel = true
         }
       }
       if edb_novel {
@@ -648,14 +558,16 @@ pub fn Engine::add_fact(
   let will_live = tbl.edb is None ||
     (!self.strata[s].needs_recompute && !self.stratum_has_widen[s])
 
+  let mut existing_tid = -1
+  let mut old_v = val_bottom
   let mut pre_joined : ValId? = None
   let mut need_new_live_row = false
   if will_live {
-    let existing_tid = tbl.pk_lookup_vals(row)
+    existing_tid = tbl.pk_lookup_vals(row)
     if existing_tid < 0 {
       need_new_live_row = true
     } else if tbl.lat_kind is Some(lk) {
-      let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
+      old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
       pre_joined = Some(
         lattice_join_vid(
           lk,
@@ -693,8 +605,6 @@ pub fn Engine::add_fact(
       need_proofs = 1
     }
   } else if pre_joined is Some(merged) && tbl.has_proofs {
-    let existing_tid = tbl.pk_lookup_vals(row)
-    let old_v = tbl.cols.unsafe_get(tbl.key_arity).get(existing_tid)
     if merged != old_v {
       need_proofs = if merged == row[tbl.key_arity] { 1 } else { 2 }
     }
@@ -730,27 +640,20 @@ pub fn Engine::add_fact(
       ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
       self.total_facts += 1
     } else if pre_joined is Some(merged) {
-      let existing_tid = tbl.pk_lookup_vals(row)
       let klen = tbl.key_arity
-      let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
       if merged != old_v {
         let new_pid = if tbl.has_proofs {
           let old_pid = tbl.proofs.get(existing_tid)
           let edb_pid = self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
-          if merged == row[klen] {
-            self.proofs.dead_hint += 1
-            edb_pid
-          } else {
-            self.proofs.alloc_unchecked(
-              LatticeJoin(
-                rel_id=rid,
-                key=snap_key_slice(row, klen),
-                val=merged,
-                prev_id=old_pid,
-                contrib_id=edb_pid,
-              ),
-            )
-          }
+          self.alloc_join_proof_unchecked(
+            rid,
+            row,
+            klen,
+            merged,
+            row[klen],
+            old_pid,
+            edb_pid,
+          )
         } else {
           -1
         }
@@ -818,17 +721,7 @@ fn FactBatchStager::get_slot(
   self.touched_rids.push(rid)
   let tbl = eng.tables[rid]
   let w = tbl.cols.length()
-  self.edb_seen.push({
-    rel_id: rid,
-    key_arity: w,
-    total_cols: w,
-    lat_kind: None,
-    data: [],
-    row_count: 0,
-    proofs: [],
-    slots: [],
-    mask: -1,
-  })
+  self.edb_seen.push(new_staged_table_raw(rid, w, w, None))
   self.pk_seen.push(new_staged_table(tbl))
   self.add_edb_cells.push(0)
   self.add_edb_rows.push(0)
@@ -1046,66 +939,8 @@ fn FactBatchStager::commit(
     }
     if tbl.edb is None ||
       (!eng.strata[s].needs_recompute && !eng.stratum_has_widen[s]) {
-      match tbl.lat_kind {
-        None =>
-          if tbl.pk_lookup_vals(row) < 0 {
-            let pid = if tbl.has_proofs {
-              eng.alloc_edb_proof_unchecked(rid, row, tbl.key_arity, false, ep)
-            } else {
-              -1
-            }
-            ignore(tbl.insert_new_row(row, ep, pid, eng.vt, eng.idx_budget))
-            eng.total_facts += 1
-            edb_novel = true
-          }
-        Some(lk) => {
-          let existing_tid = tbl.pk_lookup_vals(row)
-          let klen = tbl.key_arity
-          if existing_tid < 0 {
-            let pid = if tbl.has_proofs {
-              eng.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
-            } else {
-              -1
-            }
-            ignore(tbl.insert_new_row(row, ep, pid, eng.vt, eng.idx_budget))
-            eng.total_facts += 1
-          } else {
-            let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
-            let cand = row[klen]
-            let merged = lattice_join_vid(
-              lk,
-              old_v,
-              cand,
-              eng.vt,
-              eng.custom_lattices,
-            )
-            if merged != old_v {
-              let new_pid = if tbl.has_proofs {
-                let old_pid = tbl.proofs.get(existing_tid)
-                let edb_pid = eng.alloc_edb_proof_unchecked(
-                  rid, row, klen, true, ep,
-                )
-                if merged == cand {
-                  eng.proofs.dead_hint += 1
-                  edb_pid
-                } else {
-                  eng.proofs.alloc_unchecked(
-                    LatticeJoin(
-                      rel_id=rid,
-                      key=snap_key_slice(row, klen),
-                      val=merged,
-                      prev_id=old_pid,
-                      contrib_id=edb_pid,
-                    ),
-                  )
-                }
-              } else {
-                -1
-              }
-              tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
-            }
-          }
-        }
+      if eng.insert_or_join_live_edb_row(rid, row, ep, prechecked=true) {
+        edb_novel = true
       }
     }
     if edb_novel {

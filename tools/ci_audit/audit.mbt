@@ -60,13 +60,10 @@ const AUDIT_RULES_DSL : String =
   #|ForbiddenPublishSubstr(".zip", "archive_artifact").
   #|
   #|rel AllowedLayerException(src: Str, dst: Str, reason: Str).
-  #|AllowedLayerException("provenance.mbt", "json_bridge.mbt", "export_proof_dag_json reuses encode_value_json").
   #|
   #|rel AllowedFileCycle(a: Str, b: Str, reason: Str).
   #|AllowedFileCycle("index.mbt", "table.mbt", "Table stores FlatHashIndex and FlatHashIndex probes Table").
   #|AllowedFileCycle("engine.mbt", "provenance.mbt", "Engine writes and exports ProofArena").
-  #|AllowedFileCycle("engine.mbt", "json_bridge.mbt", "Engine JSON bridge methods live in json_bridge.mbt").
-  #|AllowedFileCycle("json_bridge.mbt", "provenance.mbt", "3-cycle via engine -> provenance -> json_bridge -> engine").
   #|
   #|// =========================================================================
   #|// Group 1: Package Dependencies & Publish Purity (BLOCKING)

@@ -143,28 +143,42 @@ fn ProofArena::clone(self : ProofArena) -> ProofArena {
 }
 
 ///|
-fn push_proof_children(node : ProofNode, stack : Array[Int32]) -> Unit {
+fn ProofArena::update_next_gc_at(
+  self : ProofArena,
+  live_count : Int32,
+) -> Unit {
+  self.dead_hint = 0
+  let doubled = live_count * 2
+  self.next_gc_at = if doubled > PROOF_GC_MIN_THRESHOLD && doubled > live_count {
+    doubled
+  } else {
+    PROOF_GC_MIN_THRESHOLD
+  }
+}
+
+///|
+fn for_each_proof_child(node : ProofNode, f : (Int32) -> Unit) -> Unit {
   match node {
     EdbFact(_) | NegatedAbsence(_) => ()
     RuleDerivation(premises~, negations~, ..) => {
       for i = 0; i < premises.length(); i = i + 1 {
-        stack.push(premises.unsafe_get(i))
+        f(premises.unsafe_get(i))
       }
       for i = 0; i < negations.length(); i = i + 1 {
-        stack.push(negations.unsafe_get(i))
+        f(negations.unsafe_get(i))
       }
     }
     LatticeJoin(prev_id~, contrib_id~, ..) => {
-      stack.push(prev_id)
-      stack.push(contrib_id)
+      f(prev_id)
+      f(contrib_id)
     }
     Widened(prev_id~, trigger_id~, ..) => {
-      stack.push(prev_id)
-      stack.push(trigger_id)
+      f(prev_id)
+      f(trigger_id)
     }
     Narrowed(prior_id~, rhs_id~, ..) => {
-      stack.push(prior_id)
-      stack.push(rhs_id)
+      f(prior_id)
+      f(rhs_id)
     }
   }
 }
@@ -266,6 +280,12 @@ fn count_surviving_proofs(
   }
   let alive = FixedArray::make(n, false)
   let stack : Array[Int32] = []
+  let push_root = fn(pid : Int32) -> Unit {
+    if pid >= 0 && pid < n && !alive.unsafe_get(pid) {
+      alive.unsafe_set(pid, true)
+      stack.push(pid)
+    }
+  }
   for rid = 0; rid < tables.length(); rid = rid + 1 {
     if rid < skip_rel.length() && skip_rel[rid] {
       continue
@@ -275,25 +295,14 @@ fn count_surviving_proofs(
       continue
     }
     for tid = 0; tid < tbl.len; tid = tid + 1 {
-      let pid = tbl.proofs.get(tid)
-      if pid >= 0 && pid < n && !alive.unsafe_get(pid) {
-        alive.unsafe_set(pid, true)
-        stack.push(pid)
-      }
+      push_root(tbl.proofs.get(tid))
     }
   }
   let mut live = 0
   while stack.length() > 0 {
     let cur = stack.pop().unwrap()
     live += 1
-    let children : Array[Int32] = []
-    push_proof_children(arena.nodes[cur], children)
-    for ch in children {
-      if ch >= 0 && ch < n && !alive.unsafe_get(ch) {
-        alive.unsafe_set(ch, true)
-        stack.push(ch)
-      }
-    }
+    for_each_proof_child(arena.nodes[cur], push_root)
   }
   live
 }
@@ -309,8 +318,7 @@ fn compact_proof_arena(
 ) -> Unit {
   let n = arena.nodes.length()
   if n == 0 {
-    arena.dead_hint = 0
-    arena.next_gc_at = PROOF_GC_MIN_THRESHOLD
+    arena.update_next_gc_at(0)
     return
   }
   let alive = FixedArray::make(n, false)
@@ -344,29 +352,7 @@ fn compact_proof_arena(
   }
   while stack.length() > 0 {
     let cur = stack.pop().unwrap()
-    match arena.nodes[cur] {
-      EdbFact(_) | NegatedAbsence(_) => ()
-      RuleDerivation(premises~, negations~, ..) => {
-        for i = 0; i < premises.length(); i = i + 1 {
-          push_root(premises.unsafe_get(i))
-        }
-        for i = 0; i < negations.length(); i = i + 1 {
-          push_root(negations.unsafe_get(i))
-        }
-      }
-      LatticeJoin(prev_id~, contrib_id~, ..) => {
-        push_root(prev_id)
-        push_root(contrib_id)
-      }
-      Widened(prev_id~, trigger_id~, ..) => {
-        push_root(prev_id)
-        push_root(trigger_id)
-      }
-      Narrowed(prior_id~, rhs_id~, ..) => {
-        push_root(prior_id)
-        push_root(rhs_id)
-      }
-    }
+    for_each_proof_child(arena.nodes[cur], push_root)
   }
 
   let remap = FixedArray::make(n, -1)
@@ -378,14 +364,7 @@ fn compact_proof_arena(
     }
   }
   if live_count == n {
-    arena.dead_hint = 0
-    let doubled = live_count * 2
-    arena.next_gc_at = if doubled > PROOF_GC_MIN_THRESHOLD &&
-      doubled > live_count {
-      doubled
-    } else {
-      PROOF_GC_MIN_THRESHOLD
-    }
+    arena.update_next_gc_at(live_count)
     return
   }
 
@@ -420,13 +399,7 @@ fn compact_proof_arena(
       }
     }
   }
-  arena.dead_hint = 0
-  let doubled = live_count * 2
-  arena.next_gc_at = if doubled > PROOF_GC_MIN_THRESHOLD && doubled > live_count {
-    doubled
-  } else {
-    PROOF_GC_MIN_THRESHOLD
-  }
+  arena.update_next_gc_at(live_count)
 }
 
 ///|
@@ -466,47 +439,17 @@ fn export_proof_dag_json(
   let work : Array[Int32] = [root_pid]
   visited.unsafe_set(root_pid, true)
 
+  let mark_work = fn(ch : Int32) -> Unit {
+    if !visited.unsafe_get(ch) {
+      visited.unsafe_set(ch, true)
+      work.push(ch)
+    }
+  }
+
   while work.length() > 0 {
     let pid = work.pop().unwrap()
     reachable.push(pid)
     match arena.nodes[pid] {
-      EdbFact(_) | NegatedAbsence(_) => ()
-      RuleDerivation(premises~, negations~, ..) => {
-        for i = 0; i < premises.length(); i = i + 1 {
-          let ch = premises.unsafe_get(i)
-          if !visited.unsafe_get(ch) {
-            visited.unsafe_set(ch, true)
-            work.push(ch)
-          }
-        }
-        for i = 0; i < negations.length(); i = i + 1 {
-          let ch = negations.unsafe_get(i)
-          if !visited.unsafe_get(ch) {
-            visited.unsafe_set(ch, true)
-            work.push(ch)
-          }
-        }
-      }
-      Widened(prev_id~, trigger_id~, ..) => {
-        if !visited.unsafe_get(prev_id) {
-          visited.unsafe_set(prev_id, true)
-          work.push(prev_id)
-        }
-        if !visited.unsafe_get(trigger_id) {
-          visited.unsafe_set(trigger_id, true)
-          work.push(trigger_id)
-        }
-      }
-      Narrowed(prior_id~, rhs_id~, ..) => {
-        if !visited.unsafe_get(prior_id) {
-          visited.unsafe_set(prior_id, true)
-          work.push(prior_id)
-        }
-        if !visited.unsafe_get(rhs_id) {
-          visited.unsafe_set(rhs_id, true)
-          work.push(rhs_id)
-        }
-      }
       LatticeJoin(rel_id=j_rel, key=j_key, prev_id~, contrib_id~, ..) => {
         // Iteratively flatten any nested LatticeJoin for the SAME (rel_id, key)
         // along BOTH `prev_id` and `contrib_id` spines (left-to-right order).
@@ -537,10 +480,7 @@ fn export_proof_dag_json(
             }
             _ => {
               inputs.push(cur)
-              if !visited.unsafe_get(cur) {
-                visited.unsafe_set(cur, true)
-                work.push(cur)
-              }
+              mark_work(cur)
             }
           }
         }
@@ -551,6 +491,7 @@ fn export_proof_dag_json(
         flat_join_pids.push(pid)
         flat_join_lists.push(inputs)
       }
+      other => for_each_proof_child(other, mark_work)
     }
   }
 
@@ -599,6 +540,13 @@ fn export_proof_dag_json(
     }
     Json::array(xs)
   }
+  let encode_local_ids = fn(ids : ArrayView[Int32]) -> Json {
+    let xs : Array[Json] = Array(capacity=ids.length())
+    for id in ids {
+      xs.push(Json::number(lookup_local(id).to_double()))
+    }
+    Json::array(xs)
+  }
 
   let nodes_obj : Map[String, Json] = Map([])
   for local_id = 0; local_id < reachable.length(); local_id = local_id + 1 {
@@ -638,20 +586,8 @@ fn export_proof_dag_json(
           head_obj["value"] = encode_vid(v)
         }
         obj["head"] = Json::object(head_obj)
-        let ps : Array[Json] = Array(capacity=premises.length())
-        for i = 0; i < premises.length(); i = i + 1 {
-          ps.push(
-            Json::number(lookup_local(premises.unsafe_get(i)).to_double()),
-          )
-        }
-        obj["premises"] = Json::array(ps)
-        let ns : Array[Json] = Array(capacity=negations.length())
-        for i = 0; i < negations.length(); i = i + 1 {
-          ns.push(
-            Json::number(lookup_local(negations.unsafe_get(i)).to_double()),
-          )
-        }
-        obj["negations"] = Json::array(ns)
+        obj["premises"] = encode_local_ids(premises)
+        obj["negations"] = encode_local_ids(negations)
         let aggs : Array[Json] = Array(capacity=aggregates.length())
         for i = 0; i < aggregates.length(); i = i + 1 {
           let a = aggregates.unsafe_get(i)
@@ -671,11 +607,7 @@ fn export_proof_dag_json(
         obj["key"] = encode_vids(key)
         obj["value"] = encode_vid(val)
         let raw_inputs = flat_join_lists[join_slot_by_local.unsafe_get(local_id)]
-        let ins : Array[Json] = Array(capacity=raw_inputs.length())
-        for ch in raw_inputs {
-          ins.push(Json::number(lookup_local(ch).to_double()))
-        }
-        obj["inputs"] = Json::array(ins)
+        obj["inputs"] = encode_local_ids(raw_inputs)
       }
       Widened(
         rel_id~,

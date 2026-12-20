@@ -51,18 +51,28 @@ priv struct StagedTable {
 }
 
 ///|
-fn new_staged_table(tbl : Table) -> StagedTable {
+fn new_staged_table_raw(
+  rel_id : Int32,
+  key_arity : Int32,
+  total_cols : Int32,
+  lat_kind : LatticeKind?,
+) -> StagedTable {
   {
-    rel_id: tbl.id,
-    key_arity: tbl.key_arity,
-    total_cols: tbl.cols.length(),
-    lat_kind: tbl.lat_kind,
+    rel_id,
+    key_arity,
+    total_cols,
+    lat_kind,
     data: [],
     row_count: 0,
     proofs: [],
     slots: [],
     mask: -1,
   }
+}
+
+///|
+fn new_staged_table(tbl : Table) -> StagedTable {
+  new_staged_table_raw(tbl.id, tbl.key_arity, tbl.cols.length(), tbl.lat_kind)
 }
 
 ///|
@@ -557,6 +567,133 @@ fn Engine::alloc_edb_proof_unchecked(
   let key = snap_key_slice(row, klen)
   let val : ValId? = if is_lat { Some(row[klen]) } else { None }
   self.proofs.alloc_unchecked(EdbFact(rel_id=rid, key~, val~, epoch=ep))
+}
+
+///|
+/// Allocates a `LatticeJoin` proof node (or replaces `prev_id` directly with
+/// `contrib_id` when `merged == cand`, bumping `dead_hint`).
+/// Caller MUST have reserved capacity via `ensure_proof_capacity` beforehand.
+fn Engine::alloc_join_proof_unchecked(
+  self : Engine,
+  rel_id : Int32,
+  row : ArrayView[ValId],
+  klen : Int32,
+  merged : ValId,
+  cand : ValId,
+  prev_id : Int32,
+  contrib_id : Int32,
+) -> Int32 {
+  if merged == cand {
+    self.proofs.dead_hint += 1
+    contrib_id
+  } else {
+    self.proofs.alloc_unchecked(
+      LatticeJoin(
+        rel_id~,
+        key=snap_key_slice(row, klen),
+        val=merged,
+        prev_id~,
+        contrib_id~,
+      ),
+    )
+  }
+}
+
+///|
+/// Releases an unconsumed staged proof slot and records it as dead for GC.
+fn Engine::mark_staged_dead_proof(
+  self : Engine,
+  st : StagedTable,
+  ri : Int32,
+) -> Unit {
+  st.proofs[ri] = -1
+  self.proofs.dead_hint += 1
+}
+
+///|
+/// Inserts or lattice-joins a live EDB row into `self.tables[rid]`.
+/// When `prechecked == true` (`load_program` Phase 4 / `FactBatchStager::commit`),
+/// all budgets and proof slots were pre-validated so no `max_facts` re-check or
+/// proof compaction runs here. When `prechecked == false` (`clear_and_reseed_stratum`),
+/// checks `max_facts` and obeys reserve-before-read BEFORE reading `tbl.proofs`.
+/// Returns `true` iff a novel non-lattice (`rel`) row was inserted.
+fn Engine::insert_or_join_live_edb_row(
+  self : Engine,
+  rid : Int32,
+  row : ArrayView[ValId],
+  ep : Int32,
+  prechecked~ : Bool = false,
+) -> Bool raise DatalogError {
+  let tbl = self.tables[rid]
+  let klen = tbl.key_arity
+  match tbl.lat_kind {
+    None =>
+      if tbl.pk_lookup_vals(row) < 0 {
+        if !prechecked && self.total_facts + 1 > self.config.max_facts {
+          raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+        }
+        let pid = if tbl.has_proofs {
+          if !prechecked {
+            self.ensure_proof_capacity(1, None)
+          }
+          self.alloc_edb_proof_unchecked(rid, row, klen, false, ep)
+        } else {
+          -1
+        }
+        ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
+        self.total_facts += 1
+        true
+      } else {
+        false
+      }
+    Some(lk) => {
+      let existing_tid = tbl.pk_lookup_vals(row)
+      if existing_tid < 0 {
+        if !prechecked && self.total_facts + 1 > self.config.max_facts {
+          raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+        }
+        let pid = if tbl.has_proofs {
+          if !prechecked {
+            self.ensure_proof_capacity(1, None)
+          }
+          self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
+        } else {
+          -1
+        }
+        ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
+        self.total_facts += 1
+      } else {
+        let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
+        let cand = row[klen]
+        let merged = lattice_join_vid(
+          lk,
+          old_v,
+          cand,
+          self.vt,
+          self.custom_lattices,
+        )
+        if merged != old_v {
+          let new_pid = if tbl.has_proofs {
+            if !prechecked {
+              let need = if merged == cand { 1 } else { 2 }
+              self.ensure_proof_capacity(need, None)
+            }
+            let old_pid = tbl.proofs.get(existing_tid)
+            let edb_pid = self.alloc_edb_proof_unchecked(
+              rid, row, klen, true, ep,
+            )
+            self.alloc_join_proof_unchecked(
+              rid, row, klen, merged, cand, old_pid, edb_pid,
+            )
+          } else {
+            -1
+          }
+          tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
+        }
+      }
+      false
+    }
+  }
 }
 
 ///|

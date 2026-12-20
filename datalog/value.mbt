@@ -259,10 +259,7 @@ fn new_val_table(
   let iv_hi : Array[Int64] = [0L]
   let iv_flags : Array[Byte] = [top_flags]
   let iv_slots = FixedArray::make(init_cap, -1)
-  let mut top_h = mix_u32(HASH_SEED, top_flags.to_uint())
-  top_h = mix_u64(top_h, 0UL)
-  top_h = mix_u64(top_h, 0UL)
-  top_h = finalize_hash(top_h)
+  let top_h = hash_iv(top_flags, 0L, 0L)
   iv_slots[(top_h & init_mask.reinterpret_as_uint()).reinterpret_as_int()] = 0
   {
     max_arena_cells,
@@ -421,20 +418,56 @@ fn ValTable::intern_bool(b : Bool) -> ValId {
 }
 
 ///|
-fn ValTable::rehash_str(self : ValTable) -> Unit raise DatalogError {
-  let new_cap = self.next_rehash_cap(self.str_mask)
-  let new_mask = new_cap - 1
-  let slots = FixedArray::make(new_cap, -1)
+fn vt_insert_slot(
+  slots : FixedArray[Int32],
+  mask : Int32,
+  h : UInt32,
+  id : Int32,
+) -> Unit {
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while slots[pos] != -1 {
+    pos = (pos + 1) & mask
+  }
+  slots[pos] = id
+}
+
+///|
+fn hash_iv(flags : Byte, lo_v : Int64, hi_v : Int64) -> UInt32 {
+  let mut h = mix_u32(HASH_SEED, flags.to_uint())
+  h = mix_u64(h, lo_v.reinterpret_as_uint64())
+  h = mix_u64(h, hi_v.reinterpret_as_uint64())
+  finalize_hash(h)
+}
+
+///|
+fn ValTable::rebuild_str_slots(self : ValTable, cap : Int32) -> Unit {
+  let mask = cap - 1
+  let slots = FixedArray::make(cap, -1)
   for id = 0; id < self.strings.length(); id = id + 1 {
-    let h = hash_str_utf16(self.strings[id])
-    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
-    while slots[pos] != -1 {
-      pos = (pos + 1) & new_mask
-    }
-    slots[pos] = id
+    vt_insert_slot(slots, mask, hash_str_utf16(self.strings[id]), id)
   }
   self.str_slots = slots
-  self.str_mask = new_mask
+  self.str_mask = mask
+}
+
+///|
+fn ValTable::rehash_str(self : ValTable) -> Unit raise DatalogError {
+  self.rebuild_str_slots(self.next_rehash_cap(self.str_mask))
+}
+
+///|
+fn ValTable::find_str_view_slot(self : ValTable, sv : StringView) -> Int32 {
+  let h = hash_str_view_utf16(sv)
+  let mask = self.str_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.str_slots[pos]
+    if id == -1 || sv.equal_to_string(self.strings[id]) {
+      return pos
+    }
+    pos = (pos + 1) & mask
+  }
+  0
 }
 
 ///|
@@ -443,28 +476,20 @@ fn ValTable::intern_str_view(
   self : ValTable,
   sv : StringView,
 ) -> ValId raise DatalogError {
-  let h = hash_str_view_utf16(sv)
-  let mask = self.str_mask
-  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-  while true {
-    let id = self.str_slots[pos]
-    if id == -1 {
-      let idx = self.strings.length()
-      self.check_pool_idx(idx)
-      self.check_and_charge(1, sv.length())
-      self.strings.push(sv.to_owned())
-      self.str_slots[pos] = idx
-      if need_rehash(idx + 1, self.str_mask) {
-        self.rehash_str()
-      }
-      return make_valid(TAG_STR, idx)
-    }
-    if sv.equal_to_string(self.strings[id]) {
-      return make_valid(TAG_STR, id)
-    }
-    pos = (pos + 1) & mask
+  let pos = self.find_str_view_slot(sv)
+  let id = self.str_slots[pos]
+  if id != -1 {
+    return make_valid(TAG_STR, id)
   }
-  val_bottom
+  let idx = self.strings.length()
+  self.check_pool_idx(idx)
+  self.check_and_charge(1, sv.length())
+  self.strings.push(sv.to_owned())
+  self.str_slots[pos] = idx
+  if need_rehash(idx + 1, self.str_mask) {
+    self.rehash_str()
+  }
+  make_valid(TAG_STR, idx)
 }
 
 ///|
@@ -553,22 +578,37 @@ fn ValTable::concat_str(
 }
 
 ///|
-fn ValTable::rehash_i64(self : ValTable) -> Unit raise DatalogError {
-  let new_cap = self.next_rehash_cap(self.i64_mask)
-  let new_mask = new_cap - 1
-  let slots = FixedArray::make(new_cap, -1)
+fn ValTable::rebuild_i64_slots(self : ValTable, cap : Int32) -> Unit {
+  let mask = cap - 1
+  let slots = FixedArray::make(cap, -1)
   for id = 0; id < self.int64s.length(); id = id + 1 {
     let h = finalize_hash(
       mix_u64(HASH_SEED, self.int64s[id].reinterpret_as_uint64()),
     )
-    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
-    while slots[pos] != -1 {
-      pos = (pos + 1) & new_mask
-    }
-    slots[pos] = id
+    vt_insert_slot(slots, mask, h, id)
   }
   self.i64_slots = slots
-  self.i64_mask = new_mask
+  self.i64_mask = mask
+}
+
+///|
+fn ValTable::rehash_i64(self : ValTable) -> Unit raise DatalogError {
+  self.rebuild_i64_slots(self.next_rehash_cap(self.i64_mask))
+}
+
+///|
+fn ValTable::find_i64_slot(self : ValTable, v : Int64) -> Int32 {
+  let h = finalize_hash(mix_u64(HASH_SEED, v.reinterpret_as_uint64()))
+  let mask = self.i64_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.i64_slots[pos]
+    if id == -1 || self.int64s[id] == v {
+      return pos
+    }
+    pos = (pos + 1) & mask
+  }
+  0
 }
 
 ///|
@@ -578,45 +618,52 @@ fn ValTable::intern_int(self : ValTable, v : Int64) -> ValId raise DatalogError 
   if v >= INLINE_INT_MIN && v <= INLINE_INT_MAX {
     return pack_inline_int(v)
   }
-  let h = finalize_hash(mix_u64(HASH_SEED, v.reinterpret_as_uint64()))
-  let mask = self.i64_mask
-  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-  while true {
-    let id = self.i64_slots[pos]
-    if id == -1 {
-      let idx = self.int64s.length()
-      self.check_pool_idx(idx)
-      self.charge_arena(2)
-      self.int64s.push(v)
-      self.i64_slots[pos] = idx
-      if need_rehash(idx + 1, self.i64_mask) {
-        self.rehash_i64()
-      }
-      return make_valid(TAG_BIG_INT, idx)
-    }
-    if self.int64s[id] == v {
-      return make_valid(TAG_BIG_INT, id)
-    }
-    pos = (pos + 1) & mask
+  let pos = self.find_i64_slot(v)
+  let id = self.i64_slots[pos]
+  if id != -1 {
+    return make_valid(TAG_BIG_INT, id)
   }
-  val_bottom
+  let idx = self.int64s.length()
+  self.check_pool_idx(idx)
+  self.charge_arena(2)
+  self.int64s.push(v)
+  self.i64_slots[pos] = idx
+  if need_rehash(idx + 1, self.i64_mask) {
+    self.rehash_i64()
+  }
+  make_valid(TAG_BIG_INT, idx)
+}
+
+///|
+fn ValTable::rebuild_f64_slots(self : ValTable, cap : Int32) -> Unit {
+  let mask = cap - 1
+  let slots = FixedArray::make(cap, -1)
+  for id = 0; id < self.float_bits.length(); id = id + 1 {
+    let h = finalize_hash(mix_u64(HASH_SEED, self.float_bits[id]))
+    vt_insert_slot(slots, mask, h, id)
+  }
+  self.f64_slots = slots
+  self.f64_mask = mask
 }
 
 ///|
 fn ValTable::rehash_f64(self : ValTable) -> Unit raise DatalogError {
-  let new_cap = self.next_rehash_cap(self.f64_mask)
-  let new_mask = new_cap - 1
-  let slots = FixedArray::make(new_cap, -1)
-  for id = 0; id < self.float_bits.length(); id = id + 1 {
-    let h = finalize_hash(mix_u64(HASH_SEED, self.float_bits[id]))
-    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
-    while slots[pos] != -1 {
-      pos = (pos + 1) & new_mask
+  self.rebuild_f64_slots(self.next_rehash_cap(self.f64_mask))
+}
+
+///|
+fn ValTable::find_f64_slot(self : ValTable, bits : UInt64) -> Int32 {
+  let h = finalize_hash(mix_u64(HASH_SEED, bits))
+  let mask = self.f64_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.f64_slots[pos]
+    if id == -1 || self.float_bits[id] == bits {
+      return pos
     }
-    slots[pos] = id
+    pos = (pos + 1) & mask
   }
-  self.f64_slots = slots
-  self.f64_mask = new_mask
+  0
 }
 
 ///|
@@ -627,29 +674,21 @@ fn ValTable::intern_float(
 ) -> ValId raise DatalogError {
   let c = canon_float(d)
   let bits = c.reinterpret_as_uint64()
-  let h = finalize_hash(mix_u64(HASH_SEED, bits))
-  let mask = self.f64_mask
-  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-  while true {
-    let id = self.f64_slots[pos]
-    if id == -1 {
-      let idx = self.floats.length()
-      self.check_pool_idx(idx)
-      self.charge_arena(2)
-      self.floats.push(c)
-      self.float_bits.push(bits)
-      self.f64_slots[pos] = idx
-      if need_rehash(idx + 1, self.f64_mask) {
-        self.rehash_f64()
-      }
-      return make_valid(TAG_FLOAT, idx)
-    }
-    if self.float_bits[id] == bits {
-      return make_valid(TAG_FLOAT, id)
-    }
-    pos = (pos + 1) & mask
+  let pos = self.find_f64_slot(bits)
+  let id = self.f64_slots[pos]
+  if id != -1 {
+    return make_valid(TAG_FLOAT, id)
   }
-  val_bottom
+  let idx = self.floats.length()
+  self.check_pool_idx(idx)
+  self.charge_arena(2)
+  self.floats.push(c)
+  self.float_bits.push(bits)
+  self.f64_slots[pos] = idx
+  if need_rehash(idx + 1, self.f64_mask) {
+    self.rehash_f64()
+  }
+  make_valid(TAG_FLOAT, idx)
 }
 
 ///|
@@ -681,11 +720,10 @@ fn ValTable::set_equals_slice(
 }
 
 ///|
-fn ValTable::rehash_set(self : ValTable) -> Unit raise DatalogError {
+fn ValTable::rebuild_set_slots(self : ValTable, cap : Int32) -> Unit {
   let count = self.set_offsets.length() - 1
-  let new_cap = self.next_rehash_cap(self.set_mask)
-  let new_mask = new_cap - 1
-  let slots = FixedArray::make(new_cap, -1)
+  let mask = cap - 1
+  let slots = FixedArray::make(cap, -1)
   for id = 0; id < count; id = id + 1 {
     let start = self.set_offsets[id]
     let end = self.set_offsets[id + 1]
@@ -693,15 +731,30 @@ fn ValTable::rehash_set(self : ValTable) -> Unit raise DatalogError {
     for i = start; i < end; i = i + 1 {
       h = mix_u32(h, self.set_elems[i].0)
     }
-    h = finalize_hash(h)
-    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
-    while slots[pos] != -1 {
-      pos = (pos + 1) & new_mask
-    }
-    slots[pos] = id
+    vt_insert_slot(slots, mask, finalize_hash(h), id)
   }
   self.set_slots = slots
-  self.set_mask = new_mask
+  self.set_mask = mask
+}
+
+///|
+fn ValTable::rehash_set(self : ValTable) -> Unit raise DatalogError {
+  self.rebuild_set_slots(self.next_rehash_cap(self.set_mask))
+}
+
+///|
+fn ValTable::find_set_slot(self : ValTable, xs : ArrayView[ValId]) -> Int32 {
+  let h = hash_valid_slice(xs)
+  let mask = self.set_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.set_slots[pos]
+    if id == -1 || self.set_equals_slice(id, xs) {
+      return pos
+    }
+    pos = (pos + 1) & mask
+  }
+  0
 }
 
 ///|
@@ -920,23 +973,45 @@ fn ValTable::intern_set(
 }
 
 ///|
-fn ValTable::rehash_iv(self : ValTable) -> Unit raise DatalogError {
-  let new_cap = self.next_rehash_cap(self.iv_mask)
-  let new_mask = new_cap - 1
-  let slots = FixedArray::make(new_cap, -1)
+fn ValTable::rebuild_iv_slots(self : ValTable, cap : Int32) -> Unit {
+  let mask = cap - 1
+  let slots = FixedArray::make(cap, -1)
   for id = 0; id < self.iv_flags.length(); id = id + 1 {
-    let mut h = mix_u32(HASH_SEED, self.iv_flags[id].to_uint())
-    h = mix_u64(h, self.iv_lo[id].reinterpret_as_uint64())
-    h = mix_u64(h, self.iv_hi[id].reinterpret_as_uint64())
-    h = finalize_hash(h)
-    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
-    while slots[pos] != -1 {
-      pos = (pos + 1) & new_mask
-    }
-    slots[pos] = id
+    let h = hash_iv(self.iv_flags[id], self.iv_lo[id], self.iv_hi[id])
+    vt_insert_slot(slots, mask, h, id)
   }
   self.iv_slots = slots
-  self.iv_mask = new_mask
+  self.iv_mask = mask
+}
+
+///|
+fn ValTable::rehash_iv(self : ValTable) -> Unit raise DatalogError {
+  self.rebuild_iv_slots(self.next_rehash_cap(self.iv_mask))
+}
+
+///|
+fn ValTable::find_iv_slot(
+  self : ValTable,
+  flags : Byte,
+  lo_v : Int64,
+  hi_v : Int64,
+) -> Int32 {
+  let h = hash_iv(flags, lo_v, hi_v)
+  let mask = self.iv_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.iv_slots[pos]
+    if id == -1 ||
+      (
+        self.iv_flags[id] == flags &&
+        self.iv_lo[id] == lo_v &&
+        self.iv_hi[id] == hi_v
+      ) {
+      return pos
+    }
+    pos = (pos + 1) & mask
+  }
+  0
 }
 
 ///|
@@ -964,53 +1039,62 @@ fn ValTable::intern_interval(
   if flags == b'\x00' && lo_v > hi_v {
     return val_interval_empty
   }
-  let mut h = mix_u32(HASH_SEED, flags.to_uint())
-  h = mix_u64(h, lo_v.reinterpret_as_uint64())
-  h = mix_u64(h, hi_v.reinterpret_as_uint64())
-  h = finalize_hash(h)
-  let mask = self.iv_mask
-  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-  while true {
-    let id = self.iv_slots[pos]
-    if id == -1 {
-      let idx = self.iv_flags.length()
-      self.check_pool_idx(idx)
-      self.charge_arena(3)
-      self.iv_lo.push(lo_v)
-      self.iv_hi.push(hi_v)
-      self.iv_flags.push(flags)
-      self.iv_slots[pos] = idx
-      if need_rehash(idx + 1, self.iv_mask) {
-        self.rehash_iv()
-      }
-      return make_valid(TAG_INTERVAL, idx)
-    }
-    if self.iv_flags[id] == flags &&
-      self.iv_lo[id] == lo_v &&
-      self.iv_hi[id] == hi_v {
-      return make_valid(TAG_INTERVAL, id)
-    }
-    pos = (pos + 1) & mask
+  let pos = self.find_iv_slot(flags, lo_v, hi_v)
+  let id = self.iv_slots[pos]
+  if id != -1 {
+    return make_valid(TAG_INTERVAL, id)
   }
-  val_bottom
+  let idx = self.iv_flags.length()
+  self.check_pool_idx(idx)
+  self.charge_arena(3)
+  self.iv_lo.push(lo_v)
+  self.iv_hi.push(hi_v)
+  self.iv_flags.push(flags)
+  self.iv_slots[pos] = idx
+  if need_rehash(idx + 1, self.iv_mask) {
+    self.rehash_iv()
+  }
+  make_valid(TAG_INTERVAL, idx)
+}
+
+///|
+fn ValTable::rebuild_ext_slots(self : ValTable, cap : Int32) -> Unit {
+  let mask = cap - 1
+  let slots = FixedArray::make(cap, -1)
+  for id = 0; id < self.exts.length(); id = id + 1 {
+    let e = self.exts[id]
+    vt_insert_slot(slots, mask, hash_bytes(e.tag, e.payload), id)
+  }
+  self.ext_slots = slots
+  self.ext_mask = mask
 }
 
 ///|
 fn ValTable::rehash_ext(self : ValTable) -> Unit raise DatalogError {
-  let new_cap = self.next_rehash_cap(self.ext_mask)
-  let new_mask = new_cap - 1
-  let slots = FixedArray::make(new_cap, -1)
-  for id = 0; id < self.exts.length(); id = id + 1 {
-    let e = self.exts[id]
-    let h = hash_bytes(e.tag, e.payload)
-    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
-    while slots[pos] != -1 {
-      pos = (pos + 1) & new_mask
+  self.rebuild_ext_slots(self.next_rehash_cap(self.ext_mask))
+}
+
+///|
+fn ValTable::find_ext_slot(
+  self : ValTable,
+  tag : Int32,
+  payload : Bytes,
+) -> Int32 {
+  let h = hash_bytes(tag, payload)
+  let mask = self.ext_mask
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let id = self.ext_slots[pos]
+    if id == -1 {
+      return pos
     }
-    slots[pos] = id
+    let existing = self.exts[id]
+    if existing.tag == tag && existing.payload == payload {
+      return pos
+    }
+    pos = (pos + 1) & mask
   }
-  self.ext_slots = slots
-  self.ext_mask = new_mask
+  0
 }
 
 ///|
@@ -1019,29 +1103,20 @@ fn ValTable::intern_custom(
   tag : Int32,
   payload : Bytes,
 ) -> ValId raise DatalogError {
-  let h = hash_bytes(tag, payload)
-  let mask = self.ext_mask
-  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-  while true {
-    let id = self.ext_slots[pos]
-    if id == -1 {
-      let idx = self.exts.length()
-      self.check_pool_idx(idx)
-      self.charge_arena(payload.length() / 4 + 2)
-      self.exts.push({ tag, payload, })
-      self.ext_slots[pos] = idx
-      if need_rehash(idx + 1, self.ext_mask) {
-        self.rehash_ext()
-      }
-      return make_valid(TAG_EXT, idx)
-    }
-    let existing = self.exts[id]
-    if existing.tag == tag && existing.payload == payload {
-      return make_valid(TAG_EXT, id)
-    }
-    pos = (pos + 1) & mask
+  let pos = self.find_ext_slot(tag, payload)
+  let id = self.ext_slots[pos]
+  if id != -1 {
+    return make_valid(TAG_EXT, id)
   }
-  val_bottom
+  let idx = self.exts.length()
+  self.check_pool_idx(idx)
+  self.charge_arena(payload.length() / 4 + 2)
+  self.exts.push({ tag, payload, })
+  self.ext_slots[pos] = idx
+  if need_rehash(idx + 1, self.ext_mask) {
+    self.rehash_ext()
+  }
+  make_valid(TAG_EXT, idx)
 }
 
 ///|
@@ -1109,55 +1184,30 @@ fn ValTable::lookup_value_depth(
       if i >= INLINE_INT_MIN && i <= INLINE_INT_MAX {
         return Some(pack_inline_int(i))
       }
-      let h = finalize_hash(mix_u64(HASH_SEED, i.reinterpret_as_uint64()))
-      let mask = self.i64_mask
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while true {
-        let id = self.i64_slots[pos]
-        if id == -1 {
-          return None
-        }
-        if self.int64s[id] == i {
-          return Some(make_valid(TAG_BIG_INT, id))
-        }
-        pos = (pos + 1) & mask
+      let id = self.i64_slots[self.find_i64_slot(i)]
+      if id == -1 {
+        None
+      } else {
+        Some(make_valid(TAG_BIG_INT, id))
       }
-      None
     }
     Float(d) => {
       let c = canon_float(d)
-      let bits = c.reinterpret_as_uint64()
-      let h = finalize_hash(mix_u64(HASH_SEED, bits))
-      let mask = self.f64_mask
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while true {
-        let id = self.f64_slots[pos]
-        if id == -1 {
-          return None
-        }
-        if self.float_bits[id] == bits {
-          return Some(make_valid(TAG_FLOAT, id))
-        }
-        pos = (pos + 1) & mask
+      let id = self.f64_slots[self.find_f64_slot(c.reinterpret_as_uint64())]
+      if id == -1 {
+        None
+      } else {
+        Some(make_valid(TAG_FLOAT, id))
       }
-      None
     }
     Bool(b) => Some(ValTable::intern_bool(b))
     Str(s) => {
-      let h = hash_str_utf16(s)
-      let mask = self.str_mask
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while true {
-        let id = self.str_slots[pos]
-        if id == -1 {
-          return None
-        }
-        if self.strings[id] == s {
-          return Some(make_valid(TAG_STR, id))
-        }
-        pos = (pos + 1) & mask
+      let id = self.str_slots[self.find_str_view_slot(s)]
+      if id == -1 {
+        None
+      } else {
+        Some(make_valid(TAG_STR, id))
       }
-      None
     }
     Set(xs) => {
       if depth + 1 > MAX_SET_DEPTH {
@@ -1189,20 +1239,12 @@ fn ValTable::lookup_value_depth(
         return None
       }
       sort_dedup_valids_inplace(ids)
-      let h = hash_valid_slice(ids)
-      let mask = self.set_mask
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while true {
-        let id = self.set_slots[pos]
-        if id == -1 {
-          return None
-        }
-        if self.set_equals_slice(id, ids) {
-          return Some(make_valid(TAG_SET, id))
-        }
-        pos = (pos + 1) & mask
+      let id = self.set_slots[self.find_set_slot(ids)]
+      if id == -1 {
+        None
+      } else {
+        Some(make_valid(TAG_SET, id))
       }
-      None
     }
     IntervalEmpty => Some(val_interval_empty)
     Interval(lo~, hi~) => {
@@ -1223,43 +1265,21 @@ fn ValTable::lookup_value_depth(
       if flags == b'\x00' && lo_v > hi_v {
         return Some(val_interval_empty)
       }
-      let mut h = mix_u32(HASH_SEED, flags.to_uint())
-      h = mix_u64(h, lo_v.reinterpret_as_uint64())
-      h = mix_u64(h, hi_v.reinterpret_as_uint64())
-      h = finalize_hash(h)
-      let mask = self.iv_mask
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while true {
-        let id = self.iv_slots[pos]
-        if id == -1 {
-          return None
-        }
-        if self.iv_flags[id] == flags &&
-          self.iv_lo[id] == lo_v &&
-          self.iv_hi[id] == hi_v {
-          return Some(make_valid(TAG_INTERVAL, id))
-        }
-        pos = (pos + 1) & mask
+      let id = self.iv_slots[self.find_iv_slot(flags, lo_v, hi_v)]
+      if id == -1 {
+        None
+      } else {
+        Some(make_valid(TAG_INTERVAL, id))
       }
-      None
     }
     Top => Some(val_top)
     Custom(tag~, payload~) => {
-      let h = hash_bytes(tag, payload)
-      let mask = self.ext_mask
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while true {
-        let id = self.ext_slots[pos]
-        if id == -1 {
-          return None
-        }
-        let existing = self.exts[id]
-        if existing.tag == tag && existing.payload == payload {
-          return Some(make_valid(TAG_EXT, id))
-        }
-        pos = (pos + 1) & mask
+      let id = self.ext_slots[self.find_ext_slot(tag, payload)]
+      if id == -1 {
+        None
+      } else {
+        Some(make_valid(TAG_EXT, id))
       }
-      None
     }
   }
 }
@@ -1324,58 +1344,20 @@ fn ValTable::rollback_to(self : ValTable, snap : ValTableSnapshot) -> Unit {
     while self.strings.length() > snap.strings_len {
       ignore(self.strings.pop())
     }
-    let cap = vt_slot_cap_for(snap.strings_len)
-    let mask = cap - 1
-    let slots = FixedArray::make(cap, -1)
-    for id = 0; id < snap.strings_len; id = id + 1 {
-      let h = hash_str_utf16(self.strings[id])
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while slots[pos] != -1 {
-        pos = (pos + 1) & mask
-      }
-      slots[pos] = id
-    }
-    self.str_slots = slots
-    self.str_mask = mask
+    self.rebuild_str_slots(vt_slot_cap_for(snap.strings_len))
   }
   if self.int64s.length() > snap.int64s_len {
     while self.int64s.length() > snap.int64s_len {
       ignore(self.int64s.pop())
     }
-    let cap = vt_slot_cap_for(snap.int64s_len)
-    let mask = cap - 1
-    let slots = FixedArray::make(cap, -1)
-    for id = 0; id < snap.int64s_len; id = id + 1 {
-      let h = finalize_hash(
-        mix_u64(HASH_SEED, self.int64s[id].reinterpret_as_uint64()),
-      )
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while slots[pos] != -1 {
-        pos = (pos + 1) & mask
-      }
-      slots[pos] = id
-    }
-    self.i64_slots = slots
-    self.i64_mask = mask
+    self.rebuild_i64_slots(vt_slot_cap_for(snap.int64s_len))
   }
   if self.floats.length() > snap.floats_len {
     while self.floats.length() > snap.floats_len {
       ignore(self.floats.pop())
       ignore(self.float_bits.pop())
     }
-    let cap = vt_slot_cap_for(snap.floats_len)
-    let mask = cap - 1
-    let slots = FixedArray::make(cap, -1)
-    for id = 0; id < snap.floats_len; id = id + 1 {
-      let h = finalize_hash(mix_u64(HASH_SEED, self.float_bits[id]))
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while slots[pos] != -1 {
-        pos = (pos + 1) & mask
-      }
-      slots[pos] = id
-    }
-    self.f64_slots = slots
-    self.f64_mask = mask
+    self.rebuild_f64_slots(vt_slot_cap_for(snap.floats_len))
   }
   if self.set_offsets.length() - 1 > snap.sets_len {
     while self.set_offsets.length() - 1 > snap.sets_len {
@@ -1386,25 +1368,7 @@ fn ValTable::rollback_to(self : ValTable, snap : ValTableSnapshot) -> Unit {
     while self.set_elems.length() > snap.set_elems_len {
       ignore(self.set_elems.pop())
     }
-    let cap = vt_slot_cap_for(snap.sets_len)
-    let mask = cap - 1
-    let slots = FixedArray::make(cap, -1)
-    for id = 0; id < snap.sets_len; id = id + 1 {
-      let start = self.set_offsets[id]
-      let end = self.set_offsets[id + 1]
-      let mut h = mix_u32(HASH_SEED, (end - start).reinterpret_as_uint())
-      for i = start; i < end; i = i + 1 {
-        h = mix_u32(h, self.set_elems[i].0)
-      }
-      h = finalize_hash(h)
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while slots[pos] != -1 {
-        pos = (pos + 1) & mask
-      }
-      slots[pos] = id
-    }
-    self.set_slots = slots
-    self.set_mask = mask
+    self.rebuild_set_slots(vt_slot_cap_for(snap.sets_len))
   }
   if self.iv_flags.length() > snap.ivs_len {
     while self.iv_flags.length() > snap.ivs_len {
@@ -1412,41 +1376,13 @@ fn ValTable::rollback_to(self : ValTable, snap : ValTableSnapshot) -> Unit {
       ignore(self.iv_lo.pop())
       ignore(self.iv_hi.pop())
     }
-    let cap = vt_slot_cap_for(snap.ivs_len)
-    let mask = cap - 1
-    let slots = FixedArray::make(cap, -1)
-    for id = 0; id < snap.ivs_len; id = id + 1 {
-      let mut h = mix_u32(HASH_SEED, self.iv_flags[id].to_uint())
-      h = mix_u64(h, self.iv_lo[id].reinterpret_as_uint64())
-      h = mix_u64(h, self.iv_hi[id].reinterpret_as_uint64())
-      h = finalize_hash(h)
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while slots[pos] != -1 {
-        pos = (pos + 1) & mask
-      }
-      slots[pos] = id
-    }
-    self.iv_slots = slots
-    self.iv_mask = mask
+    self.rebuild_iv_slots(vt_slot_cap_for(snap.ivs_len))
   }
   if self.exts.length() > snap.exts_len {
     while self.exts.length() > snap.exts_len {
       ignore(self.exts.pop())
     }
-    let cap = vt_slot_cap_for(snap.exts_len)
-    let mask = cap - 1
-    let slots = FixedArray::make(cap, -1)
-    for id = 0; id < snap.exts_len; id = id + 1 {
-      let e = self.exts[id]
-      let h = hash_bytes(e.tag, e.payload)
-      let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
-      while slots[pos] != -1 {
-        pos = (pos + 1) & mask
-      }
-      slots[pos] = id
-    }
-    self.ext_slots = slots
-    self.ext_mask = mask
+    self.rebuild_ext_slots(vt_slot_cap_for(snap.exts_len))
   }
   self.arena_cells = snap.arena_cells
   self.string_bytes = snap.string_bytes

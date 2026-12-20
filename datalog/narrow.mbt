@@ -48,21 +48,9 @@ fn Engine::seed_narrow_rhs(
                 let edb_pid = self.alloc_edb_proof_unchecked(
                   rid, row, klen, true, step_ep,
                 )
-                if merged == cand {
-                  self.proofs.dead_hint += 1
-                  st.proofs[sidx] = edb_pid
-                } else {
-                  let join_pid = self.proofs.alloc_unchecked(
-                    LatticeJoin(
-                      rel_id=rid,
-                      key=snap_key_fixed(row, klen),
-                      val=merged,
-                      prev_id=prev_pid,
-                      contrib_id=edb_pid,
-                    ),
-                  )
-                  st.proofs[sidx] = join_pid
-                }
+                st.proofs[sidx] = self.alloc_join_proof_unchecked(
+                  rid, row, klen, merged, cand, prev_pid, edb_pid,
+                )
               }
               st.set_val(sidx, klen, merged)
             }
@@ -117,8 +105,7 @@ fn Engine::commit_narrow_step(
       let existing_tid = tbl.pk_lookup_vals(row)
       if existing_tid < 0 {
         if tbl.has_proofs {
-          st.proofs[ri] = -1
-          self.proofs.dead_hint += 1
+          self.mark_staged_dead_proof(st, ri)
         }
         continue
       }
@@ -126,8 +113,7 @@ fn Engine::commit_narrow_step(
       if old_v == rhs_v ||
         !lattice_leq_vid(lk, rhs_v, old_v, self.vt, self.custom_lattices) {
         if tbl.has_proofs {
-          st.proofs[ri] = -1
-          self.proofs.dead_hint += 1
+          self.mark_staged_dead_proof(st, ri)
         }
         continue
       }
@@ -163,8 +149,7 @@ fn Engine::commit_narrow_step(
         tbl.overwrite_lat_val(existing_tid, narrowed_v, step_ep, 0, new_pid)
         changed = true
       } else if tbl.has_proofs {
-        st.proofs[ri] = -1
-        self.proofs.dead_hint += 1
+        self.mark_staged_dead_proof(st, ri)
       }
     }
     st.clear()
