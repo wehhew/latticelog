@@ -4,7 +4,7 @@
 
 > 纯 **MoonBit 1.0** 编写的 **Lattice Datalog（带自动合并值的规则推理引擎）**——零外部依赖、`wasm-gc` / `wasm` / `js` / `native` 四端结果完全一致。写几行声明式规则就能跑带环最短路径、权限/依赖传递分析、区间边界推导与 JSON 审计，编译期提前拦截会算错的循环逻辑（`E006`），还能用 `explain()` 一步步追查任意结果的推导证据链。
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/zh/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
@@ -28,7 +28,7 @@
 
 ## `v0.2.1` 核心亮点与里程碑进度
 
-> **`v0.2.1` 对 `v0.2.0` 100% 向后兼容**（**0 破坏性变更**、**0 字节 `.mbti` diff**）。
+> **`v0.2.1` 对 `v0.2.0` 保持 100% API 向后兼容**（**0 API 破坏性变更**、**0 字节 `.mbti` diff**；授权协议已切换为 `MITNC-1.0` / `LicenseRef-MITNC-1.0`）。
 >
 > **从 `v0.1.x` 升级？**（自 `v0.2.0` 起，详见 [`CHANGELOG.md`](CHANGELOG.md)）：5 个演进型公开枚举——**`AggOp`**、**`ColType`**、**`LatticeKind`**、**`ShredStep`**、**`ShredExpr`**（与已有 `ErrorKind` 一致）——已统一标记 `#non_exhaustive`，外部模式匹配需补充 `_ => ...` 兜底分支。**`Value`（9 变体）与 `JsonIntEncoding` 仍保持穷举匹配。**
 
@@ -152,6 +152,6 @@ python3 scripts/check_repo_hygiene.py
 
 ---
 
-## 开源协议
+## 授权协议
 
-本项目采用 **Apache License 2.0** 协议（详见 [`LICENSE`](LICENSE)）。
+本项目采用 **MIT + NO CLAUDE License（`MITNC-1.0` / `LicenseRef-MITNC-1.0`）** 协议——向除 Anthropic, PBC 以外的所有个人与组织授予类似 MIT 的宽松使用权（详见 [`LICENSE`](LICENSE) 与 [`the-shop/mitnc`](https://github.com/the-shop/mitnc)；注：该协议属于源码可用协议，非 OSI 认证开源协议）。

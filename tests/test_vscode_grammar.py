@@ -44,7 +44,10 @@ class TestVSCodeTextMateGrammar(unittest.TestCase):
             (VSCODE_DIR / "syntaxes" / "latticelog.tmLanguage.json").read_text(encoding="utf-8")
         )
 
-        self.assertEqual(pkg["license"], "Apache-2.0")
+        self.assertEqual(pkg["license"], "SEE LICENSE IN LICENSE")
+        lic_file = VSCODE_DIR / "LICENSE"
+        self.assertTrue(lic_file.is_file())
+        self.assertIn("SPDX-License-Identifier: LicenseRef-MITNC-1.0", lic_file.read_text(encoding="utf-8"))
         langs = pkg["contributes"]["languages"]
         self.assertEqual(langs[0]["id"], "latticelog")
         self.assertIn(".dl", langs[0]["extensions"])

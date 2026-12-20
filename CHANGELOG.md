@@ -7,7 +7,11 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ## [0.2.1] - 2026-12-20
 
-> **100% Backward-Compatible Patch Release** — **0 Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.
+> **100% API Backward-Compatible Patch Release** — **0 API Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.
+
+### License
+
+- Relicensed from `Apache-2.0` to **MIT + NO CLAUDE License (`MITNC-1.0`, SPDX `LicenseRef-MITNC-1.0`)** per [`the-shop/mitnc`](https://github.com/the-shop/mitnc) (MIT-style permissive source-available terms for everyone except Anthropic, PBC; previously published `v0.1.0` and `v0.2.0` releases remain under `Apache-2.0`). Updated `LICENSE`, `datalog/LICENSE`, `editors/vscode/LICENSE`, all `moon.mod` manifests (`LicenseRef-MITNC-1.0`), `editors/vscode/package.json` (`SEE LICENSE IN LICENSE`), and bilingual documentation.
 
 ### Changed & Optimized (3-Wave Code & Wasm Binary Slimming, PR #44–#46)
 

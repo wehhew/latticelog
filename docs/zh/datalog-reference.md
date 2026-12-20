@@ -306,6 +306,6 @@ python3 scripts/measure_wasm_size.py
 
 ---
 
-## 开源协议
+## 授权协议
 
-本项目采用 **Apache License 2.0** 协议（详见 [`LICENSE`](https://github.com/wehhew/latticelog/blob/main/LICENSE)）。
+本项目采用 **MIT + NO CLAUDE License（`MITNC-1.0` / `LicenseRef-MITNC-1.0`）** 协议——向除 Anthropic, PBC 以外的所有个人与组织授予类似 MIT 的宽松使用权（详见 [`LICENSE`](https://github.com/wehhew/latticelog/blob/main/LICENSE) 与 [`the-shop/mitnc`](https://github.com/the-shop/mitnc)）。
