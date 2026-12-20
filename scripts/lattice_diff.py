@@ -1065,6 +1065,100 @@ def _match_terms(
     return nxt
 
 
+def _eval_agg_for_env(
+    item: AggBind,
+    env: dict[str, Any],
+    tables: dict[str, dict[tuple[Any, ...], Any]],
+    decls: dict[str, Decl],
+) -> tuple[int, Any, str, list[tuple[Any, str]]]:
+    """Independently compute `(matched_count, result, result_type, group_key_typed)` for one `AggBind`."""
+    tbl = tables[item.rel]
+    d = decls[item.rel]
+    terms = item.keys + (() if item.val is None else (item.val,))
+    col_types = [ct for _, ct in d.key_cols] + (
+        [] if d.lat_col is None else [_decl_val_ty(d) or lattice_col_type(d.lat_col[1])]
+    )
+    agg_col_idx: int | None = None
+    if item.col is not None:
+        for ci, t in enumerate(terms):
+            if isinstance(t, VarTerm) and t.name == item.col:
+                agg_col_idx = ci
+                break
+
+    group_key_typed: list[tuple[Any, str]] = []
+    seen_g: set[str] = set()
+    for ci, t in enumerate(terms):
+        if isinstance(t, VarTerm) and t.name in env and t.name not in seen_g:
+            seen_g.add(t.name)
+            group_key_typed.append((env[t.name], col_types[ci]))
+
+    matched_rows: list[tuple[tuple[Any, ...], Any]] = []
+    for k_tagged, v in tbl.items():
+        k_vals = tuple(_untag_val(x) for x in k_tagged)
+        row_vals = k_vals if d.lat_col is None else k_vals + (v,)
+        m = _match_terms(terms, row_vals, env)
+        if m is not None:
+            col_val = None if item.col is None else m[item.col]
+            matched_rows.append((k_vals, col_val))
+
+    matched_count = len(matched_rows)
+    if item.op in ("count", "count_distinct"):
+        res_ty = "Int"
+    elif item.op == "collect_set":
+        assert agg_col_idx is not None
+        res_ty = f"Set<{col_types[agg_col_idx]}>"
+    else:
+        assert agg_col_idx is not None
+        res_ty = col_types[agg_col_idx]
+
+    if not matched_rows:
+        if item.op in ("count", "count_distinct"):
+            agg_res: Any = 0
+        elif item.op == "collect_set":
+            agg_res = PySet(frozenset())
+        elif item.op in ("min", "max"):
+            agg_res = SKIP
+        elif item.op == "sum":
+            assert agg_col_idx is not None
+            agg_res = 0.0 if col_types[agg_col_idx] == "Float" else 0
+        else:
+            raise ValueError(f"unknown agg op {item.op}")
+    else:
+        if item.op == "count":
+            agg_res = matched_count
+        elif item.op == "count_distinct":
+            agg_res = len({_tag_val(cv) for _, cv in matched_rows})
+        elif item.op == "collect_set":
+            agg_res = PySet.of([cv for _, cv in matched_rows])
+        elif item.op == "sum":
+            assert agg_col_idx is not None
+            matched_rows.sort(
+                key=lambda kv: tuple(semantic_sort_key(x) for x in kv[0])
+            )
+            if col_types[agg_col_idx] == "Float":
+                acc_f = 0.0
+                for _, cv in matched_rows:
+                    acc_f = canon_float(acc_f + cv)
+                agg_res = acc_f
+            else:
+                acc_i = 0
+                for _, cv in matched_rows:
+                    acc_i = check_i64(acc_i + cv)
+                agg_res = acc_i
+        elif item.op == "min":
+            assert agg_col_idx is not None
+            raw_min = min(cv for _, cv in matched_rows)
+            agg_res = canon_float(raw_min) if col_types[agg_col_idx] == "Float" else raw_min
+        elif item.op == "max":
+            assert agg_col_idx is not None
+            raw_max = max(cv for _, cv in matched_rows)
+            agg_res = canon_float(raw_max) if col_types[agg_col_idx] == "Float" else raw_max
+        else:
+            raise ValueError(f"unknown agg op {item.op}")
+
+    return matched_count, agg_res, res_ty, group_key_typed
+
+
 def _eval_rule_body(
     body: tuple[BodyItem, ...],
     tables: dict[str, dict[tuple[Any, ...], Any]],
@@ -1117,66 +1211,8 @@ def _eval_rule_body(
                     nxt[item.target] = res
                     next_envs.append(nxt)
         elif isinstance(item, AggBind):
-            tbl = tables[item.rel]
-            d = decls[item.rel]
-            terms = item.keys + (() if item.val is None else (item.val,))
-            col_types = [ct for _, ct in d.key_cols] + (
-                [] if d.lat_col is None else [lattice_col_type(d.lat_col[1])]
-            )
-            agg_col_idx: int | None = None
-            if item.col is not None:
-                for ci, t in enumerate(terms):
-                    if isinstance(t, VarTerm) and t.name == item.col:
-                        agg_col_idx = ci
-                        break
             for env in envs:
-                matched_rows: list[tuple[tuple[Any, ...], Any]] = []
-                for k_tagged, v in tbl.items():
-                    k_vals = tuple(_untag_val(x) for x in k_tagged)
-                    row_vals = k_vals if d.lat_col is None else k_vals + (v,)
-                    m = _match_terms(terms, row_vals, env)
-                    if m is not None:
-                        col_val = None if item.col is None else m[item.col]
-                        matched_rows.append((k_vals, col_val))
-
-                if not matched_rows:
-                    if item.op in ("count", "count_distinct"):
-                        agg_res: Any = 0
-                    elif item.op == "collect_set":
-                        agg_res = PySet(frozenset())
-                    elif item.op in ("min", "max"):
-                        agg_res = SKIP
-                    elif item.op == "sum":
-                        assert agg_col_idx is not None
-                        agg_res = 0.0 if col_types[agg_col_idx] == "Float" else 0
-                    else:
-                        raise ValueError(f"unknown agg op {item.op}")
-                else:
-                    if item.op == "count":
-                        agg_res = len(matched_rows)
-                    elif item.op == "count_distinct":
-                        agg_res = len({_tag_val(cv) for _, cv in matched_rows})
-                    elif item.op == "collect_set":
-                        agg_res = PySet.of([cv for _, cv in matched_rows])
-                    elif item.op == "sum":
-                        assert agg_col_idx is not None
-                        if col_types[agg_col_idx] == "Float":
-                            matched_rows.sort(
-                                key=lambda kv: tuple(semantic_sort_key(x) for x in kv[0])
-                            )
-                            acc_f = 0.0
-                            for _, cv in matched_rows:
-                                acc_f = canon_float(acc_f + cv)
-                            agg_res = acc_f
-                        else:
-                            agg_res = check_i64(sum(cv for _, cv in matched_rows))
-                    elif item.op == "min":
-                        agg_res = min(cv for _, cv in matched_rows)
-                    elif item.op == "max":
-                        agg_res = max(cv for _, cv in matched_rows)
-                    else:
-                        raise ValueError(f"unknown agg op {item.op}")
-
+                _, agg_res, _, _ = _eval_agg_for_env(item, env, tables, decls)
                 if agg_res is SKIP:
                     continue
                 if item.target in env:
@@ -1515,31 +1551,49 @@ def _encode_explain_key_cell(v: Any) -> Any:
 
 def decode_proof_value(j: Any, ty: str, set_elem_type: str = "Int") -> Any:
     """Decode `explain_json` encoded value (AsString Int64, $interval, $top, Set)."""
+    if ty.startswith("Set<") and ty.endswith(">"):
+        inner_ty = ty[4:-1]
+        if not isinstance(j, list):
+            raise ValueError(f"expected JSON array for {ty}, got {j!r}")
+        return PySet.of([decode_proof_value(x, inner_ty, set_elem_type) for x in j])
     if ty == "Int":
+        if isinstance(j, bool) or not isinstance(j, (int, str)):
+            raise ValueError(f"expected Int string/number, got {j!r}")
         return int(j)
     if ty == "Float":
+        if isinstance(j, bool) or not isinstance(j, (int, float)):
+            raise ValueError(f"expected Float number, got {j!r}")
         return canon_float(float(j))
     if ty == "Bool":
-        return bool(j)
+        if not isinstance(j, bool):
+            raise ValueError(f"expected Bool, got {j!r}")
+        return j
     if ty == "Str":
-        return str(j)
+        if not isinstance(j, str):
+            raise ValueError(f"expected Str, got {j!r}")
+        return j
     if ty == "Flat<Int>":
-        if isinstance(j, dict) and j.get("$top") is True:
+        if isinstance(j, dict) and j.get("$top") is True and len(j) == 1:
             return TOP
+        if isinstance(j, bool) or not isinstance(j, (int, str)):
+            raise ValueError(f"expected Flat<Int> value or {{$top: true}}, got {j!r}")
         return int(j)
     if ty == "Set":
-        assert isinstance(j, list)
+        if not isinstance(j, list):
+            raise ValueError(f"expected JSON array for Set, got {j!r}")
         return PySet.of([decode_proof_value(x, set_elem_type) for x in j])
     if ty == "Interval":
-        assert isinstance(j, dict) and "$interval" in j
+        if not isinstance(j, dict) or "$interval" not in j:
+            raise ValueError(f"expected $interval object, got {j!r}")
         iv = j["$interval"]
         if iv == "empty":
             return IV_EMPTY
-        assert isinstance(iv, dict)
+        if not isinstance(iv, dict):
+            raise ValueError(f"expected $interval bounds object, got {iv!r}")
         lo_raw = iv.get("lo")
         hi_raw = iv.get("hi")
-        lo = None if lo_raw is None else int(lo_raw)
-        hi = None if hi_raw is None else int(hi_raw)
+        lo = None if lo_raw is None else decode_proof_value(lo_raw, "Int")
+        hi = None if hi_raw is None else decode_proof_value(hi_raw, "Int")
         return PyInterval.make(lo, hi)
     raise ValueError(f"unsupported proof value type: {ty}")
 
@@ -1552,6 +1606,10 @@ def _decl_val_ty(decl: Decl) -> str | None:
 
 
 def _decode_proof_key(decl: Decl, key_json: list[Any]) -> tuple[tuple[str, Any], ...]:
+    if len(key_json) != len(decl.key_cols):
+        raise ValueError(
+            f"key arity mismatch for {decl.name}: expected {len(decl.key_cols)}, got {len(key_json)}"
+        )
     return tuple(
         _tag_val(decode_proof_value(key_json[i], decl.key_cols[i][1], decl.set_elem_type))
         for i in range(len(decl.key_cols))
@@ -1570,6 +1628,21 @@ def verify_proof_dag(
 ) -> tuple[int, list[str]]:
     """Mathematically verify an exported Proof DAG JSON in pure Python.
 
+    Verifies:
+    - Contiguous node IDs `0 .. n-1`, root identity, and strict topological order (`0 <= child < parent`).
+    - `EdbFact` membership in `oracle.active_edb`.
+    - `RuleDerivation` full rule-body back-calculation: `rule_id` bounds, premise unification,
+      non-narrowed premise monotonicity (`premise <= final`), `NegAtom` witness alignment,
+      `Filter` / `LetBind` re-evaluation, `AggBind` independent recomputation (`op`, `rel`,
+      `group_key`, `matched_count`, `result`), and exact head re-derivation (`head_keys`, `head_val`).
+    - `LatticeJoin` `(rel, key)` identity and recomputed join value.
+    - `Widened` `(rel, key)` identity, `join(prev, trigger) == joined`, strict extensiveness,
+      and exact threshold widening recomputation.
+    - `Narrowed` `(rel, key)` identity, sandwich law (`rhs <= narrowed < prior`), and exact
+      narrowing recomputation.
+    - `NegatedAbsence` arity, schema validity, and 3-state consistency (`absent_in_stratum`,
+      `bottom_value`, `value_mismatch`).
+
     Returns `(nodes_verified, errors)`.
     """
     errs: list[str] = []
@@ -1585,11 +1658,46 @@ def verify_proof_dag(
         return 0, errs + ["Missing `nodes` object in Proof DAG"]
 
     n_nodes = len(nodes)
+    expected_ids = {str(i) for i in range(n_nodes)}
+    if set(nodes.keys()) != expected_ids:
+        errs.append(
+            f"Non-contiguous Proof DAG node keys: got {sorted(nodes.keys())[:10]}"
+        )
     if root_id < 0 or root_id >= n_nodes or str(root_id) not in nodes:
         return 0, errs + [f"Root id {root_id} out of range (n={n_nodes})"]
 
     decls = {d.name: d for d in prog.decls}
     sorted_thresholds = tuple(sorted(set(prog.widen_thresholds)))
+
+    # Mark nodes lying underneath any `Narrowed` node (historical widened premises
+    # legitimately exceed final narrowed table values because narrowing contracts them).
+    under_narrowed: set[int] = set()
+    nstack: list[int] = []
+    for nid in range(n_nodes):
+        raw = nodes.get(str(nid))
+        if isinstance(raw, dict) and raw.get("type") == "Narrowed":
+            for fld in ("prior_node", "rhs_node"):
+                cid = raw.get(fld)
+                if isinstance(cid, int) and not isinstance(cid, bool):
+                    nstack.append(cid)
+    while nstack:
+        cur = nstack.pop()
+        if cur in under_narrowed:
+            continue
+        under_narrowed.add(cur)
+        craw = nodes.get(str(cur))
+        if not isinstance(craw, dict):
+            continue
+        for list_fld in ("premises", "inputs"):
+            xs = craw.get(list_fld)
+            if isinstance(xs, list):
+                for cid in xs:
+                    if isinstance(cid, int) and not isinstance(cid, bool):
+                        nstack.append(cid)
+        for fld in ("prev_node", "trigger_node", "prior_node", "rhs_node"):
+            cid = craw.get(fld)
+            if isinstance(cid, int) and not isinstance(cid, bool):
+                nstack.append(cid)
 
     # Pre-decode (rel, key_tuple, val_or_None) for every value-bearing node
     node_info: dict[int, tuple[str, tuple[tuple[str, Any], ...], Any]] = {}
@@ -1609,29 +1717,43 @@ def verify_proof_dag(
             rname = head.get("rel")
             kraw = head.get("key")
             vraw = head.get("value")
+            has_vraw = "value" in head
         elif ntype == "Widened":
             rname = raw.get("rel")
             kraw = raw.get("key")
             vraw = raw.get("widened_value")
+            has_vraw = "widened_value" in raw
         elif ntype == "Narrowed":
             rname = raw.get("rel")
             kraw = raw.get("key")
             vraw = raw.get("narrowed_value")
+            has_vraw = "narrowed_value" in raw
         elif ntype in ("EdbFact", "LatticeJoin"):
             rname = raw.get("rel")
             kraw = raw.get("key")
             vraw = raw.get("value")
+            has_vraw = "value" in raw
         else:
             errs.append(f"Node #{nid} has unknown type `{ntype!r}`")
             continue
 
-        if rname not in decls or not isinstance(kraw, list):
+        if not isinstance(rname, str) or rname not in decls or not isinstance(kraw, list):
             errs.append(f"Node #{nid} has unknown rel `{rname!r}` or invalid key")
             continue
         d = decls[rname]
-        kt = _decode_proof_key(d, kraw)
         vty = _decl_val_ty(d)
-        val = None if vty is None else decode_proof_value(vraw, vty, d.set_elem_type)
+        if vty is None and has_vraw and vraw is not None:
+            errs.append(f"Node #{nid} non-lattice rel `{rname}` unexpectedly carries value")
+            continue
+        if vty is not None and not has_vraw:
+            errs.append(f"Node #{nid} lattice rel `{rname}` missing value")
+            continue
+        try:
+            kt = _decode_proof_key(d, kraw)
+            val = None if vty is None else decode_proof_value(vraw, vty, d.set_elem_type)
+        except (ValueError, TypeError) as exc:
+            errs.append(f"Node #{nid} failed to decode tuple for `{rname}`: {exc}")
+            continue
         node_info[nid] = (rname, kt, val)
 
     # 1. Root identity check
@@ -1677,18 +1799,436 @@ def verify_proof_dag(
                     )
 
         elif ntype == "RuleDerivation":
-            for p in raw.get("premises", []):
-                check_child(nid, p, "premise")
-            for n in raw.get("negations", []):
-                check_child(nid, n, "negation")
-            for agg in raw.get("aggregates", []):
-                if not isinstance(agg, dict):
-                    errs.append(f"Node #{nid} malformed aggregate summary")
-                    continue
-                arel = agg.get("rel")
-                mc = agg.get("matched_count")
-                if arel not in decls or not isinstance(mc, int) or mc < 0:
-                    errs.append(f"Node #{nid} invalid aggregate summary: {agg!r}")
+            raw_premises = raw.get("premises")
+            raw_negations = raw.get("negations")
+            raw_aggs = raw.get("aggregates")
+            if not isinstance(raw_premises, list):
+                errs.append(f"Node #{nid} RuleDerivation missing premises list")
+                raw_premises = []
+            if not isinstance(raw_negations, list):
+                errs.append(f"Node #{nid} RuleDerivation missing negations list")
+                raw_negations = []
+            if not isinstance(raw_aggs, list):
+                errs.append(f"Node #{nid} RuleDerivation missing aggregates list")
+                raw_aggs = []
+
+            valid_premises: list[int] = []
+            for p in raw_premises:
+                cid = check_child(nid, p, "premise")
+                if cid is not None:
+                    valid_premises.append(cid)
+            valid_negations: list[int] = []
+            for n in raw_negations:
+                cid = check_child(nid, n, "negation")
+                if cid is not None:
+                    valid_negations.append(cid)
+
+            rule_id = raw.get("rule_id")
+            if (
+                not isinstance(rule_id, int)
+                or isinstance(rule_id, bool)
+                or rule_id < 0
+                or rule_id >= len(prog.rules)
+            ):
+                errs.append(
+                    f"Node #{nid} RuleDerivation rule_id out of range: {rule_id!r} (rules={len(prog.rules)})"
+                )
+                continue
+
+            if nid not in node_info:
+                continue
+
+            rule = prog.rules[rule_id]
+            head_rel, head_key, head_val = node_info[nid]
+            if head_rel != rule.head_rel:
+                errs.append(
+                    f"Node #{nid} RuleDerivation head rel `{head_rel}` != rule[{rule_id}].head_rel `{rule.head_rel}`"
+                )
+                continue
+
+            exp_pos = [b for b in rule.body if isinstance(b, PosAtom)]
+            exp_neg = [b for b in rule.body if isinstance(b, NegAtom)]
+            exp_agg = [b for b in rule.body if isinstance(b, AggBind)]
+
+            shape_ok = True
+            if len(raw_premises) != len(exp_pos):
+                errs.append(
+                    f"Node #{nid} RuleDerivation premise count {len(raw_premises)} != rule[{rule_id}] PosAtom count {len(exp_pos)}"
+                )
+                shape_ok = False
+            if len(raw_negations) != len(exp_neg):
+                errs.append(
+                    f"Node #{nid} RuleDerivation negation count {len(raw_negations)} != rule[{rule_id}] NegAtom count {len(exp_neg)}"
+                )
+                shape_ok = False
+            if len(raw_aggs) != len(exp_agg):
+                errs.append(
+                    f"Node #{nid} RuleDerivation aggregate count {len(raw_aggs)} != rule[{rule_id}] AggBind count {len(exp_agg)}"
+                )
+                shape_ok = False
+            if (
+                not shape_ok
+                or len(valid_premises) != len(raw_premises)
+                or len(valid_negations) != len(raw_negations)
+            ):
+                continue
+
+            # Independently back-calculate rule body -> head from premise & witness nodes
+            env: dict[str, Any] = {}
+            pos_i = 0
+            neg_i = 0
+            agg_i = 0
+            body_ok = True
+            for item in rule.body:
+                if isinstance(item, PosAtom):
+                    pid = valid_premises[pos_i]
+                    pos_i += 1
+                    if pid not in node_info:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation premise #{pid} missing decoded tuple"
+                        )
+                        body_ok = False
+                        break
+                    prel, pkey, pval = node_info[pid]
+                    if prel != item.rel:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation premise #{pid} rel `{prel}` != PosAtom rel `{item.rel}`"
+                        )
+                        body_ok = False
+                        break
+                    pd = decls[prel]
+                    pk_vals = tuple(_untag_val(x) for x in pkey)
+                    prow_vals = pk_vals if pd.lat_col is None else pk_vals + (pval,)
+                    pterms = item.keys + (() if item.val is None else (item.val,))
+                    merged = _match_terms(pterms, prow_vals, env)
+                    if merged is None:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation premise #{pid} ({prel}, {prow_vals!r}) "
+                            f"fails to unify with PosAtom under env={env!r}"
+                        )
+                        body_ok = False
+                        break
+                    env = merged
+                    # Stale-premise soundness check for non-narrowed derivations
+                    if nid not in under_narrowed:
+                        ptbl = oracle.tables[prel]
+                        if pkey not in ptbl:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation non-narrowed premise #{pid} "
+                                f"({prel}, {pkey}) absent from final table"
+                            )
+                            body_ok = False
+                            break
+                        if pd.lat_col is not None and not lattice_leq(
+                            pd.lat_col[1], pval, ptbl[pkey]
+                        ):
+                            errs.append(
+                                f"Node #{nid} RuleDerivation premise #{pid} value {pval!r} "
+                                f"exceeds final table value {ptbl[pkey]!r} in `{prel}`"
+                            )
+                            body_ok = False
+                            break
+
+                elif isinstance(item, NegAtom):
+                    neg_id = valid_negations[neg_i]
+                    neg_i += 1
+                    nraw = nodes.get(str(neg_id))
+                    if not isinstance(nraw, dict) or nraw.get("type") != "NegatedAbsence":
+                        errs.append(
+                            f"Node #{nid} RuleDerivation negation #{neg_id} is not NegatedAbsence"
+                        )
+                        body_ok = False
+                        break
+                    if nraw.get("rel") != item.rel:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation negation #{neg_id} rel `{nraw.get('rel')!r}` != `{item.rel}`"
+                        )
+                        body_ok = False
+                        break
+                    nd = decls[item.rel]
+                    nkpat = nraw.get("key_pattern")
+                    if not isinstance(nkpat, list) or len(nkpat) != len(nd.key_cols):
+                        errs.append(
+                            f"Node #{nid} RuleDerivation negation #{neg_id} key_pattern arity mismatch"
+                        )
+                        body_ok = False
+                        break
+                    for ci, kt_term in enumerate(item.keys):
+                        pat_cell = nkpat[ci]
+                        if isinstance(kt_term, WildcardTerm):
+                            if pat_cell != "_":
+                                errs.append(
+                                    f"Node #{nid} RuleDerivation negation #{neg_id} col {ci} expected `_`, got {pat_cell!r}"
+                                )
+                                body_ok = False
+                                break
+                        else:
+                            exp_c = env[kt_term.name] if isinstance(kt_term, VarTerm) else kt_term.value
+                            if pat_cell == "_":
+                                errs.append(
+                                    f"Node #{nid} RuleDerivation negation #{neg_id} col {ci} unexpectedly wildcarded"
+                                )
+                                body_ok = False
+                                break
+                            try:
+                                got_c = decode_proof_value(
+                                    pat_cell, nd.key_cols[ci][1], nd.set_elem_type
+                                )
+                            except (ValueError, TypeError) as exc:
+                                errs.append(
+                                    f"Node #{nid} RuleDerivation negation #{neg_id} col {ci} decode error: {exc}"
+                                )
+                                body_ok = False
+                                break
+                            if _tag_val(got_c) != _tag_val(exp_c):
+                                errs.append(
+                                    f"Node #{nid} RuleDerivation negation #{neg_id} col {ci} "
+                                    f"key_pattern={got_c!r} != bound={exp_c!r}"
+                                )
+                                body_ok = False
+                                break
+                    if not body_ok:
+                        break
+                    # Check val_pattern alignment for lattice negations
+                    if item.val is None or isinstance(item.val, WildcardTerm):
+                        if "val_pattern" in nraw and nraw.get("val_pattern") is not None:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation negation #{neg_id} unexpectedly carries val_pattern"
+                            )
+                            body_ok = False
+                            break
+                    else:
+                        nvty = _decl_val_ty(nd)
+                        assert nvty is not None
+                        exp_nv = env[item.val.name] if isinstance(item.val, VarTerm) else item.val.value
+                        if "val_pattern" not in nraw:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation negation #{neg_id} missing val_pattern"
+                            )
+                            body_ok = False
+                            break
+                        try:
+                            got_nv = decode_proof_value(
+                                nraw.get("val_pattern"), nvty, nd.set_elem_type
+                            )
+                        except (ValueError, TypeError) as exc:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation negation #{neg_id} val_pattern decode error: {exc}"
+                            )
+                            body_ok = False
+                            break
+                        if _tag_val(got_nv) != _tag_val(exp_nv):
+                            errs.append(
+                                f"Node #{nid} RuleDerivation negation #{neg_id} val_pattern={got_nv!r} != {exp_nv!r}"
+                            )
+                            body_ok = False
+                            break
+                    # Independently confirm negation holds in final table
+                    nterms = item.keys + (() if item.val is None else (item.val,))
+                    for nk_tagged, nv in oracle.tables[item.rel].items():
+                        nk_vals = tuple(_untag_val(x) for x in nk_tagged)
+                        nrow_vals = nk_vals if nd.lat_col is None else nk_vals + (nv,)
+                        if _match_terms(nterms, nrow_vals, env) is not None:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation negated atom `{item.rel}` contradicted by row {nrow_vals!r}"
+                            )
+                            body_ok = False
+                            break
+                    if not body_ok:
+                        break
+
+                elif isinstance(item, Filter):
+                    try:
+                        fres = eval_expr_py(item.expr, env)
+                    except Exception as exc:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation filter evaluation error: {exc}"
+                        )
+                        body_ok = False
+                        break
+                    if fres is not True:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation filter did not evaluate to True (got {fres!r})"
+                        )
+                        body_ok = False
+                        break
+
+                elif isinstance(item, LetBind):
+                    try:
+                        lres = eval_expr_py(item.expr, env)
+                    except Exception as exc:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation let `{item.target}` evaluation error: {exc}"
+                        )
+                        body_ok = False
+                        break
+                    if lres is SKIP:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation let `{item.target}` evaluated to Skip"
+                        )
+                        body_ok = False
+                        break
+                    if item.target in env:
+                        if _tag_val(env[item.target]) != _tag_val(lres):
+                            errs.append(
+                                f"Node #{nid} RuleDerivation let `{item.target}`={lres!r} != existing {env[item.target]!r}"
+                            )
+                            body_ok = False
+                            break
+                    else:
+                        env = dict(env)
+                        env[item.target] = lres
+
+                elif isinstance(item, AggBind):
+                    agg = raw_aggs[agg_i]
+                    agg_i += 1
+                    if not isinstance(agg, dict):
+                        errs.append(f"Node #{nid} malformed aggregate summary")
+                        body_ok = False
+                        break
+                    aop = agg.get("op")
+                    arel = agg.get("rel")
+                    mc = agg.get("matched_count")
+                    gk = agg.get("group_key")
+                    if aop != item.op or arel != item.rel:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg summary ({aop!r}, {arel!r}) != ({item.op!r}, {item.rel!r})"
+                        )
+                        body_ok = False
+                        break
+                    if (
+                        not isinstance(mc, int)
+                        or isinstance(mc, bool)
+                        or mc < 0
+                        or not isinstance(gk, list)
+                    ):
+                        errs.append(f"Node #{nid} invalid aggregate summary: {agg!r}")
+                        body_ok = False
+                        break
+                    try:
+                        recomp_cnt, recomp_res, res_ty, exp_gk = _eval_agg_for_env(
+                            item, env, oracle.tables, decls
+                        )
+                    except Exception as exc:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg recomputation error: {exc}"
+                        )
+                        body_ok = False
+                        break
+                    if recomp_res is SKIP:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg `{item.op}` over `{item.rel}` evaluated to Skip"
+                        )
+                        body_ok = False
+                        break
+                    if mc != recomp_cnt:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg matched_count={mc} != recomputed={recomp_cnt}"
+                        )
+                        body_ok = False
+                        break
+                    if len(gk) != len(exp_gk):
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg group_key len={len(gk)} != expected={len(exp_gk)}"
+                        )
+                        body_ok = False
+                        break
+                    ad = decls[item.rel]
+                    for gi, (g_raw, (exp_gv, g_ty)) in enumerate(zip(gk, exp_gk)):
+                        try:
+                            got_gv = decode_proof_value(g_raw, g_ty, ad.set_elem_type)
+                        except (ValueError, TypeError) as exc:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation agg group_key[{gi}] decode error: {exc}"
+                            )
+                            body_ok = False
+                            break
+                        if _tag_val(got_gv) != _tag_val(exp_gv):
+                            errs.append(
+                                f"Node #{nid} RuleDerivation agg group_key[{gi}]={got_gv!r} != {exp_gv!r}"
+                            )
+                            body_ok = False
+                            break
+                    if not body_ok:
+                        break
+                    if "result" not in agg:
+                        errs.append(f"Node #{nid} RuleDerivation agg summary missing `result`")
+                        body_ok = False
+                        break
+                    try:
+                        got_ares = decode_proof_value(
+                            agg.get("result"), res_ty, ad.set_elem_type
+                        )
+                    except (ValueError, TypeError) as exc:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg result decode error: {exc}"
+                        )
+                        body_ok = False
+                        break
+                    if _tag_val(got_ares) != _tag_val(recomp_res):
+                        errs.append(
+                            f"Node #{nid} RuleDerivation agg result={got_ares!r} != recomputed={recomp_res!r}"
+                        )
+                        body_ok = False
+                        break
+                    if item.target in env:
+                        if _tag_val(env[item.target]) != _tag_val(recomp_res):
+                            errs.append(
+                                f"Node #{nid} RuleDerivation agg target `{item.target}`={recomp_res!r} != existing {env[item.target]!r}"
+                            )
+                            body_ok = False
+                            break
+                    else:
+                        env = dict(env)
+                        env[item.target] = recomp_res
+
+            if body_ok:
+                # Re-derive head keys and head lattice value and assert exact match
+                recomp_keys: list[tuple[str, Any]] = []
+                head_ok = True
+                for ke in rule.head_keys:
+                    try:
+                        kv = eval_expr_py(ke, env)
+                    except Exception as exc:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation head key evaluation error: {exc}"
+                        )
+                        head_ok = False
+                        break
+                    if kv is SKIP:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation head key evaluated to Skip"
+                        )
+                        head_ok = False
+                        break
+                    recomp_keys.append(_tag_val(kv))
+                if head_ok:
+                    if tuple(recomp_keys) != head_key:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation head key mismatch: "
+                            f"recomputed={tuple(recomp_keys)!r} != claimed={head_key!r}"
+                        )
+                    if rule.head_val is not None:
+                        try:
+                            recomp_val = eval_expr_py(rule.head_val, env)
+                        except Exception as exc:
+                            errs.append(
+                                f"Node #{nid} RuleDerivation head value evaluation error: {exc}"
+                            )
+                        else:
+                            if recomp_val is SKIP:
+                                errs.append(
+                                    f"Node #{nid} RuleDerivation head value evaluated to Skip"
+                                )
+                            elif head_val is None or _tag_val(recomp_val) != _tag_val(head_val):
+                                errs.append(
+                                    f"Node #{nid} RuleDerivation head value mismatch: "
+                                    f"recomputed={recomp_val!r} != claimed={head_val!r}"
+                                )
+                    elif head_val is not None:
+                        errs.append(
+                            f"Node #{nid} RuleDerivation unexpected head value {head_val!r} on rel `{head_rel}`"
+                        )
 
         elif ntype == "LatticeJoin":
             ins = raw.get("inputs")
@@ -1703,7 +2243,9 @@ def verify_proof_dag(
             if nid in node_info and len(valid_ins) == len(ins):
                 rname, kt, claimed_val = node_info[nid]
                 d = decls[rname]
-                assert d.lat_col is not None
+                if d.lat_col is None:
+                    errs.append(f"Node #{nid} LatticeJoin on non-lattice rel `{rname}`")
+                    continue
                 lk = d.lat_col[1]
                 child_vals: list[Any] = []
                 for cid in valid_ins:
@@ -1729,91 +2271,164 @@ def verify_proof_dag(
         elif ntype == "Widened":
             pn = check_child(nid, raw.get("prev_node"), "prev_node")
             tn = check_child(nid, raw.get("trigger_node"), "trigger_node")
-            rname = raw.get("rel")
-            if rname in decls and decls[rname].lat_col is not None:
-                d = decls[rname]
-                lk = d.lat_col[1]  # type: ignore[index]
-                vty = _decl_val_ty(d)
-                assert vty is not None
+            if nid not in node_info:
+                continue
+            rname, kt, wv = node_info[nid]
+            d = decls[rname]
+            if d.lat_col is None:
+                errs.append(f"Node #{nid} Widened on non-lattice rel `{rname}`")
+                continue
+            lk = d.lat_col[1]
+            vty = _decl_val_ty(d)
+            assert vty is not None
+            try:
                 pv = decode_proof_value(raw.get("prev_value"), vty, d.set_elem_type)
                 tv = decode_proof_value(raw.get("trigger_value"), vty, d.set_elem_type)
                 jv = decode_proof_value(raw.get("joined_value"), vty, d.set_elem_type)
-                wv = decode_proof_value(raw.get("widened_value"), vty, d.set_elem_type)
-                if pn is not None and pn in node_info:
-                    if _tag_val(node_info[pn][2]) != _tag_val(pv):
+            except (ValueError, TypeError) as exc:
+                errs.append(f"Node #{nid} Widened value decode error: {exc}")
+                continue
+            if pn is not None:
+                if pn not in node_info:
+                    errs.append(f"Node #{nid} Widened prev_node #{pn} missing tuple")
+                else:
+                    pr, pk, pnv = node_info[pn]
+                    if pr != rname or pk != kt:
+                        errs.append(
+                            f"Node #{nid} Widened prev_node #{pn} tuple ({pr}, {pk}) != ({rname}, {kt})"
+                        )
+                    if _tag_val(pnv) != _tag_val(pv):
                         errs.append(f"Node #{nid} Widened prev_node value != prev_value")
-                if tn is not None and tn in node_info:
-                    if _tag_val(node_info[tn][2]) != _tag_val(tv):
+            if tn is not None:
+                if tn not in node_info:
+                    errs.append(f"Node #{nid} Widened trigger_node #{tn} missing tuple")
+                else:
+                    tr, tk, tnv = node_info[tn]
+                    if tr != rname or tk != kt:
+                        errs.append(
+                            f"Node #{nid} Widened trigger_node #{tn} tuple ({tr}, {tk}) != ({rname}, {kt})"
+                        )
+                    if _tag_val(tnv) != _tag_val(tv):
                         errs.append(f"Node #{nid} Widened trigger_node value != trigger_value")
-                rejoined = lattice_join(lk, pv, tv)
-                if _tag_val(rejoined) != _tag_val(jv):
-                    errs.append(
-                        f"Node #{nid} Widened join(prev, trigger)={rejoined!r} != joined_value={jv!r}"
-                    )
-                if not lattice_leq(lk, pv, jv) or not lattice_leq(lk, jv, wv) or _tag_val(jv) == _tag_val(wv):
-                    errs.append(
-                        f"Node #{nid} Widened violates strict extensiveness: prev={pv!r}, joined={jv!r}, widened={wv!r}"
-                    )
-                expected_w = lattice_widen(lk, pv, jv, sorted_thresholds)
-                if _tag_val(expected_w) != _tag_val(wv):
-                    errs.append(
-                        f"Node #{nid} Widened value {wv!r} != threshold widen {expected_w!r}"
-                    )
+            rejoined = lattice_join(lk, pv, tv)
+            if _tag_val(rejoined) != _tag_val(jv):
+                errs.append(
+                    f"Node #{nid} Widened join(prev, trigger)={rejoined!r} != joined_value={jv!r}"
+                )
+            if not lattice_leq(lk, pv, jv) or not lattice_leq(lk, jv, wv) or _tag_val(jv) == _tag_val(wv):
+                errs.append(
+                    f"Node #{nid} Widened violates strict extensiveness: prev={pv!r}, joined={jv!r}, widened={wv!r}"
+                )
+            expected_w = lattice_widen(lk, pv, jv, sorted_thresholds)
+            if _tag_val(expected_w) != _tag_val(wv):
+                errs.append(
+                    f"Node #{nid} Widened value {wv!r} != threshold widen {expected_w!r}"
+                )
 
         elif ntype == "Narrowed":
             pn = check_child(nid, raw.get("prior_node"), "prior_node")
             rn = check_child(nid, raw.get("rhs_node"), "rhs_node")
-            rname = raw.get("rel")
-            if rname in decls and decls[rname].lat_col is not None:
-                d = decls[rname]
-                lk = d.lat_col[1]  # type: ignore[index]
-                vty = _decl_val_ty(d)
-                assert vty is not None
+            if nid not in node_info:
+                continue
+            rname, kt, nv = node_info[nid]
+            d = decls[rname]
+            if d.lat_col is None:
+                errs.append(f"Node #{nid} Narrowed on non-lattice rel `{rname}`")
+                continue
+            lk = d.lat_col[1]
+            vty = _decl_val_ty(d)
+            assert vty is not None
+            try:
                 pv = decode_proof_value(raw.get("prior_value"), vty, d.set_elem_type)
                 rv = decode_proof_value(raw.get("rhs_value"), vty, d.set_elem_type)
-                nv = decode_proof_value(raw.get("narrowed_value"), vty, d.set_elem_type)
-                if pn is not None and pn in node_info:
-                    if _tag_val(node_info[pn][2]) != _tag_val(pv):
+            except (ValueError, TypeError) as exc:
+                errs.append(f"Node #{nid} Narrowed value decode error: {exc}")
+                continue
+            if pn is not None:
+                if pn not in node_info:
+                    errs.append(f"Node #{nid} Narrowed prior_node #{pn} missing tuple")
+                else:
+                    pr, pk, pnv = node_info[pn]
+                    if pr != rname or pk != kt:
+                        errs.append(
+                            f"Node #{nid} Narrowed prior_node #{pn} tuple ({pr}, {pk}) != ({rname}, {kt})"
+                        )
+                    if _tag_val(pnv) != _tag_val(pv):
                         errs.append(f"Node #{nid} Narrowed prior_node value != prior_value")
-                if rn is not None and rn in node_info:
-                    if _tag_val(node_info[rn][2]) != _tag_val(rv):
+            if rn is not None:
+                if rn not in node_info:
+                    errs.append(f"Node #{nid} Narrowed rhs_node #{rn} missing tuple")
+                else:
+                    rr2, rk2, rnv = node_info[rn]
+                    if rr2 != rname or rk2 != kt:
+                        errs.append(
+                            f"Node #{nid} Narrowed rhs_node #{rn} tuple ({rr2}, {rk2}) != ({rname}, {kt})"
+                        )
+                    if _tag_val(rnv) != _tag_val(rv):
                         errs.append(f"Node #{nid} Narrowed rhs_node value != rhs_value")
-                # Sandwich law: rhs <= narrowed <= prior AND strict tightening narrowed != prior
-                if (
-                    not lattice_leq(lk, rv, nv)
-                    or not lattice_leq(lk, nv, pv)
-                    or _tag_val(nv) == _tag_val(pv)
-                ):
-                    errs.append(
-                        f"Node #{nid} Narrowed violates sandwich law rhs <= narrowed < prior: "
-                        f"rhs={rv!r}, narrowed={nv!r}, prior={pv!r}"
-                    )
-                expected_n = lattice_narrow(lk, pv, rv)
-                if _tag_val(expected_n) != _tag_val(nv):
-                    errs.append(
-                        f"Node #{nid} Narrowed value {nv!r} != narrow(prior, rhs)={expected_n!r}"
-                    )
+            # Sandwich law: rhs <= narrowed <= prior AND strict tightening narrowed != prior
+            if (
+                not lattice_leq(lk, rv, nv)
+                or not lattice_leq(lk, nv, pv)
+                or _tag_val(nv) == _tag_val(pv)
+            ):
+                errs.append(
+                    f"Node #{nid} Narrowed violates sandwich law rhs <= narrowed < prior: "
+                    f"rhs={rv!r}, narrowed={nv!r}, prior={pv!r}"
+                )
+            expected_n = lattice_narrow(lk, pv, rv)
+            if _tag_val(expected_n) != _tag_val(nv):
+                errs.append(
+                    f"Node #{nid} Narrowed value {nv!r} != narrow(prior, rhs)={expected_n!r}"
+                )
 
         elif ntype == "NegatedAbsence":
             nrel = raw.get("rel")
             kpat = raw.get("key_pattern")
             reason = raw.get("reason")
-            if nrel not in decls or not isinstance(kpat, list) or not isinstance(reason, str):
+            if (
+                not isinstance(nrel, str)
+                or nrel not in decls
+                or not isinstance(kpat, list)
+                or not isinstance(reason, str)
+            ):
                 errs.append(f"Node #{nid} malformed NegatedAbsence: {raw!r}")
+                continue
+            d = decls[nrel]
+            if len(kpat) != len(d.key_cols):
+                errs.append(
+                    f"Node #{nid} NegatedAbsence key_pattern arity mismatch for `{nrel}`: "
+                    f"expected {len(d.key_cols)}, got {len(kpat)}"
+                )
                 continue
             if neg_reason_counts is not None:
                 neg_reason_counts[reason] = neg_reason_counts.get(reason, 0) + 1
-            d = decls[nrel]
             tbl = oracle.tables[nrel]
 
+            decoded_pat: list[tuple[str, Any] | None] = []
+            pat_ok = True
+            for i, pat in enumerate(kpat):
+                if pat == "_":
+                    decoded_pat.append(None)
+                else:
+                    try:
+                        decoded_pat.append(
+                            _tag_val(
+                                decode_proof_value(pat, d.key_cols[i][1], d.set_elem_type)
+                            )
+                        )
+                    except (ValueError, TypeError) as exc:
+                        errs.append(
+                            f"Node #{nid} NegatedAbsence key_pattern[{i}] decode error: {exc}"
+                        )
+                        pat_ok = False
+                        break
+            if not pat_ok:
+                continue
+
             def matches_pat(kt: tuple[tuple[str, Any], ...]) -> bool:
-                for i, pat in enumerate(kpat):
-                    if pat == "_":
-                        continue
-                    pv = _tag_val(
-                        decode_proof_value(pat, d.key_cols[i][1], d.set_elem_type)
-                    )
-                    if kt[i] != pv:
+                for i, dp in enumerate(decoded_pat):
+                    if dp is not None and kt[i] != dp:
                         return False
                 return True
 
@@ -1823,30 +2438,62 @@ def verify_proof_dag(
                         f"Node #{nid} NegatedAbsence(absent_in_stratum) contradicted: matching tuple exists in {nrel}"
                     )
             elif reason == "bottom_value":
-                if any(matches_pat(kt) for kt in tbl):
+                if d.lat_col is None:
+                    errs.append(
+                        f"Node #{nid} NegatedAbsence(bottom_value) invalid on non-lattice rel `{nrel}`"
+                    )
+                elif any(matches_pat(kt) for kt in tbl):
                     errs.append(
                         f"Node #{nid} NegatedAbsence(bottom_value) contradicted: key exists in {nrel}"
                     )
             elif reason == "value_mismatch":
                 vty = _decl_val_ty(d)
-                assert vty is not None
-                exp_v = decode_proof_value(raw.get("expected"), vty, d.set_elem_type)
-                act_v = decode_proof_value(raw.get("actual"), vty, d.set_elem_type)
-                kt = _decode_proof_key(d, kpat)
-                if kt not in tbl:
+                if vty is None:
                     errs.append(
-                        f"Node #{nid} NegatedAbsence(value_mismatch) key missing in final table {nrel}"
+                        f"Node #{nid} NegatedAbsence(value_mismatch) invalid on non-lattice rel `{nrel}`"
+                    )
+                elif any(dp is None for dp in decoded_pat):
+                    errs.append(
+                        f"Node #{nid} NegatedAbsence(value_mismatch) cannot use wildcard key_pattern"
                     )
                 else:
-                    final_v = tbl[kt]
-                    if _tag_val(final_v) != _tag_val(act_v):
+                    try:
+                        exp_v = decode_proof_value(raw.get("expected"), vty, d.set_elem_type)
+                        act_v = decode_proof_value(raw.get("actual"), vty, d.set_elem_type)
+                    except (ValueError, TypeError) as exc:
                         errs.append(
-                            f"Node #{nid} NegatedAbsence(value_mismatch) actual={act_v!r} != final={final_v!r}"
+                            f"Node #{nid} NegatedAbsence(value_mismatch) value decode error: {exc}"
                         )
-                    if _tag_val(final_v) == _tag_val(exp_v):
+                        continue
+                    if "val_pattern" in raw and raw.get("val_pattern") is not None:
+                        try:
+                            vp_v = decode_proof_value(
+                                raw.get("val_pattern"), vty, d.set_elem_type
+                            )
+                        except (ValueError, TypeError) as exc:
+                            errs.append(
+                                f"Node #{nid} NegatedAbsence(value_mismatch) val_pattern decode error: {exc}"
+                            )
+                            continue
+                        if _tag_val(vp_v) != _tag_val(exp_v):
+                            errs.append(
+                                f"Node #{nid} NegatedAbsence(value_mismatch) val_pattern={vp_v!r} != expected={exp_v!r}"
+                            )
+                    kt = tuple(dp for dp in decoded_pat if dp is not None)
+                    if kt not in tbl:
                         errs.append(
-                            f"Node #{nid} NegatedAbsence(value_mismatch) expected==actual ({exp_v!r})"
+                            f"Node #{nid} NegatedAbsence(value_mismatch) key missing in final table {nrel}"
                         )
+                    else:
+                        final_v = tbl[kt]
+                        if _tag_val(final_v) != _tag_val(act_v):
+                            errs.append(
+                                f"Node #{nid} NegatedAbsence(value_mismatch) actual={act_v!r} != final={final_v!r}"
+                            )
+                        if _tag_val(final_v) == _tag_val(exp_v):
+                            errs.append(
+                                f"Node #{nid} NegatedAbsence(value_mismatch) expected==actual ({exp_v!r})"
+                            )
             else:
                 errs.append(f"Node #{nid} unknown NegatedAbsence reason `{reason}`")
 
@@ -2836,54 +3483,94 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
         )
 
     if family == 1:
-        # Family 1: Mutually recursive Interval loops with random thresholds & narrowing
+        # Family 1: Mutually recursive mixed-SCC Interval loops (upward & downward + 64-bit thresholds & narrowing)
         n_keys = rng.randint(2, 4)
         bound = rng.randint(5, 25)
         step = rng.randint(1, 3)
         wdelay = rng.randint(0, 3)
         niters = rng.randint(0, 5)
-        ts = tuple(sorted({rng.randint(-20, 60) for _ in range(rng.randint(0, 5))}))
-        facts = [
-            Fact("P", (k,), PyInterval.make(rng.randint(-4, 2), rng.randint(2, 5)))
-            for k in range(n_keys)
-        ]
+        downward = (round_idx // 8) % 2 == 1
+        if downward:
+            ts_set = {rng.randint(-60, 20) for _ in range(rng.randint(0, 4))}
+            if rng.random() < 0.5:
+                ts_set.add(INT64_MIN)
+            ts = tuple(sorted(ts_set))
+            facts = [
+                Fact("P", (k,), PyInterval.make(rng.randint(-2, 4), rng.randint(4, 6)))
+                for k in range(n_keys)
+            ]
+            step_q_expr: Expr = CallExpr(
+                "iv_sub",
+                (
+                    CallExpr("iv_meet", (VarExpr("r"), CallExpr("iv_ge", (LitExpr(-bound),)))),
+                    CallExpr("iv", (LitExpr(step), LitExpr(step))),
+                ),
+            )
+            step_p_expr: Expr = CallExpr(
+                "iv_sub",
+                (
+                    CallExpr("iv_meet", (VarExpr("r"), CallExpr("iv_ge", (LitExpr(-bound),)))),
+                    CallExpr("iv", (LitExpr(1), LitExpr(1))),
+                ),
+            )
+        else:
+            ts_set = {rng.randint(-20, 60) for _ in range(rng.randint(0, 4))}
+            if rng.random() < 0.5:
+                ts_set.add(INT64_MAX)
+            ts = tuple(sorted(ts_set))
+            facts = [
+                Fact("P", (k,), PyInterval.make(rng.randint(-4, 2), rng.randint(2, 5)))
+                for k in range(n_keys)
+            ]
+            step_q_expr = CallExpr(
+                "iv_add",
+                (
+                    CallExpr("iv_meet", (VarExpr("r"), CallExpr("iv_le", (LitExpr(bound),)))),
+                    CallExpr("iv", (LitExpr(step), LitExpr(step))),
+                ),
+            )
+            step_p_expr = CallExpr(
+                "iv_add",
+                (
+                    CallExpr("iv_meet", (VarExpr("r"), CallExpr("iv_le", (LitExpr(bound),)))),
+                    CallExpr("iv", (LitExpr(1), LitExpr(1))),
+                ),
+            )
         return LatticeProgramIR(
             name=f"R{round_idx:03d}_iv_widen_narrow",
             decls=(
                 Decl("P", (("k", "Int"),), ("r", "Interval"), is_output=True),
                 Decl("Q", (("k", "Int"),), ("r", "Interval"), is_output=True),
+                Decl("Tag", (("k", "Int"),), ("s", "SetUnion"), is_output=True, set_elem_type="Int"),
             ),
             facts=tuple(facts),
             rules=(
                 Rule(
+                    "Tag",
+                    (VarExpr("k"),),
+                    SetLitExpr((VarExpr("k"),)),
+                    (PosAtom("P", (VarTerm("k"),), WildcardTerm()),),
+                ),
+                Rule(
                     "Q",
                     (VarExpr("k"),),
-                    CallExpr(
-                        "iv_add",
-                        (
-                            CallExpr("iv_meet", (VarExpr("r"), CallExpr("iv_le", (LitExpr(bound),)))),
-                            CallExpr("iv", (LitExpr(step), LitExpr(step))),
-                        ),
+                    step_q_expr,
+                    (
+                        PosAtom("P", (VarTerm("k"),), VarTerm("r")),
+                        PosAtom("Tag", (VarTerm("k"),), WildcardTerm()),
                     ),
-                    (PosAtom("P", (VarTerm("k"),), VarTerm("r")),),
                 ),
                 Rule(
                     "P",
                     (VarExpr("k"),),
-                    CallExpr(
-                        "iv_add",
-                        (
-                            CallExpr("iv_meet", (VarExpr("r"), CallExpr("iv_le", (LitExpr(bound),)))),
-                            CallExpr("iv", (LitExpr(1), LitExpr(1))),
-                        ),
-                    ),
+                    step_p_expr,
                     (PosAtom("Q", (VarTerm("k"),), VarTerm("r")),),
                 ),
             ),
             widen_delay=wdelay,
             widen_thresholds=ts,
             narrow_iterations=niters,
-            explain_rels=("P", "Q"),
+            explain_rels=("P", "Q", "Tag"),
         )
 
     if family == 2:
@@ -3025,17 +3712,21 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
         )
 
     if family == 5:
-        # Family 5: Flat<Int> constant propagation + flat_mul(Top, 0) + flat_unwrap Kleene Skip
+        # Family 5: Recursive Flat<Int> constant propagation + flat_mul(Top, 0) + flat_add/flat_sub + flat_unwrap Skip
         n_vars = rng.randint(4, 7)
         facts = []
+        for _ in range(rng.randint(3, 7)):
+            facts.append(Fact("Flow", (rng.randrange(n_vars), rng.randrange(n_vars))))
         for v in range(n_vars):
-            for _ in range(rng.randint(1, 3)):
+            for _ in range(rng.randint(1, 2)):
                 facts.append(Fact("Val", (v,), rng.choice((-5, 0, 1, 2, 7))))
         mul_c = rng.choice((0, 0, 1, -3, 4))
-        add_c = rng.randint(-5, 5)
+        shift_c = rng.randint(-5, 5)
+        shift_op = rng.choice(("flat_add", "flat_sub"))
         return LatticeProgramIR(
             name=f"R{round_idx:03d}_flat_const_prop",
             decls=(
+                Decl("Flow", (("u", "Int"), ("v", "Int")), is_output=False),
                 Decl("Val", (("k", "Int"),), ("v", "Flat<Int>"), is_output=True),
                 Decl("Scaled", (("k", "Int"),), ("v", "Flat<Int>"), is_output=True),
                 Decl("Shifted", (("k", "Int"),), ("v", "Flat<Int>"), is_output=True),
@@ -3043,6 +3734,12 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
             ),
             facts=tuple(facts),
             rules=(
+                Rule(
+                    "Val",
+                    (VarExpr("v"),),
+                    VarExpr("x"),
+                    (PosAtom("Val", (VarTerm("u"),), VarTerm("x")), PosAtom("Flow", (VarTerm("u"), VarTerm("v")))),
+                ),
                 Rule(
                     "Scaled",
                     (VarExpr("k"),),
@@ -3052,7 +3749,7 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
                 Rule(
                     "Shifted",
                     (VarExpr("k"),),
-                    CallExpr("flat_add", (VarExpr("v"), LitExpr(add_c))),
+                    CallExpr(shift_op, (VarExpr("v"), LitExpr(shift_c))),
                     (PosAtom("Scaled", (VarTerm("k"),), VarTerm("v")),),
                 ),
                 Rule(
@@ -3065,11 +3762,11 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
                     ),
                 ),
             ),
-            explain_rels=("Val", "Scaled", "Concrete"),
+            explain_rels=("Val", "Scaled", "Shifted", "Concrete"),
         )
 
     if family == 6:
-        # Family 6: SetUnion recursive propagation + union/intersect/diff/is_subset/size
+        # Family 6: SetUnion recursive propagation + union/intersect/diff/is_subset/size + in/not in
         n_nodes = rng.randint(4, 6)
         facts = []
         for _ in range(rng.randint(4, 9)):
@@ -3079,13 +3776,14 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
             facts.append(Fact("S", (u,), PySet.of(elems)))
         probe = PySet.of([rng.randint(0, 5), rng.randint(0, 5)])
         drop = PySet.of([rng.randint(0, 4)])
+        needle = rng.randint(0, 5)
         return LatticeProgramIR(
             name=f"R{round_idx:03d}_setunion_ops",
             decls=(
                 Decl("Edge", (("u", "Int"), ("v", "Int")), is_output=False),
                 Decl("S", (("n", "Int"),), ("s", "SetUnion"), is_output=True, set_elem_type="Int"),
                 Decl("Derived", (("n", "Int"),), ("s", "SetUnion"), is_output=True, set_elem_type="Int"),
-                Decl("Meta", (("n", "Int"), ("sz", "Int"), ("sub", "Bool")), is_output=True),
+                Decl("Meta", (("n", "Int"), ("sz", "Int"), ("sub", "Bool"), ("has", "Bool")), is_output=True),
             ),
             facts=tuple(facts),
             rules=(
@@ -3105,7 +3803,10 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
                             CallExpr("intersect", (VarExpr("s"), LitExpr(probe))),
                         ),
                     ),
-                    (PosAtom("S", (VarTerm("n"),), VarTerm("s")),),
+                    (
+                        PosAtom("S", (VarTerm("n"),), VarTerm("s")),
+                        Filter(BinExpr("not in", LitExpr(99), VarExpr("s"))),
+                    ),
                 ),
                 Rule(
                     "Meta",
@@ -3113,6 +3814,7 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
                         VarExpr("n"),
                         CallExpr("size", (VarExpr("s"),)),
                         CallExpr("is_subset", (LitExpr(probe), VarExpr("s"))),
+                        BinExpr("in", LitExpr(needle), VarExpr("s")),
                     ),
                     None,
                     (PosAtom("S", (VarTerm("n"),), VarTerm("s")),),
@@ -3121,12 +3823,13 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
             explain_rels=("S", "Derived", "Meta"),
         )
 
-    # Family 7: All 6 aggregations + Kleene 3VL Skip + stratified not
+    # Family 7: All 6 aggregations (incl. over lat) + Kleene 3VL (||, &&, !) + stratified not
     n_grps = rng.randint(3, 5)
     facts = [Fact("Grp", (g,)) for g in range(n_grps)]
     for g in range(n_grps - 1):  # keep last group empty intentionally!
         for k in range(rng.randint(1, 5)):
             facts.append(Fact("Item", (g, k, rng.randint(-20, 20))))
+            facts.append(Fact("LatItem", (g, k), rng.randint(-15, 15)))
     for g in range(n_grps):
         s_tok = rng.choice(("42", "-7", "not_int", "0", "99999999999999999999999"))
         facts.append(Fact("Raw", (g, s_tok, rng.choice((True, False)))))
@@ -3135,11 +3838,14 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
         decls=(
             Decl("Grp", (("g", "Int"),), is_output=False),
             Decl("Item", (("g", "Int"), ("k", "Int"), ("v", "Int")), is_output=False),
+            Decl("LatItem", (("g", "Int"), ("k", "Int")), ("v", "Min<Int>"), is_output=False),
             Decl("Raw", (("g", "Int"), ("s", "Str"), ("f", "Bool")), is_output=False),
             Decl("Stats", (("g", "Int"), ("c", "Int"), ("cd", "Int"), ("tot", "Int")), is_output=True),
+            Decl("LatSum", (("g", "Int"), ("tot", "Int")), is_output=True),
             Decl("Bag", (("g", "Int"),), ("s", "SetUnion"), is_output=True, set_elem_type="Int"),
             Decl("Extrema", (("g", "Int"), ("lo", "Int"), ("hi", "Int")), is_output=True),
             Decl("KleeneOut", (("g", "Int"),), is_output=True),
+            Decl("KleeneAndOut", (("g", "Int"),), is_output=True),
         ),
         facts=tuple(facts),
         rules=(
@@ -3152,6 +3858,15 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
                     AggBind("c", "count", None, "Item", (VarTerm("g"), VarTerm("k0"), VarTerm("v0"))),
                     AggBind("cd", "count_distinct", "v1", "Item", (VarTerm("g"), VarTerm("k1"), VarTerm("v1"))),
                     AggBind("tot", "sum", "v2", "Item", (VarTerm("g"), VarTerm("k2"), VarTerm("v2"))),
+                ),
+            ),
+            Rule(
+                "LatSum",
+                (VarExpr("g"), VarExpr("ltot")),
+                None,
+                (
+                    PosAtom("Grp", (VarTerm("g"),)),
+                    AggBind("ltot", "sum", "lv", "LatItem", (VarTerm("g"), VarTerm("lk")), VarTerm("lv")),
                 ),
             ),
             Rule(
@@ -3188,8 +3903,26 @@ def generate_random_program(seed: int, round_idx: int) -> LatticeProgramIR:
                     ),
                 ),
             ),
+            Rule(
+                "KleeneAndOut",
+                (VarExpr("g"),),
+                None,
+                (
+                    PosAtom("Raw", (VarTerm("g"), VarTerm("s"), VarTerm("f"))),
+                    Filter(
+                        UnaryExpr(
+                            "!",
+                            BinExpr(
+                                "&&",
+                                BinExpr(">", CallExpr("parse_int", (VarExpr("s"),)), LitExpr(5)),
+                                VarExpr("f"),
+                            ),
+                        )
+                    ),
+                ),
+            ),
         ),
-        explain_rels=("Stats", "Bag", "Extrema", "KleeneOut"),
+        explain_rels=("Stats", "LatSum", "Bag", "Extrema", "KleeneOut", "KleeneAndOut"),
     )
 
 
@@ -3223,9 +3956,9 @@ def run_latticelog_batch(
 
 
 def _sample_explain_queries(
-    prog: LatticeProgramIR, oracle: OracleResult, max_per_prog: int = 4
+    prog: LatticeProgramIR, oracle: OracleResult, max_per_prog: int = 8
 ) -> list[tuple[str, tuple[tuple[str, Any], ...], Any, list[Any]]]:
-    """Choose deterministic explain queries from oracle output rows."""
+    """Choose deterministic explain queries covering every requested output relation."""
     queries: list[tuple[str, tuple[tuple[str, Any], ...], Any, list[Any]]] = []
     decls = {d.name: d for d in prog.decls}
     target_rels = prog.explain_rels or tuple(d.name for d in prog.output_decls())
