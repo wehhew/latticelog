@@ -40,7 +40,7 @@
 | **Stage 9（`v0.2.0` 阈值加宽与有界窄化）** | `WideningLattice::narrow`、`Interval::{meet, narrow, widen_with_thresholds, narrow_with_thresholds, le, ge, lt, gt}`、`widen_thresholds` 与有界 `narrow_iterations`、6 个区间内置函数（`iv_meet`/`iv_join`/`iv_{le,ge,lt,gt}`），以及第 6 类 `Narrowed` 溯源节点 | **已完成** |
 | **Stage 10（`v0.2.0` DSL 与 API v2）** | `ShredExpr::Coalesce`（`Found \| BranchMiss \| SkipRule`）、`#non_exhaustive` SemVer 加固、新增 11 个内置函数（**共 51 个**：`is_subset` + 纯 ASCII 字符串与转换函数）、新增 2 种分层聚合（**共 6 种**：`count_distinct`、`collect_set`） | **已完成** |
 | **Stage 11 与证伪加固（`v0.2.0`）** | 64 位 Soufflé 2.5 双文本跨引擎差分 CI（`souffle-diff`）、隔离 `--target-dir` 突变套件（`verify_mutations.py`）、VS Code `.dl` TextMate 语法高亮（`editors/vscode/`），以及全量 F1–F8 逻辑证伪加固（指数 `Set` DAG 构池拦截、`safe_json_string`、`Float` JSON 无损往返、混合 SCC 窄化与 `E006` `Flat<Any>` 防护） | **已完成** |
-| **体积瘦身与验证体系 v2（`v0.2.1`）** | 三波泛型与内核瘦身（`wasm-gc` raw **`-11.5%`** / `wasm` raw **`-13.5%`**）、无闭包 Pratt 爬升解析器（`parse_binop_h`）根治 `--target wasm` 255 层嵌套栈溢出、JSON 未知键确定性修复、零共享纯 Python 任意精度 Lattice 预言机 + 全 6 类 Proof DAG 反算器（`lattice-diff` 常驻 CI）、四端高维状态机模糊测试、**20/20 `KILLED`** 定向突变与 **3 OS × 4 端 = 12 组合 SHA-256 比特一致** 认证 | **已完成** |
+| **体积瘦身与验证体系 v2（`v0.2.1`）** | 三波泛型与内核瘦身（`wasm-gc` raw **`-11.5%`** / `wasm` raw **`-13.5%`**）、无闭包 Pratt 爬升解析器（`parse_binop_h`）根治 `--target wasm` 255 层嵌套栈溢出、JSON 未知键确定性修复、仓内可复现 Wasm 体积探针（`scripts/measure_wasm_size.py`）、零共享纯 Python 任意精度 Lattice 预言机 + 全 6 类 Proof DAG 反算器（`lattice-diff` 常驻 CI）、180 步四端高维状态机模糊测试与 **20/20 `KILLED`** 定向突变 | **已完成** |
 
 ---
 
@@ -86,7 +86,7 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 
 > **增量与加宽等价性说明**：非加宽层在 `add_fact` 后执行真正的半朴素增量收敛，并跳过未受影响低层（`B3b-3` 加速 **27×–96×**）。由于 Cousot 加宽跨轮不满足结合律，含可加宽格（`Interval` 或带 `widen` 的自定义格）的递归层在上游变更时会自动触发整层及下游传递重算，以保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` 严格等价。
 
-**Release Wasm 产物体积**（实测于 **`v0.2.1`**，`moonc v1.0.0-rc2+ca74ebe6d`，按十进制 `1 KB = 1,000 B` 换算；完整调用全量公开 API 的裸引擎探针——含 `Engine`、`validate_program[_with]`、`fork`、`query_typed_rows`、`query_typed`、`explain[_json_str]`、`retract_key_json_str`、`load_json_str_rows`、`query_json`、`load_json_str_shred` + `Coalesce`、`load_json_str_doc`，0 `BigInt`/`quickcheck` 泄露）：
+**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，按十进制 `1 KB = 1,000 B` 换算、Python `gzip` level 9 `mtime=0`；完整调用全量公开 API 的裸引擎探针，0 `BigInt`/`quickcheck` 泄露）：
 - `wasm-gc --release --strip`：**473.9 KB raw / 182.5 KB gzip**（`473,928 B` / `182,518 B`；不含 `Int64::from_json` 路径：**467.3 KB / 180.2 KB gzip**，`467,255 B` / `180,240 B`）
 - `wasm --release --strip`：**555.4 KB raw / 248.3 KB gzip**（`555,384 B` / `248,314 B`；不含 `Int64::from_json` 路径：**547.2 KB / 244.8 KB gzip**，`547,236 B` / `244,798 B`）
 
@@ -108,7 +108,7 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 | **语言与检查能力** | 运行期 DSL + `^~~~` 诊断、E006 单调性分层、分层 `not`、无环 `let`、`agg`（`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`）、51 个内置函数、VS Code `.dl` 语法高亮 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、含 `moon prove` 辅助引理 | 编程 API 构图（不支持 DSL、`not`、算术、聚合或动态改规则） |
 | **增量与回撤策略** | 非加宽层半朴素增量 `add_fact` + `Engine::fork()` 沙盒隔离；`retract` 与可加宽递归层采用受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive）增量删除 |
 | **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（6 类节点含 `Narrowed` + 压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `Coalesce`、`load_json_doc`） | 无 | 无 |
-| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`，3 OS × 4 端比特一致），零第三方依赖，64 位 Soufflé + 纯 Python Lattice 预言机双异构差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
+| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`，Linux + Windows 四端 CI），零第三方依赖，64 位 Soufflé + 纯 Python Lattice 预言机双异构差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
 
 > **边界说明**：在「纯正 Datalog 细粒度单事实删除」这一细分场景中，`icyaaaww/moondelta` 实现了专用的 DRed 算法；`latticelog` `v0.2.x` 为保证格加宽/窄化、分层否定与聚合语义的绝对等价，在 `retract` 与可加宽递归层采用了受影响分层传递闭包重算（带格 DRed 规划在 `v0.3.0`）。
 
@@ -139,12 +139,13 @@ moon bench --release --target js
 moon bench --release --target wasm
 moon bench --release --target native
 
-# 自检 Dogfooding + 纯 Python Lattice 预言机 + 20 项突变清单检查 + Python 全量测试（83 项）+ 仓库卫生门禁
+# 自检 Dogfooding + 纯 Python Lattice 预言机 + 20 项突变清单检查 + Wasm 体积探针 + Python 全量测试（83 项）+ 仓库卫生门禁
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/souffle_diff build --target js
 python3 scripts/lattice_diff.py --rounds 300
 python3 scripts/verify_mutations.py --dry-run
+python3 scripts/measure_wasm_size.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 python3 scripts/check_repo_hygiene.py
 ```
