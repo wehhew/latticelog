@@ -23,6 +23,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATALOG_DIR = REPO_ROOT / "datalog"
@@ -416,6 +417,7 @@ def measure() -> dict[str, dict[str, int | float]]:
         "_meta": {
             "version": version,
             "moonc": moonc_ver,
+            "zlib": getattr(zlib, "ZLIB_RUNTIME_VERSION", zlib.ZLIB_VERSION),
             "gzip_spec": "python gzip.compress(raw, compresslevel=9, mtime=0)",
             "kb_unit": "decimal (1 KB = 1,000 B)",
         },
@@ -432,7 +434,8 @@ def main() -> int:
     meta = res["_meta"]
     print(
         f"=== wehhew/latticelog@{meta['version']} Wasm Probe ({meta['moonc']}) ===\n"
-        f"  compression: {meta['gzip_spec']} | unit: {meta['kb_unit']}"
+        f"  compression: {meta['gzip_spec']} (zlib {meta['zlib']}) | unit: {meta['kb_unit']}\n"
+        f"  note: raw .wasm bytes are OS-independent; gzip bytes depend on host zlib build."
     )
     for k, v in res.items():
         if k == "_meta":

@@ -15,14 +15,14 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
   - Converged production stdlib `Map[K, V]` instantiations from 20 down to **3** (`Map[String, Json]`, `Map[String, JsonIntEncoding]`, `Map[String, Int32]`) via compact open-addressed registries (`CustomLatticeRegistry`, `CustomFnRegistry`, `CheckEnv`, `ExprTypeEnv`, `ValToneEnv`).
   - Converged stdlib sorting from 6 instantiations down to **1** (`Array[Int32]::sort_by`) plus zero-allocation in-place unsigned `sort_valids_u32` / `sort_dedup_valids_inplace`, `sort_strings_lex`, lazily initialized `SetSortMemo`, and amortized doubling compaction in `str_split_set`.
   - Refactored `datalog/builtins.mbt` into a compact table-driven `BuiltinSig` dispatch (preserving `all_builtin_fn_names()` for VS Code grammar drift checks), deduplicated frontend/eval/JSON decoding & kernel storage helpers (`rebuild_*_slots`, `exec_intersect_ordered`, `alloc_join_proof_unchecked`, zero-temp-array `for_each_proof_child`), and removed stale `"json_bridge.mbt"` audit exemptions from `tools/ci_audit/audit.mbt`.
-  - **Reproducible bare-engine Wasm size** (run `python3 scripts/measure_wasm_size.py`; `--release --strip`, `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, `Python gzip.compress(raw, compresslevel=9, mtime=0)`, compared against pre-slimming `v0.2.0` code at `ceafe28` under the same probe; bumping `version()` `"0.2.0" -> "0.2.1"` keeps raw bytes identical to PR #47 while shifting gzip by `-1 B` on three probes):
+  - **Reproducible bare-engine Wasm size** (run `python3 scripts/measure_wasm_size.py`; `--release --strip`, `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, `Python gzip.compress(raw, compresslevel=9, mtime=0)`). **Raw `.wasm` byte counts are OS-independent and byte-exact** across Linux and Windows (compared against pre-slimming `ceafe28` under the same probe); exact `gzip` byte counts depend on the host `zlib` implementation (`Linux stock zlib 1.3.1` vs `Windows 1.3.1.zlib-ng`):
     - Full public API probe (`probe_with_typed`, incl. `query_typed` `Int32`/`Int64`):
-      - `wasm-gc`: **473.9 KB raw / 182.5 KB gzip** (`473,928 B` / `182,518 B`; **`-11.51%` raw / `-8.40%` gzip** vs `535,550 B` / `199,260 B`)
-      - `wasm`: **555.4 KB raw / 248.3 KB gzip** (`555,384 B` / `248,314 B`; **`-13.45%` raw / `-8.43%` gzip** vs `641,681 B` / `271,171 B`)
+      - `wasm-gc`: **473.9 KB raw** (`473,928 B`, **`-11.51%`** vs `535,550 B`) / **182.2 KB gzip** on Linux `zlib 1.3.1` (`182,165 B`, **`-8.06%`** vs `198,144 B`; Windows `1.3.1.zlib-ng`: **182.5 KB**, `182,518 B`, `-8.40%` vs `199,260 B`)
+      - `wasm`: **555.4 KB raw** (`555,384 B`, **`-13.45%`** vs `641,681 B`) / **247.5 KB gzip** on Linux `zlib 1.3.1` (`247,455 B`, **`-8.31%`** vs `269,881 B`; Windows `1.3.1.zlib-ng`: **248.3 KB**, `248,314 B`, `-8.43%` vs `271,171 B`)
     - Without `Int64::from_json` (`probe_no_i64_fromjson`, `RowView`/`FromRow` path):
-      - `wasm-gc`: **467.3 KB raw / 180.2 KB gzip** (`467,255 B` / `180,240 B`; **`-11.52%` raw / `-8.20%` gzip**)
-      - `wasm`: **547.2 KB raw / 244.8 KB gzip** (`547,236 B` / `244,798 B`; **`-13.62%` raw / `-8.51%` gzip**)
-  - Preserves full `B1–B7` release benchmark coverage (`moon bench --release`) with zero regressions.
+      - `wasm-gc`: **467.3 KB raw** (`467,255 B`, **`-11.52%`** vs `528,103 B`) / **178.7 KB gzip** on Linux `zlib 1.3.1` (`178,736 B`; Windows `1.3.1.zlib-ng`: **180.2 KB**, `180,240 B`)
+      - `wasm`: **547.2 KB raw** (`547,236 B`, **`-13.62%`** vs `633,522 B`) / **243.9 KB gzip** on Linux `zlib 1.3.1` (`243,870 B`; Windows `1.3.1.zlib-ng`: **244.8 KB**, `244,798 B`)
+  - Retains the full `B1–B7` release benchmark suite (`moon bench --release`) unchanged in scope.
 
 ### Fixed (Correctness & Determinism Hardening, PR #45 & PR #47)
 

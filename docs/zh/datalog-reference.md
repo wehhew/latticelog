@@ -274,9 +274,9 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 | **B7-narrow** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=4`） | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50 变量带守卫 `Interval`（`widen_thresholds` + `narrow_iterations=4`） | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，按十进制 `1 KB = 1,000 B` 换算、Python `gzip` level 9 `mtime=0`；完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏）：
-- `wasm-gc --release --strip`：**473.9 KB raw / 182.5 KB gzip**（`473,928 B` / `182,518 B`；不含 `Int64::from_json` 路径：**467.3 KB / 180.2 KB gzip**，`467,255 B` / `180,240 B`）
-- `wasm --release --strip`：**555.4 KB raw / 248.3 KB gzip**（`555,384 B` / `248,314 B`；不含 `Int64::from_json` 路径：**547.2 KB / 244.8 KB gzip**，`547,236 B` / `244,798 B`）
+**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**473.9 KB raw**（`473,928 B`）/ **182.2 KB gzip**（Linux `zlib 1.3.1`：`182,165 B`；Windows `1.3.1.zlib-ng`：**182.5 KB**，`182,518 B`）；不含 `Int64::from_json` 路径：**467.3 KB raw**（`467,255 B`）/ **178.7 KB**（`178,736 B`，Linux `zlib 1.3.1`）或 **180.2 KB**（`180,240 B`，Windows `1.3.1.zlib-ng`）
+- `wasm --release --strip`：**555.4 KB raw**（`555,384 B`）/ **247.5 KB gzip**（Linux `zlib 1.3.1`：`247,455 B`；Windows `1.3.1.zlib-ng`：**248.3 KB**，`248,314 B`）；不含 `Int64::from_json` 路径：**547.2 KB raw**（`547,236 B`）/ **243.9 KB**（`243,870 B`，Linux `zlib 1.3.1`）或 **244.8 KB**（`244,798 B`，Windows `1.3.1.zlib-ng`）
 
 本地复现命令：
 
@@ -285,6 +285,7 @@ moon bench --release --target wasm-gc
 moon bench --release --target js
 moon bench --release --target wasm
 moon bench --release --target native
+python3 scripts/measure_wasm_size.py
 ```
 
 ---

@@ -86,9 +86,9 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 
 > **增量与加宽等价性说明**：非加宽层在 `add_fact` 后执行真正的半朴素增量收敛，并跳过未受影响低层（`B3b-3` 加速 **27×–96×**）。由于 Cousot 加宽跨轮不满足结合律，含可加宽格（`Interval` 或带 `widen` 的自定义格）的递归层在上游变更时会自动触发整层及下游传递重算，以保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` 严格等价。
 
-**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，按十进制 `1 KB = 1,000 B` 换算、Python `gzip` level 9 `mtime=0`；完整调用全量公开 API 的裸引擎探针，0 `BigInt`/`quickcheck` 泄露）：
-- `wasm-gc --release --strip`：**473.9 KB raw / 182.5 KB gzip**（`473,928 B` / `182,518 B`；不含 `Int64::from_json` 路径：**467.3 KB / 180.2 KB gzip**，`467,255 B` / `180,240 B`）
-- `wasm --release --strip`：**555.4 KB raw / 248.3 KB gzip**（`555,384 B` / `248,314 B`；不含 `Int64::from_json` 路径：**547.2 KB / 244.8 KB gzip**，`547,236 B` / `244,798 B`）
+**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，0 `BigInt`/`quickcheck` 泄露；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**473.9 KB raw**（`473,928 B`）/ **182.2 KB gzip**（Linux `zlib 1.3.1`：`182,165 B`；Windows `1.3.1.zlib-ng`：**182.5 KB**，`182,518 B`）；不含 `Int64::from_json` 路径：**467.3 KB raw**（`467,255 B`）/ **178.7 KB**（`178,736 B`，Linux `zlib 1.3.1`）或 **180.2 KB**（`180,240 B`，Windows `1.3.1.zlib-ng`）
+- `wasm --release --strip`：**555.4 KB raw**（`555,384 B`）/ **247.5 KB gzip**（Linux `zlib 1.3.1`：`247,455 B`；Windows `1.3.1.zlib-ng`：**248.3 KB**，`248,314 B`）；不含 `Int64::from_json` 路径：**547.2 KB raw**（`547,236 B`）/ **243.9 KB**（`243,870 B`，Linux `zlib 1.3.1`）或 **244.8 KB**（`244,798 B`，Windows `1.3.1.zlib-ng`）
 
 ### 运行边界与生产最佳实践
 
