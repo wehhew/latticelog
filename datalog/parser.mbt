@@ -303,7 +303,7 @@ fn Parser::parse_expr_h(self : Parser) -> (Expr, Int32) raise DatalogError {
     )
   }
   self.depth += 1
-  let res = self.parse_or_h()
+  let res = self.parse_binop_h(1)
   self.depth -= 1
   res
 }
@@ -314,108 +314,112 @@ fn Parser::parse_expr(self : Parser) -> Expr raise DatalogError {
 }
 
 ///|
-fn Parser::parse_left_binop(
+/// Closure-free Pratt precedence climbing loop.
+///
+/// Precedence: `||` (1) < `&&` (2) < comparisons & `in`/`not in` (3, non-assoc)
+/// < `+`/`-` (4) < `*`/`/`/`%` (5).
+fn Parser::parse_binop_h(
   self : Parser,
-  next : () -> (Expr, Int32) raise DatalogError,
-  match_op : (TokenKind) -> BinOp?,
+  min_prec : Int32,
 ) -> (Expr, Int32) raise DatalogError {
-  let (init_lhs, init_h) = next()
+  let (init_lhs, init_h) = self.parse_unary_h()
   let mut lhs = init_lhs
   let mut lhs_h = init_h
+  let mut seen_cmp = false
   while true {
-    match match_op(self.peek().kind) {
-      Some(bop) => {
-        let op_tok = self.bump()
-        self.check_expr_depth(lhs_h + 1, op_tok.span)
-        let (rhs, rhs_h) = next()
-        let next_h = max_i32(lhs_h, rhs_h) + 1
-        self.check_expr_depth(next_h, op_tok.span)
-        lhs = Binary(bop, lhs, rhs, merge_span(lhs.span(), rhs.span()))
-        lhs_h = next_h
+    let mut prec = 0
+    let mut bop : BinOp = Or
+    match self.peek().kind {
+      PipePipe => {
+        bop = Or
+        prec = 1
       }
-      None => break
+      AmpAmp => {
+        bop = And
+        prec = 2
+      }
+      EqEq => {
+        bop = Eq
+        prec = 3
+      }
+      BangEq => {
+        bop = Ne
+        prec = 3
+      }
+      Lt => {
+        bop = Lt
+        prec = 3
+      }
+      Le => {
+        bop = Le
+        prec = 3
+      }
+      Gt => {
+        bop = Gt
+        prec = 3
+      }
+      Ge => {
+        bop = Ge
+        prec = 3
+      }
+      KwIn => {
+        bop = In
+        prec = 3
+      }
+      KwNot =>
+        if self.peek_at(1).kind == KwIn {
+          bop = NotIn
+          prec = 3
+        }
+      Plus => {
+        bop = Add
+        prec = 4
+      }
+      Minus => {
+        bop = Sub
+        prec = 4
+      }
+      Star => {
+        bop = Mul
+        prec = 5
+      }
+      Slash => {
+        bop = Div
+        prec = 5
+      }
+      Percent => {
+        bop = Mod
+        prec = 5
+      }
+      _ => ()
     }
+    if prec < min_prec {
+      break
+    }
+    if prec == 3 && seen_cmp {
+      raise self.syntax_err(
+        "chained comparison operators are not allowed",
+        self.peek().span,
+      )
+    }
+    let op_sp = self.peek().span
+    if bop is NotIn {
+      ignore(self.bump()) // consume `not` in `not in`
+    }
+    ignore(self.bump())
+    self.check_expr_depth(lhs_h + 1, op_sp)
+    let (rhs, rhs_h) = if prec == 5 {
+      self.parse_unary_h()
+    } else {
+      self.parse_binop_h(prec + 1)
+    }
+    let next_h = max_i32(lhs_h, rhs_h) + 1
+    self.check_expr_depth(next_h, op_sp)
+    lhs = Binary(bop, lhs, rhs, merge_span(lhs.span(), rhs.span()))
+    lhs_h = next_h
+    seen_cmp = prec == 3
   }
   (lhs, lhs_h)
-}
-
-///|
-fn Parser::parse_or_h(self : Parser) -> (Expr, Int32) raise DatalogError {
-  self.parse_left_binop(() => self.parse_and_h(), k => {
-    if k == PipePipe {
-      Some(Or)
-    } else {
-      None
-    }
-  })
-}
-
-///|
-fn Parser::parse_and_h(self : Parser) -> (Expr, Int32) raise DatalogError {
-  self.parse_left_binop(() => self.parse_cmp_h(), k => {
-    if k == AmpAmp {
-      Some(And)
-    } else {
-      None
-    }
-  })
-}
-
-///|
-fn Parser::parse_cmp_h(self : Parser) -> (Expr, Int32) raise DatalogError {
-  let (lhs, lhs_h) = self.parse_add_h()
-  let op_sp = self.peek().span
-  let op : BinOp? = match self.peek().kind {
-    EqEq => Some(Eq)
-    BangEq => Some(Ne)
-    Lt => Some(Lt)
-    Le => Some(Le)
-    Gt => Some(Gt)
-    Ge => Some(Ge)
-    KwIn => Some(In)
-    KwNot =>
-      if self.peek_at(1).kind == KwIn {
-        ignore(self.bump()) // consume 'not'
-        Some(NotIn)
-      } else {
-        None
-      }
-    _ => None
-  }
-  match op {
-    Some(bop) => {
-      ignore(self.bump())
-      self.check_expr_depth(lhs_h + 1, op_sp)
-      let (rhs, rhs_h) = self.parse_add_h()
-      let next_h = max_i32(lhs_h, rhs_h) + 1
-      self.check_expr_depth(next_h, op_sp)
-      (Binary(bop, lhs, rhs, merge_span(lhs.span(), rhs.span())), next_h)
-    }
-    None => (lhs, lhs_h)
-  }
-}
-
-///|
-fn Parser::parse_add_h(self : Parser) -> (Expr, Int32) raise DatalogError {
-  self.parse_left_binop(() => self.parse_mul_h(), k => {
-    match k {
-      Plus => Some(Add)
-      Minus => Some(Sub)
-      _ => None
-    }
-  })
-}
-
-///|
-fn Parser::parse_mul_h(self : Parser) -> (Expr, Int32) raise DatalogError {
-  self.parse_left_binop(() => self.parse_unary_h(), k => {
-    match k {
-      Star => Some(Mul)
-      Slash => Some(Div)
-      Percent => Some(Mod)
-      _ => None
-    }
-  })
 }
 
 ///|
