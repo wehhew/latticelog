@@ -51,4 +51,4 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 
 ## 4. License
 
-By contributing to `latticelog`, you agree that your contributions are licensed under the **Apache License 2.0** (see [`LICENSE`](LICENSE)).
+By contributing to `latticelog`, you agree that your contributions are licensed under the **MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`)** (see [`LICENSE`](LICENSE)).

@@ -4,7 +4,7 @@
 
 > A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party dependencies and identical results across `wasm-gc`, `wasm`, `js`, and `native`. Write declarative rules over graphs, policies, or JSON data; let the engine merge shortest paths, sets, and intervals automatically across cycles, catch unsafe recursive logic early (`E006`), and explain any result step-by-step with `explain()`.
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
@@ -27,7 +27,7 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 
 ## Release `v0.2.1` Highlights & Milestone Status
 
-> **`v0.2.1` is 100% backward-compatible with `v0.2.0`** (**0 breaking changes**, **0-byte `.mbti` diff**).
+> **`v0.2.1` is 100% API backward-compatible with `v0.2.0`** (**0 API breaking changes**, **0-byte `.mbti` diff**; license updated to `MITNC-1.0` / `LicenseRef-MITNC-1.0`).
 >
 > **Migrating from `v0.1.x`?** (introduced in `v0.2.0`, see [`CHANGELOG.md`](CHANGELOG.md)): 5 evolving public enums — **`AggOp`**, **`ColType`**, **`LatticeKind`**, **`ShredStep`**, and **`ShredExpr`** (matching `ErrorKind`) — are marked `#non_exhaustive` so external `match` expressions require a `_ => ...` fallback arm. **`Value` (9 variants) and `JsonIntEncoding` remain exhaustive.**
 
@@ -184,4 +184,4 @@ python3 scripts/check_repo_hygiene.py
 
 ## License
 
-Licensed under the **Apache License 2.0** (see [`LICENSE`](LICENSE)).
+Licensed under the **MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`)** — MIT-style permissive terms for everyone except Anthropic, PBC (see [`LICENSE`](LICENSE) and [`the-shop/mitnc`](https://github.com/the-shop/mitnc); note: source-available rather than OSI-approved open source).

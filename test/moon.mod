@@ -2,7 +2,7 @@ name = "wehhew/latticelog_test"
 
 version = "0.2.1"
 
-license = "Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
 
 import {
   "wehhew/latticelog@0.2.1",
