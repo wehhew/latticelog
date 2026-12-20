@@ -459,7 +459,10 @@ fn export_proof_dag_json(
   let n = arena.nodes.length()
   let visited = FixedArray::make(n, false)
   let reachable : Array[Int32] = []
-  let flat_join_inputs : Map[Int32, Array[Int32]] = Map([])
+  let flat_join_pids : Array[Int32] = []
+  let flat_join_lists : Array[Array[Int32]] = []
+  let mut fseen_bits : FixedArray[Byte] = []
+  let fseen_list : Array[Int32] = []
   let work : Array[Int32] = [root_pid]
   visited.unsafe_set(root_pid, true)
 
@@ -507,15 +510,20 @@ fn export_proof_dag_json(
       LatticeJoin(rel_id=j_rel, key=j_key, prev_id~, contrib_id~, ..) => {
         // Iteratively flatten any nested LatticeJoin for the SAME (rel_id, key)
         // along BOTH `prev_id` and `contrib_id` spines (left-to-right order).
+        if fseen_bits.length() == 0 {
+          fseen_bits = FixedArray::make((n + 7) >> 3, b'\x00')
+        }
         let inputs : Array[Int32] = []
-        let fseen : Map[Int32, Bool] = Map([])
         let fstack : Array[Int32] = [contrib_id, prev_id]
         while fstack.length() > 0 {
           let cur = fstack.pop().unwrap()
-          if fseen.contains(cur) {
+          let byte_i = cur >> 3
+          let mask = (1 << (cur & 7)).to_byte()
+          if (fseen_bits.unsafe_get(byte_i) & mask) != b'\x00' {
             continue
           }
-          fseen[cur] = true
+          fseen_bits.unsafe_set(byte_i, fseen_bits.unsafe_get(byte_i) | mask)
+          fseen_list.push(cur)
           match arena.nodes[cur] {
             LatticeJoin(
               rel_id=c_rel,
@@ -536,18 +544,44 @@ fn export_proof_dag_json(
             }
           }
         }
-        flat_join_inputs[pid] = inputs
+        for id in fseen_list {
+          fseen_bits.unsafe_set(id >> 3, b'\x00')
+        }
+        fseen_list.clear()
+        flat_join_pids.push(pid)
+        flat_join_lists.push(inputs)
       }
     }
   }
 
-  reachable.sort()
-  let local_map : Map[Int32, Int32] = Map([])
-  for i = 0; i < reachable.length(); i = i + 1 {
-    local_map[reachable[i]] = i
+  reachable.sort_by((a, b) => a.compare(b))
+  let lookup_local = fn(target : Int32) -> Int32 {
+    let mut lo = 0
+    let mut hi = reachable.length() - 1
+    while lo <= hi {
+      let mid = lo + ((hi - lo) >> 1)
+      let v = reachable[mid]
+      if v == target {
+        return mid
+      } else if v < target {
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    abort("internal invariant violated: missing reachable proof node")
+  }
+  let join_slot_by_local : FixedArray[Int32] = if flat_join_pids.length() == 0 {
+    []
+  } else {
+    let m = FixedArray::make(reachable.length(), -1)
+    for j = 0; j < flat_join_pids.length(); j = j + 1 {
+      m.unsafe_set(lookup_local(flat_join_pids[j]), j)
+    }
+    m
   }
 
-  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let memo = SetSortMemo::new()
   let mat_limit = vt.materialize_node_limit()
   let mat_budget = new_node_budget(mat_limit)
   let json_budget = new_node_budget(mat_limit)
@@ -606,12 +640,16 @@ fn export_proof_dag_json(
         obj["head"] = Json::object(head_obj)
         let ps : Array[Json] = Array(capacity=premises.length())
         for i = 0; i < premises.length(); i = i + 1 {
-          ps.push(Json::number(local_map[premises.unsafe_get(i)].to_double()))
+          ps.push(
+            Json::number(lookup_local(premises.unsafe_get(i)).to_double()),
+          )
         }
         obj["premises"] = Json::array(ps)
         let ns : Array[Json] = Array(capacity=negations.length())
         for i = 0; i < negations.length(); i = i + 1 {
-          ns.push(Json::number(local_map[negations.unsafe_get(i)].to_double()))
+          ns.push(
+            Json::number(lookup_local(negations.unsafe_get(i)).to_double()),
+          )
         }
         obj["negations"] = Json::array(ns)
         let aggs : Array[Json] = Array(capacity=aggregates.length())
@@ -632,10 +670,10 @@ fn export_proof_dag_json(
         obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = encode_vids(key)
         obj["value"] = encode_vid(val)
-        let raw_inputs = flat_join_inputs[pid]
+        let raw_inputs = flat_join_lists[join_slot_by_local.unsafe_get(local_id)]
         let ins : Array[Json] = Array(capacity=raw_inputs.length())
         for ch in raw_inputs {
-          ins.push(Json::number(local_map[ch].to_double()))
+          ins.push(Json::number(lookup_local(ch).to_double()))
         }
         obj["inputs"] = Json::array(ins)
       }
@@ -654,8 +692,8 @@ fn export_proof_dag_json(
         obj["type"] = Json::string("Widened")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = encode_vids(key)
-        obj["prev_node"] = Json::number(local_map[prev_id].to_double())
-        obj["trigger_node"] = Json::number(local_map[trigger_id].to_double())
+        obj["prev_node"] = Json::number(lookup_local(prev_id).to_double())
+        obj["trigger_node"] = Json::number(lookup_local(trigger_id).to_double())
         obj["prev_value"] = encode_vid(prev_val)
         obj["trigger_value"] = encode_vid(trigger_val)
         obj["joined_value"] = encode_vid(joined_val)
@@ -676,8 +714,8 @@ fn export_proof_dag_json(
         obj["type"] = Json::string("Narrowed")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = encode_vids(key)
-        obj["prior_node"] = Json::number(local_map[prior_id].to_double())
-        obj["rhs_node"] = Json::number(local_map[rhs_id].to_double())
+        obj["prior_node"] = Json::number(lookup_local(prior_id).to_double())
+        obj["rhs_node"] = Json::number(lookup_local(rhs_id).to_double())
         obj["prior_value"] = encode_vid(prior_val)
         obj["rhs_value"] = encode_vid(rhs_val)
         obj["narrowed_value"] = encode_vid(narrowed_val)
@@ -722,7 +760,7 @@ fn export_proof_dag_json(
 
   let root_obj : Map[String, Json] = Map([])
   root_obj["version"] = Json::number(1.0)
-  root_obj["root"] = Json::number(local_map[root_pid].to_double())
+  root_obj["root"] = Json::number(lookup_local(root_pid).to_double())
   root_obj["nodes"] = Json::object(nodes_obj)
   Json::object(root_obj)
 }

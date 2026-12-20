@@ -704,11 +704,110 @@ fn ValTable::semantic_compare_scalar(
 }
 
 ///|
+/// Lazy open-addressed hash table mapping `set_id.payload() : Int32` to its
+/// semantically sorted element cache (`Array[ValId]`), replacing
+/// `Map[Int32, Array[ValId]]` and `Ref[Map[Int32, Array[ValId]]?]`.
+/// Allocates zero slot storage until the first `Set` is cached.
+priv struct SetSortMemo {
+  mut slots : FixedArray[Int32]
+  keys : Array[Int32]
+  vals : Array[Array[ValId]]
+}
+
+///|
+fn SetSortMemo::new() -> SetSortMemo {
+  { slots: [], keys: [], vals: [] }
+}
+
+///|
+fn SetSortMemo::get(self : SetSortMemo, key : Int32) -> Array[ValId]? {
+  let cap = self.slots.length()
+  if cap == 0 {
+    return None
+  }
+  let mask = cap - 1
+  let h = finalize_hash(mix_u32(HASH_SEED, key.reinterpret_as_uint()))
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let idx = self.slots.unsafe_get(pos)
+    if idx == -1 {
+      return None
+    }
+    if self.keys[idx] == key {
+      return Some(self.vals[idx])
+    }
+    pos = (pos + 1) & mask
+  }
+  None
+}
+
+///|
+fn SetSortMemo::grow(self : SetSortMemo) -> Unit {
+  let old_cap = self.slots.length()
+  let new_cap = if old_cap == 0 { 16 } else { old_cap << 1 }
+  let new_mask = new_cap - 1
+  let slots = FixedArray::make(new_cap, -1)
+  for i = 0; i < self.keys.length(); i = i + 1 {
+    let h = finalize_hash(
+      mix_u32(HASH_SEED, self.keys[i].reinterpret_as_uint()),
+    )
+    let mut pos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
+    while slots.unsafe_get(pos) != -1 {
+      pos = (pos + 1) & new_mask
+    }
+    slots.unsafe_set(pos, i)
+  }
+  self.slots = slots
+}
+
+///|
+fn SetSortMemo::set(
+  self : SetSortMemo,
+  key : Int32,
+  val : Array[ValId],
+) -> Unit {
+  if self.slots.length() == 0 {
+    self.grow()
+  }
+  let mask = self.slots.length() - 1
+  let h = finalize_hash(mix_u32(HASH_SEED, key.reinterpret_as_uint()))
+  let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let idx = self.slots.unsafe_get(pos)
+    if idx == -1 {
+      if self.keys.length() >= self.slots.length() >> 1 {
+        self.grow()
+        let new_mask = self.slots.length() - 1
+        let mut npos = (h & new_mask.reinterpret_as_uint()).reinterpret_as_int()
+        while self.slots.unsafe_get(npos) != -1 {
+          npos = (npos + 1) & new_mask
+        }
+        let id = self.keys.length()
+        self.keys.push(key)
+        self.vals.push(val)
+        self.slots.unsafe_set(npos, id)
+      } else {
+        let id = self.keys.length()
+        self.keys.push(key)
+        self.vals.push(val)
+        self.slots.unsafe_set(pos, id)
+      }
+      return
+    }
+    if self.keys[idx] == key {
+      self.vals[idx] = val
+      return
+    }
+    pos = (pos + 1) & mask
+  }
+}
+
+///|
 fn ValTable::semantic_compare_memo(
   self : ValTable,
   a : ValId,
   b : ValId,
-  memo : Map[Int32, Array[ValId]],
+  memo : SetSortMemo,
 ) -> Int32 {
   if a == b {
     return 0
@@ -741,7 +840,7 @@ fn ValTable::semantic_compare_memo(
 fn ValTable::sorted_set_semantic_memo(
   self : ValTable,
   set_id : ValId,
-  memo : Map[Int32, Array[ValId]],
+  memo : SetSortMemo,
 ) -> Array[ValId] {
   assert_set_tag(set_id)
   let idx = set_id.payload()
@@ -751,12 +850,23 @@ fn ValTable::sorted_set_semantic_memo(
   }
   let start = self.set_offsets[idx]
   let end = self.set_offsets[idx + 1]
-  let out : Array[ValId] = Array(capacity=end - start)
-  for i = start; i < end; i = i + 1 {
-    out.push(self.set_elems[i])
+  let len = end - start
+  let order : Array[Int32] = Array(capacity=len)
+  for i = 0; i < len; i = i + 1 {
+    order.push(start + i)
   }
-  out.sort_by(fn(x, y) { self.semantic_compare_memo(x, y, memo) })
-  memo[idx] = out
+  order.sort_by((a, b) => {
+    self.semantic_compare_memo(
+      self.set_elems[a],
+      self.set_elems[b],
+      memo,
+    )
+  })
+  let out : Array[ValId] = Array(capacity=len)
+  for i = 0; i < len; i = i + 1 {
+    out.push(self.set_elems[order[i]])
+  }
+  memo.set(idx, out)
   out
 }
 
@@ -764,7 +874,7 @@ fn ValTable::sorted_set_semantic_memo(
 fn ValTable::materialize_memo_bounded(
   self : ValTable,
   id : ValId,
-  memo : Map[Int32, Array[ValId]],
+  memo : SetSortMemo,
   budget : NodeBudget,
 ) -> Value raise DatalogError {
   budget.charge(1, "Value materialization")
@@ -807,18 +917,10 @@ fn ValTable::materialize_memo_bounded(
 fn ValTable::materialize_bounded_opt(
   self : ValTable,
   id : ValId,
-  memo_slot : Ref[Map[Int32, Array[ValId]]?],
+  memo : SetSortMemo,
   budget : NodeBudget,
 ) -> Value raise DatalogError {
   if id.tag() == TAG_SET {
-    let memo = match memo_slot.val {
-      Some(m) => m
-      None => {
-        let m : Map[Int32, Array[ValId]] = Map([])
-        memo_slot.val = Some(m)
-        m
-      }
-    }
     self.materialize_memo_bounded(id, memo, budget)
   } else {
     budget.charge(1, "Value materialization")
@@ -832,7 +934,7 @@ fn ValTable::materialize_checked(
   id : ValId,
 ) -> Value raise DatalogError {
   if id.tag() == TAG_SET {
-    let memo : Map[Int32, Array[ValId]] = Map([])
+    let memo = SetSortMemo::new()
     let budget = new_node_budget(MAX_SET_TREE_NODES)
     self.materialize_memo_bounded(id, memo, budget)
   } else {
@@ -844,7 +946,7 @@ fn ValTable::materialize_checked(
 fn ValTable::materialize_memo(
   self : ValTable,
   id : ValId,
-  memo : Map[Int32, Array[ValId]],
+  memo : SetSortMemo,
 ) -> Value {
   let t = id.tag()
   if t == TAG_INLINE_INT {
@@ -887,7 +989,7 @@ fn ValTable::materialize_memo(
 fn ValTable::materialize(self : ValTable, id : ValId) -> Value {
   let t = id.tag()
   if t == TAG_SET {
-    let memo : Map[Int32, Array[ValId]] = Map([])
+    let memo = SetSortMemo::new()
     self.materialize_memo(id, memo)
   } else if t == TAG_INLINE_INT {
     Int(unpack_inline_int(id))
@@ -1248,6 +1350,21 @@ fn ValTable::str_split_set(
   let sep = self.strings[sep_id.payload()]
   let n = s.length()
   let sep_len = sep.length()
+  let ids : Array[ValId] = []
+  let mut next_compact = 256
+  let push_vid = fn(vid : ValId) -> Unit {
+    ids.push(vid)
+    if ids.length() >= next_compact {
+      sort_dedup_valids_inplace(ids)
+      let cur = ids.length()
+      let doubled = if cur >= 1_073_741_823 {
+        2_147_483_647
+      } else {
+        cur * 2
+      }
+      next_compact = if doubled > 256 { doubled } else { 256 }
+    }
+  }
   if sep_len == 0 {
     if n == 0 {
       return val_empty_set
@@ -1256,33 +1373,21 @@ fn ValTable::str_split_set(
     if first_step == n {
       return self.intern_sorted_set([s_id])
     }
-    let seen : Map[UInt32, Bool] = Map([])
-    let ids : Array[ValId] = []
     let mut i = 0
     while i < n {
       let step = utf16_step(s, i, n)
-      let vid = self.intern_str_view(s.unsafe_view(start=i, end=i + step))
-      if !seen.contains(vid.0) {
-        seen[vid.0] = true
-        ids.push(vid)
-      }
+      push_vid(self.intern_str_view(s.unsafe_view(start=i, end=i + step)))
       i += step
     }
-    ids.sort_by((a, b) => a.0.compare(b.0))
+    sort_dedup_valids_inplace(ids)
     return self.intern_sorted_set(ids)
   }
   let first_hit = match s.find(sep) {
     None => return self.intern_sorted_set([s_id])
     Some(pos) => pos
   }
-  let seen : Map[UInt32, Bool] = Map([])
-  let ids : Array[ValId] = []
   let push_part = fn(start : Int32, end : Int32) -> Unit raise DatalogError {
-    let vid = self.intern_str_view(s.unsafe_view(start~, end~))
-    if !seen.contains(vid.0) {
-      seen[vid.0] = true
-      ids.push(vid)
-    }
+    push_vid(self.intern_str_view(s.unsafe_view(start~, end~)))
   }
   push_part(0, first_hit)
   let mut cursor = first_hit + sep_len
@@ -1299,7 +1404,7 @@ fn ValTable::str_split_set(
       }
     }
   }
-  ids.sort_by((a, b) => a.0.compare(b.0))
+  sort_dedup_valids_inplace(ids)
   self.intern_sorted_set(ids)
 }
 
@@ -1449,7 +1554,7 @@ fn ValTable::val_to_str(
     max_string_bytes: self.max_string_bytes,
     written: 0,
   }
-  let memo : Map[Int32, Array[ValId]] = Map([])
+  let memo = SetSortMemo::new()
   let stack : Array[(Array[ValId], Int32)] = []
   let write_vid_leaf = fn(vid : ValId) -> Array[ValId]? raise DatalogError {
     let vt = vid.tag()

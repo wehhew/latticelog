@@ -294,7 +294,7 @@ fn validate_shred_const_value(
 /// and invalid/oversized nested `Const(v)`.
 fn validate_shred_expr(
   root : ShredExpr,
-  env : Map[String, Bool],
+  env : Map[String, Int32],
   spec_expr_nodes : Ref[Int32],
   const_budget : NodeBudget,
 ) -> Unit raise DatalogError {
@@ -384,8 +384,8 @@ fn Engine::validate_shred_spec(
       "ShredSpec expanded rule count exceeded limit (\{MAX_SHRED_RULE_NODES})",
     )
   }
-  let work : Array[(ShredRule, Map[String, Bool], Int32)] = []
-  let empty_env : Map[String, Bool] = Map([])
+  let work : Array[(ShredRule, Map[String, Int32], Int32)] = []
+  let empty_env : Map[String, Int32] = Map([])
   for i = spec.rules.length() - 1; i >= 0; i = i - 1 {
     work.push((spec.rules[i], empty_env, 0))
   }
@@ -407,7 +407,7 @@ fn Engine::validate_shred_spec(
         "ShredSpec rule nesting depth exceeded limit (\{MAX_SHRED_RULE_DEPTH})",
       )
     }
-    let env : Map[String, Bool] = Map([])
+    let env : Map[String, Int32] = Map([])
     parent_env.each((k, v) => env[k] = v)
     for st in rule.path {
       match st {
@@ -418,13 +418,13 @@ fn Engine::validate_shred_spec(
               "ShredStep::Index must be non-negative (got \{idx})",
             )
           }
-        EachElemIndexed(name) | EachEntry(name) => env[name] = true
+        EachElemIndexed(name) | EachEntry(name) => env[name] = 1
         _ => ()
       }
     }
     for pair in rule.bind {
       validate_shred_expr(pair.1, env, spec_expr_nodes, const_budget)
-      env[pair.0] = true
+      env[pair.0] = 1
     }
     match rule.rel {
       None =>
@@ -489,7 +489,7 @@ pub fn Engine::load_json_shred(
   let snap = self.vt.snapshot()
   errdefer self.vt.rollback_to(snap)
 
-  let stager = new_fact_batch_stager()
+  let stager = new_fact_batch_stager(self.tables.length())
   let ctx : Array[(String, BoundVal)] = []
   let work : Array[ShredWork] = []
   let max_shred_steps = shred_step_limit(self.config.max_arena_cells)
@@ -624,9 +624,9 @@ pub fn Engine::load_json_shred(
                       self.config.max_arena_cells,
                     )
                   }
-                  let keys : Array[String] = Array(capacity=m.length())
-                  m.each((k, _) => keys.push(k))
-                  keys.sort_by((a, b) => a.lexical_compare(b))
+                  let raw_keys : Array[String] = Array(capacity=m.length())
+                  m.each((k, _) => raw_keys.push(k))
+                  let keys = sort_strings_lex(raw_keys)
                   let base_ctx = ctx.length()
                   for i = keys.length() - 1; i >= 0; i = i - 1 {
                     let k = keys[i]

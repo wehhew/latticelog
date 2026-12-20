@@ -164,13 +164,101 @@ fn unify_expr_type_or_err(
 ///|
 /// External registry snapshot passed into static validation.
 priv struct CheckEnv {
-  custom_lattices : Map[String, Bool]
-  custom_fns : Map[String, (Int32, Bool)] // name -> (arity, is_monotone)
+  custom_lattices : Map[String, Int32]
+  custom_fn_idx : Map[String, Int32]
+  custom_fn_meta : Array[(Int32, Bool)] // index -> (arity, is_monotone)
 }
 
 ///|
 fn empty_check_env() -> CheckEnv {
-  { custom_lattices: Map([]), custom_fns: Map([]), }
+  { custom_lattices: Map([]), custom_fn_idx: Map([]), custom_fn_meta: [] }
+}
+
+///|
+fn CheckEnv::add_lattice(self : CheckEnv, name : String) -> Unit {
+  self.custom_lattices[name] = 1
+}
+
+///|
+fn CheckEnv::has_lattice(self : CheckEnv, name : String) -> Bool {
+  self.custom_lattices.contains(name)
+}
+
+///|
+fn CheckEnv::add_fn(
+  self : CheckEnv,
+  name : String,
+  arity : Int32,
+  is_monotone : Bool,
+) -> Unit {
+  match self.custom_fn_idx.get(name) {
+    Some(i) => self.custom_fn_meta[i] = (arity, is_monotone)
+    None => {
+      let i = self.custom_fn_meta.length()
+      self.custom_fn_meta.push((arity, is_monotone))
+      self.custom_fn_idx[name] = i
+    }
+  }
+}
+
+///|
+fn CheckEnv::has_fn(self : CheckEnv, name : String) -> Bool {
+  self.custom_fn_idx.contains(name)
+}
+
+///|
+fn CheckEnv::get_fn(self : CheckEnv, name : String) -> (Int32, Bool)? {
+  match self.custom_fn_idx.get(name) {
+    Some(i) => Some(self.custom_fn_meta[i])
+    None => None
+  }
+}
+
+///|
+fn CheckEnv::push_fn_names(self : CheckEnv, out : Array[String]) -> Unit {
+  self.custom_fn_idx.each((k, _) => out.push(k))
+}
+
+///|
+fn CheckEnv::push_lattice_names(self : CheckEnv, out : Array[String]) -> Unit {
+  self.custom_lattices.each((k, _) => out.push(k))
+}
+
+///|
+/// Variable-to-`ExprType` environment backed by `Map[String, Int32]` + `Array[ExprType]`.
+priv struct ExprTypeEnv {
+  idx : Map[String, Int32]
+  vals : Array[ExprType]
+}
+
+///|
+fn ExprTypeEnv::new() -> ExprTypeEnv {
+  { idx: Map([]), vals: [] }
+}
+
+///|
+fn ExprTypeEnv::get(self : ExprTypeEnv, name : String) -> ExprType? {
+  match self.idx.get(name) {
+    Some(i) => Some(self.vals[i])
+    None => None
+  }
+}
+
+///|
+fn ExprTypeEnv::set(self : ExprTypeEnv, name : String, ty : ExprType) -> Unit {
+  match self.idx.get(name) {
+    Some(i) => self.vals[i] = ty
+    None => {
+      let i = self.vals.length()
+      self.vals.push(ty)
+      self.idx[name] = i
+    }
+  }
+}
+
+///|
+fn ExprTypeEnv::push_names(self : ExprTypeEnv, out : Array[String]) -> Unit {
+  self.idx.each((k, _) => out.push(k))
 }
 
 ///|
@@ -193,10 +281,8 @@ priv struct CheckedProgram {
   rules : Array[RuleStmt]
   /// Source text owning each rule in `rules` (for multi-round diagnostics).
   rule_sources : Array[String]
-  /// Typed empty-group result type per `(rule_idx, body_idx)` AggBind.
-  agg_col_types : Map[(Int32, Int32), ColType]
-  /// Explicit group-by variable names per `(rule_idx, body_idx)` AggBind.
-  agg_group_by : Map[(Int32, Int32), Array[String]]
+  /// Per-rule metadata for each `AggBind`: `(body_idx, res_col_type, group_by_vars)`.
+  agg_meta : Array[Array[(Int32, ColType, Array[String])]]
   /// Stratum index for each relation ID.
   rel_stratum : Array[Int32]
   /// Ordered list of relation IDs in each stratum.
@@ -207,6 +293,20 @@ priv struct CheckedProgram {
   strata_recursive : Array[Bool]
   /// Inter-stratum edges: `stratum_edges[from_stratum]` -> `(to_stratum, is_strict)`.
   stratum_edges : Array[Array[(Int32, Bool)]]
+}
+
+///|
+fn CheckedProgram::get_agg_meta(
+  self : CheckedProgram,
+  r_idx : Int32,
+  b_idx : Int32,
+) -> (ColType, Array[String]) {
+  for entry in self.agg_meta[r_idx] {
+    if entry.0 == b_idx {
+      return (entry.1, entry.2)
+    }
+  }
+  abort("internal invariant violated: missing AggBind metadata")
 }
 
 ///|
@@ -222,8 +322,7 @@ fn find_rel_schema(
   match name_to_id.get(name) {
     Some(id) => schemas[id]
     None => {
-      if in_neg &&
-        (lookup_builtin_arity(name) is Some(_) || env.custom_fns.contains(name)) {
+      if in_neg && (lookup_builtin_arity(name) is Some(_) || env.has_fn(name)) {
         raise DatalogError::make(
           UnknownRelation,
           "`\{name}` is a function, not a relation; `not` is reserved for relation negation",
@@ -423,8 +522,7 @@ fn resolve_rule_body_calls(
             pats.push(expr_to_pattern(a, name, src))
           }
           out.push(PosAtom({ rel: name, keys: pats, lat_val: None, span: sp, }))
-        } else if lookup_builtin_arity(name) is None &&
-          !env.custom_fns.contains(name) {
+        } else if lookup_builtin_arity(name) is None && !env.has_fn(name) {
           let candidates : Array[String] = []
           for s in schemas {
             candidates.push(s.name)
@@ -432,7 +530,7 @@ fn resolve_rule_body_calls(
           for bn in all_builtin_fn_names() {
             candidates.push(bn)
           }
-          env.custom_fns.each(fn(k, _) { candidates.push(k) })
+          env.push_fn_names(candidates)
           let hint = match suggest_closest(name, candidates) {
             Some(sug) => Some("did you mean `\{sug}`?")
             None =>
@@ -506,7 +604,7 @@ fn check_flat_numeric_arg(
 /// Full Pass-2 expression type checker (also checks variable binding & function arity).
 fn check_expr_type(
   expr : Expr,
-  var_types : Map[String, ExprType],
+  var_types : ExprTypeEnv,
   env : CheckEnv,
   src : String,
   context_desc : String,
@@ -529,7 +627,7 @@ fn check_expr_type(
         Some(t) => t
         None => {
           let candidates : Array[String] = []
-          var_types.each(fn(k, _) { candidates.push(k) })
+          var_types.push_names(candidates)
           let hint = match suggest_closest(name, candidates) {
             Some(sug) =>
               Some(
@@ -675,7 +773,7 @@ fn check_expr_type(
       let expected_arity : Int32? = match lookup_builtin_arity(name) {
         Some(ar) => Some(ar)
         None =>
-          match env.custom_fns.get(name) {
+          match env.get_fn(name) {
             Some((ar, _)) => Some(ar)
             None => None
           }
@@ -683,7 +781,7 @@ fn check_expr_type(
       match expected_arity {
         None => {
           let known = all_builtin_fn_names()
-          env.custom_fns.each(fn(k, _) { known.push(k) })
+          env.push_fn_names(known)
           let hint = match suggest_closest(name, known) {
             Some(sug) => Some("did you mean `\{sug}`?")
             None =>
@@ -1131,7 +1229,7 @@ fn check_expr_type(
 fn check_lattice_val_expr_type(
   lat : LatticeKind,
   expr : Expr,
-  var_types : Map[String, ExprType],
+  var_types : ExprTypeEnv,
   env : CheckEnv,
   src : String,
   desc : String,
@@ -1161,7 +1259,7 @@ fn check_unique_col_names(
   sp : Span,
   src : String,
 ) -> Unit raise DatalogError {
-  let seen : Map[String, Bool] = Map([])
+  let seen : Map[String, Int32] = Map([])
   for c in cols {
     if seen.contains(c.name) {
       raise DatalogError::make(
@@ -1171,7 +1269,7 @@ fn check_unique_col_names(
         source=src,
       )
     }
-    seen[c.name] = true
+    seen[c.name] = 1
   }
   match extra_val {
     Some(vn) =>

@@ -629,12 +629,12 @@ fn validate_vbc_frontend(
   } else {
     let env = empty_check_env()
     if p.uses_custom_lattice {
-      env.custom_lattices["ThreshIv"] = true
+      env.add_lattice("ThreshIv")
     }
     if p.uses_custom_fn {
-      env.custom_fns["custom_inc"] = (1, false)
-      env.custom_fns["thresh_iv"] = (2, false)
-      env.custom_fns["thresh_add"] = (2, true)
+      env.add_fn("custom_inc", 1, false)
+      env.add_fn("thresh_iv", 2, false)
+      env.add_fn("thresh_add", 2, true)
     }
     ignore(check_program(parse_program(src), [], [], env))
   }

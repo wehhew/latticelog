@@ -307,7 +307,7 @@ fn plan_item_can_error(item : BodyItem) -> Bool {
 }
 
 ///|
-fn plan_all_expr_vars_bound(expr : Expr, bound : Map[String, Bool]) -> Bool {
+fn plan_all_expr_vars_bound(expr : Expr, bound : Map[String, Int32]) -> Bool {
   let vs : Array[(String, Span)] = []
   collect_expr_vars(expr, vs)
   for p in vs {
@@ -319,7 +319,7 @@ fn plan_all_expr_vars_bound(expr : Expr, bound : Map[String, Bool]) -> Bool {
 }
 
 ///|
-fn plan_all_atom_vars_bound(atom : AtomPat, bound : Map[String, Bool]) -> Bool {
+fn plan_all_atom_vars_bound(atom : AtomPat, bound : Map[String, Int32]) -> Bool {
   for kp in atom.keys {
     if kp is Var(v, _) && !bound.contains(v) {
       return false
@@ -334,8 +334,8 @@ fn plan_all_atom_vars_bound(atom : AtomPat, bound : Map[String, Bool]) -> Bool {
 ///|
 fn plan_item_is_ready(
   item : BodyItem,
-  bound : Map[String, Bool],
-  pending_bind_targets : Map[String, Bool],
+  bound : Map[String, Int32],
+  pending_bind_targets : Map[String, Int32],
 ) -> Bool {
   match item {
     NegAtom(a, _) => plan_all_atom_vars_bound(a, bound)
@@ -757,13 +757,13 @@ fn collect_compiled_expr_regs(
 fn classify_pos_atom_access(
   atom : AtomPat,
   sch : RelSchema,
-  bound : Map[String, Bool],
+  bound : Map[String, Int32],
   atom_stratum : Int32,
   rule_stratum : Int32,
 ) -> (Bool, Array[String]) {
   let klen = sch.key_cols.length()
   let new_vars : Array[String] = []
-  let seen_new : Map[String, Bool] = Map([])
+  let seen_new : Map[String, Int32] = Map([])
   let mut bound_keys = 0
   for c = 0; c < klen; c = c + 1 {
     match atom.keys[c] {
@@ -772,7 +772,7 @@ fn classify_pos_atom_access(
         if bound.contains(v) {
           bound_keys += 1
         } else if !seen_new.contains(v) {
-          seen_new[v] = true
+          seen_new[v] = 1
           new_vars.push(v)
         }
       _ => bound_keys += 1
@@ -786,7 +786,7 @@ fn classify_pos_atom_access(
         if bound.contains(v) {
           val_bound = true
         } else if !seen_new.contains(v) {
-          seen_new[v] = true
+          seen_new[v] = 1
           new_vars.push(v)
         }
       _ => val_bound = true
@@ -804,7 +804,7 @@ fn classify_pos_atom_access(
 fn atom_all_keys_bound_with(
   atom : AtomPat,
   sch : RelSchema,
-  bound : Map[String, Bool],
+  bound : Map[String, Int32],
   extra : Array[String],
 ) -> Bool {
   let klen = sch.key_cols.length()
@@ -1079,7 +1079,7 @@ fn op_defs_and_uses(
 fn score_pos_atom(
   atom : AtomPat,
   sch : RelSchema,
-  bound : Map[String, Bool],
+  bound : Map[String, Int32],
   atom_stratum : Int32,
   rule_stratum : Int32,
 ) -> Int32 {
@@ -1151,15 +1151,29 @@ fn attach_zone_preds(
     if ops[scan_idx]
       is ScanFull(rel_id~, pos_idx~, role~, eq_checks~, intra_eq~, binds~, ..) {
       let sch = schemas[rel_id]
-      let scan_var_col : Map[Int32, (Int32, Int32)] = Map([])
+      let scan_var_col : Array[(Int32, Int32)] = Array::make(var_count, (-1, 0))
+      let mut scan_var_cnt = 0
       for bi = 0; bi < binds.length(); bi = bi + 1 {
         let (col, reg) = binds.unsafe_get(bi)
         let zk = schema_col_zone_kind(sch, col)
-        if zk > 0 {
+        if zk > 0 && reg >= 0 && reg < var_count {
           scan_var_col[reg] = (col, zk)
+          scan_var_cnt += 1
         }
       }
-      if scan_var_col.length() > 0 {
+      if scan_var_cnt > 0 {
+        let lookup_scan_col = fn(r : Int32) -> (Int32, Int32)? {
+          if r >= 0 && r < var_count {
+            let entry = scan_var_col[r]
+            if entry.0 >= 0 {
+              Some(entry)
+            } else {
+              None
+            }
+          } else {
+            None
+          }
+        }
         let zpreds : Array[ZonePred] = []
         let fwd_types = proven_before.copy()
         advance_proven_types(
@@ -1219,7 +1233,7 @@ fn attach_zone_preds(
                 Some(zop) =>
                   match l {
                     Reg(lr) =>
-                      match scan_var_col.get(lr) {
+                      match lookup_scan_col(lr) {
                         Some((col, zk)) => {
                           let breg = resolve_bound_reg(r, zk)
                           if breg >= 0 {
@@ -1228,7 +1242,7 @@ fn attach_zone_preds(
                         }
                         None =>
                           if r is Reg(rr) {
-                            match scan_var_col.get(rr) {
+                            match lookup_scan_col(rr) {
                               Some((col, zk)) => {
                                 let breg = resolve_bound_reg(l, zk)
                                 if breg >= 0 {
@@ -1245,7 +1259,7 @@ fn attach_zone_preds(
                       }
                     _ =>
                       if r is Reg(rr) {
-                        match scan_var_col.get(rr) {
+                        match lookup_scan_col(rr) {
                           Some((col, zk)) => {
                             let breg = resolve_bound_reg(l, zk)
                             if breg >= 0 {
@@ -1516,7 +1530,7 @@ fn compile_program(
     let pos_atoms : Array[AtomPat] = []
     let pos_schemas : Array[RelSchema] = []
     let rest_items : Array[(Int32, BodyItem)] = []
-    let pos_vars : Map[String, Bool] = Map([])
+    let pos_vars : Map[String, Int32] = Map([])
     let var_to_reg : Map[String, Int32] = Map([])
     let mut next_var_reg = 0
 
@@ -1540,12 +1554,12 @@ fn compile_program(
           pos_schemas.push(checked.schemas[sid])
           for kp in atom.keys {
             if kp is Var(v, _) {
-              pos_vars[v] = true
+              pos_vars[v] = 1
               ignore(alloc_var(v))
             }
           }
           if atom.lat_val is Some(Var(v, _)) {
-            pos_vars[v] = true
+            pos_vars[v] = 1
             ignore(alloc_var(v))
           }
         }
@@ -1562,21 +1576,22 @@ fn compile_program(
 
     let var_count = next_var_reg
     let const_list : Array[ValId] = []
-    let const_map : Map[UInt32, Int32] = Map([])
     let alloc_const = fn(vid : ValId) -> Int32 {
-      match const_map.get(vid.0) {
-        Some(r) => r
-        None => {
-          let r = var_count + const_list.length()
-          const_list.push(vid)
-          const_map[vid.0] = r
-          r
+      for i = 0; i < const_list.length(); i = i + 1 {
+        if const_list[i] == vid {
+          return var_count + i
         }
       }
+      let r = var_count + const_list.length()
+      const_list.push(vid)
+      r
     }
 
     // Pre-allocate exclusive LazyGroupCache slot per `AggBind` in this rule
-    let agg_cache_slots : Map[Int32, (Int32, Int32)] = Map([]) // body_idx -> (cache_slot, local_agg_idx)
+    let agg_cache_slots : Array[(Int32, Int32)] = Array::make(
+      rule.body.length(),
+      (-1, -1),
+    ) // body_idx -> (cache_slot, local_agg_idx)
     let mut local_agg_count = 0
     for pair in rest_items {
       let (b_idx, item) = pair
@@ -1588,14 +1603,14 @@ fn compile_program(
       }
     }
 
-    let pending_bind_targets : Map[String, Bool] = Map([])
+    let pending_bind_targets : Map[String, Int32] = Map([])
     for pair in rest_items {
       match pair.1 {
         LetBind(target~, ..) =>
           if !pos_vars.contains(target) {
-            pending_bind_targets[target] = true
+            pending_bind_targets[target] = 1
           }
-        AggBind(target~, ..) => pending_bind_targets[target] = true
+        AggBind(target~, ..) => pending_bind_targets[target] = 1
         _ => ()
       }
     }
@@ -1670,25 +1685,25 @@ fn compile_program(
           let rid = checked.name_to_id[atom.rel]
           let sch = checked.schemas[rid]
           let (_, agg_idx) = agg_cache_slots[b_idx]
-          let group_by_names = checked.agg_group_by[(r_idx, b_idx)]
-          let group_by_set : Map[String, Bool] = Map([])
+          let (_, group_by_names) = checked.get_agg_meta(r_idx, b_idx)
+          let group_by_set : Map[String, Int32] = Map([])
           for g in group_by_names {
-            group_by_set[g] = true
+            group_by_set[g] = 1
           }
           let gregs : Array[Int32] = []
-          let seen_g : Map[String, Bool] = Map([])
+          let seen_g : Map[String, Int32] = Map([])
           for c = 0; c < sch.key_cols.length(); c = c + 1 {
             if atom.keys[c] is Var(v, _) &&
               group_by_set.contains(v) &&
               !seen_g.contains(v) {
-              seen_g[v] = true
+              seen_g[v] = 1
               gregs.push(var_to_reg[v])
             }
           }
           if atom.lat_val is Some(Var(v, _)) &&
             group_by_set.contains(v) &&
             !seen_g.contains(v) {
-            seen_g[v] = true
+            seen_g[v] = 1
             gregs.push(var_to_reg[v])
           }
           agg_spec_list.push({
@@ -1728,7 +1743,7 @@ fn compile_program(
       sch : RelSchema,
       pos_idx : Int32,
       role : WindowRole,
-      bound : Map[String, Bool],
+      bound : Map[String, Int32],
       track_counts : Bool,
     ) -> PlanOp raise DatalogError {
       let klen = sch.key_cols.length()
@@ -1775,7 +1790,7 @@ fn compile_program(
         handle_pat(klen, vp)
       }
       // Mark newly bound variables
-      new_var_first_col.each((v, _) => bound[v] = true)
+      new_var_first_col.each((v, _) => bound[v] = 1)
 
       // Check full primary-key availability (`ProbePk` whenever ALL `0 ..< klen` are bound!)
       let mut all_keys_bound = true
@@ -1948,12 +1963,11 @@ fn compile_program(
       let rid = checked.name_to_id[atom.rel]
       let sch = checked.schemas[rid]
       let klen = sch.key_cols.length()
-      let group_by_names = checked.agg_group_by[(r_idx, b_idx)]
-      let group_by_set : Map[String, Bool] = Map([])
+      let (static_ty, group_by_names) = checked.get_agg_meta(r_idx, b_idx)
+      let group_by_set : Map[String, Int32] = Map([])
       for g in group_by_names {
-        group_by_set[g] = true
+        group_by_set[g] = 1
       }
-      let static_ty = checked.agg_col_types[(r_idx, b_idx)]
       let (cache_slot, agg_idx) = agg_cache_slots[b_idx]
 
       let group_cols : Array[Int32] = []
@@ -2023,7 +2037,7 @@ fn compile_program(
 
     for br = 0; br < branch_count; br = br + 1 {
       let ops : Array[PlanOp] = []
-      let bound : Map[String, Bool] = Map([])
+      let bound : Map[String, Int32] = Map([])
       let rest_done = Array::make(rest_items.length(), false)
       let atom_checks_arr : Array[(Int32, WindowRole)] = []
 
@@ -2176,7 +2190,7 @@ fn compile_program(
           if partner_j >= 0 {
             let a = best_i
             let b = partner_j
-            let bound_ab : Map[String, Bool] = Map([])
+            let bound_ab : Map[String, Int32] = Map([])
             bound.each((k, v) => bound_ab[k] = v)
             let op_a1 = compile_pos_atom_op(
               pos_atoms[a],
@@ -2194,7 +2208,7 @@ fn compile_program(
               bound_ab,
               false,
             )
-            let bound_ba : Map[String, Bool] = Map([])
+            let bound_ba : Map[String, Int32] = Map([])
             bound.each((k, v) => bound_ba[k] = v)
             let op_b1 = compile_pos_atom_op(
               pos_atoms[b],
@@ -2352,13 +2366,13 @@ fn compile_program(
             if bound.contains(target) {
               ops.push(CheckLetEq(dst_reg=dst, expr=ce))
             } else {
-              bound[target] = true
+              bound[target] = 1
               ops.push(EvalLet(dst_reg=dst, expr=ce))
             }
           }
           AggBind(target~, op~, col~, atom~, ..) => {
             ops.push(compile_agg_op(b_idx, target, op, col, atom))
-            bound[target] = true
+            bound[target] = 1
           }
           PosAtom(_) => ()
         }

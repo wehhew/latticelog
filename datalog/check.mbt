@@ -29,8 +29,7 @@ fn check_program(
   for stmt in ast.stmts {
     match stmt {
       Rel(d) => {
-        if lookup_builtin_arity(d.name) is Some(_) ||
-          env.custom_fns.contains(d.name) {
+        if lookup_builtin_arity(d.name) is Some(_) || env.has_fn(d.name) {
           raise DatalogError::make(
             DuplicateDeclaration,
             "relation name `\{d.name}` conflicts with registered function `\{d.name}`",
@@ -57,8 +56,7 @@ fn check_program(
         name_to_id[d.name] = id
       }
       Lat(d) => {
-        if lookup_builtin_arity(d.name) is Some(_) ||
-          env.custom_fns.contains(d.name) {
+        if lookup_builtin_arity(d.name) is Some(_) || env.has_fn(d.name) {
           raise DatalogError::make(
             DuplicateDeclaration,
             "lattice name `\{d.name}` conflicts with registered function `\{d.name}`",
@@ -82,12 +80,12 @@ fn check_program(
           d.span,
           ast.source,
         )
-        if d.lattice is Custom(lname) && !env.custom_lattices.contains(lname) {
+        if d.lattice is Custom(lname) && !env.has_lattice(lname) {
           let known : Array[String] = [
             "Min<Int>", "Max<Int>", "Min<Float>", "Max<Float>", "BoolOr", "BoolAnd",
             "SetUnion", "Flat<Int>", "Interval",
           ]
-          env.custom_lattices.each(fn(k, _) { known.push(k) })
+          env.push_lattice_names(known)
           let hint = match suggest_closest(lname, known) {
             Some(sug) =>
               Some(
@@ -130,7 +128,7 @@ fn check_program(
   }
 
   // Step 2: Validate ground facts (arity, groundness, static column types)
-  let empty_types : Map[String, ExprType] = Map([])
+  let empty_types = ExprTypeEnv::new()
   for f in facts {
     let sch = find_rel_schema(
       schemas,
@@ -185,8 +183,7 @@ fn check_program(
   let dep_edges : Array[DepEdge] = []
   let rule_body_schemas : Array[Array[RelSchema?]] = []
   let rule_bind_orders : Array[Array[Int32]] = []
-  let agg_col_types : Map[(Int32, Int32), ColType] = Map([])
-  let agg_group_by : Map[(Int32, Int32), Array[String]] = Map([])
+  let agg_meta : Array[Array[(Int32, ColType, Array[String])]] = []
 
   for r_idx = 0; r_idx < rules.length(); r_idx = r_idx + 1 {
     let is_new_rule = r_idx >= existing_rule_count
@@ -227,9 +224,10 @@ fn check_program(
       r_src,
     )
 
-    let var_types : Map[String, ExprType] = Map([])
-    let pos_vars : Map[String, Bool] = Map([])
+    let var_types = ExprTypeEnv::new()
+    let pos_vars : Map[String, Int32] = Map([])
     let b_schemas : Array[RelSchema?] = Array::make(rule.body.length(), None)
+    let rule_aggs : Array[(Int32, ColType, Array[String])] = []
 
     // Pass 1a: PosAtom bindings, literal pattern type checks, & cross-atom join type unification
     for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
@@ -256,17 +254,20 @@ fn check_program(
           let desc = "atom `\{atom.rel}` column `\{sch.key_cols[ci].0}`"
           match atom.keys[ci] {
             Var(vname, vsp) => {
-              pos_vars[vname] = true
+              pos_vars[vname] = 1
               match var_types.get(vname) {
                 Some(prev) =>
-                  var_types[vname] = unify_expr_type_or_err(
-                    prev,
-                    col_ty,
-                    vsp,
-                    r_src,
-                    "join variable `\{vname}` in \{desc}",
+                  var_types.set(
+                    vname,
+                    unify_expr_type_or_err(
+                      prev,
+                      col_ty,
+                      vsp,
+                      r_src,
+                      "join variable `\{vname}` in \{desc}",
+                    ),
                   )
-                None => var_types[vname] = col_ty
+                None => var_types.set(vname, col_ty)
               }
             }
             pat => check_pattern_literal_type(pat, col_ty, r_src, desc)
@@ -278,17 +279,20 @@ fn check_program(
             let desc = "lattice atom `\{atom.rel}` column `\{vcol}`"
             match pat {
               Var(vname, vsp) => {
-                pos_vars[vname] = true
+                pos_vars[vname] = 1
                 match var_types.get(vname) {
                   Some(prev) =>
-                    var_types[vname] = unify_expr_type_or_err(
-                      prev,
-                      l_ty,
-                      vsp,
-                      r_src,
-                      "variable `\{vname}` in \{desc}",
+                    var_types.set(
+                      vname,
+                      unify_expr_type_or_err(
+                        prev,
+                        l_ty,
+                        vsp,
+                        r_src,
+                        "variable `\{vname}` in \{desc}",
+                      ),
                     )
-                  None => var_types[vname] = l_ty
+                  None => var_types.set(vname, l_ty)
                 }
               }
               _ => check_pattern_literal_type(pat, l_ty, r_src, desc)
@@ -303,8 +307,8 @@ fn check_program(
     let bind_order = topo_sort_binds(rule, pos_vars, r_src)
     rule_bind_orders.push(bind_order)
 
-    let outer_groupable : Map[String, Bool] = Map([])
-    pos_vars.each(fn(k, _) { outer_groupable[k] = true })
+    let outer_groupable : Map[String, Int32] = Map([])
+    pos_vars.each(fn(k, _) { outer_groupable[k] = 1 })
 
     for b_idx in bind_order {
       match rule.body[b_idx] {
@@ -318,16 +322,19 @@ fn check_program(
           )
           match var_types.get(target) {
             Some(prev) =>
-              var_types[target] = unify_expr_type_or_err(
-                prev,
-                rhs_ty,
-                target_span,
-                r_src,
-                "unified `let \{target}` binding",
+              var_types.set(
+                target,
+                unify_expr_type_or_err(
+                  prev,
+                  rhs_ty,
+                  target_span,
+                  r_src,
+                  "unified `let \{target}` binding",
+                ),
               )
-            None => var_types[target] = rhs_ty
+            None => var_types.set(target, rhs_ty)
           }
-          outer_groupable[target] = true
+          outer_groupable[target] = 1
         }
         AggBind(target~, op~, col~, col_span~, atom~, span~, ..) => {
           let agg_sch = find_rel_schema(
@@ -349,8 +356,8 @@ fn check_program(
           b_schemas[b_idx] = Some(agg_sch)
 
           let group_by : Array[String] = []
-          let group_seen : Map[String, Bool] = Map([])
-          let inner_types : Map[String, ExprType] = Map([])
+          let group_seen : Map[String, Int32] = Map([])
+          let inner_types = ExprTypeEnv::new()
 
           let check_agg_var = fn(
             vname : String,
@@ -371,19 +378,19 @@ fn check_program(
             }
             if outer_groupable.contains(vname) {
               merged = unify_expr_type_or_err(
-                var_types[vname],
+                var_types.get(vname).unwrap(),
                 merged,
                 vsp,
                 r_src,
                 "group-by variable `\{vname}` in \{desc}",
               )
-              var_types[vname] = merged
+              var_types.set(vname, merged)
               if !group_seen.contains(vname) {
-                group_seen[vname] = true
+                group_seen[vname] = 1
                 group_by.push(vname)
               }
             }
-            inner_types[vname] = merged
+            inner_types.set(vname, merged)
           }
 
           for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
@@ -465,10 +472,9 @@ fn check_program(
               }
             }
           }
-          agg_col_types[(r_idx, b_idx)] = res_ty
-          agg_group_by[(r_idx, b_idx)] = group_by
-          var_types[target] = Scalar(res_ty)
-          outer_groupable[target] = true
+          rule_aggs.push((b_idx, res_ty, group_by))
+          var_types.set(target, Scalar(res_ty))
+          outer_groupable[target] = 1
 
           dep_edges.push({
             from_rel: agg_sch.id,
@@ -623,7 +629,7 @@ fn check_program(
               is_new: is_new_rule,
             })
           Some(_) => {
-            let single : Map[Int32, Bool] = Map([])
+            let single = Array::make(rule.body.length(), false)
             single[b_idx] = true
             match
               check_rule_monotonicity(
@@ -655,6 +661,7 @@ fn check_program(
       }
     }
 
+    agg_meta.push(rule_aggs)
     rule_body_schemas.push(b_schemas)
   }
 
@@ -716,16 +723,18 @@ fn check_program(
     let head_sch = schemas[head_id]
     let h_stratum = rel_stratum[head_id]
     let b_schemas = rule_body_schemas[r_idx]
-    let active_in_scc : Map[Int32, Bool] = Map([])
+    let active_in_scc = Array::make(rule.body.length(), false)
+    let mut active_cnt = 0
     for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
       if rule.body[b_idx] is PosAtom(_) {
         let b_sch = b_schemas[b_idx].unwrap()
         if b_sch.lattice is Some(_) && rel_stratum[b_sch.id] == h_stratum {
           active_in_scc[b_idx] = true
+          active_cnt += 1
         }
       }
     }
-    if active_in_scc.length() > 0 {
+    if active_cnt > 0 {
       match
         check_rule_monotonicity(
           rule,
@@ -767,16 +776,12 @@ fn check_program(
     }
   }
 
-  let edge_map : Map[(Int32, Int32), Bool] = Map([])
+  let raw_edges : Array[(Int32, Int32, Bool)] = []
   for e in dep_edges {
     let fs = rel_stratum[e.from_rel]
     let ts = rel_stratum[e.to_rel]
     if fs != ts {
-      let is_strict = e.kind is Strict(_)
-      match edge_map.get((fs, ts)) {
-        Some(prev) => edge_map[(fs, ts)] = prev || is_strict
-        None => edge_map[(fs, ts)] = is_strict
-      }
+      raw_edges.push((fs, ts, e.kind is Strict(_)))
     }
   }
   let stratum_edges : Array[Array[(Int32, Bool)]] = Array::makei(n_strata, fn(
@@ -784,9 +789,36 @@ fn check_program(
   ) {
     []
   })
-  edge_map.each(fn(k, is_strict) { stratum_edges[k.0].push((k.1, is_strict)) })
-  for s = 0; s < n_strata; s = s + 1 {
-    stratum_edges[s].sort_by(fn(a, b) { a.0.compare(b.0) })
+  if raw_edges.length() > 0 {
+    let idx : Array[Int32] = Array(capacity=raw_edges.length())
+    for i = 0; i < raw_edges.length(); i = i + 1 {
+      idx.push(i)
+    }
+    idx.sort_by((a, b) => {
+      let ea = raw_edges[a]
+      let eb = raw_edges[b]
+      let c0 = ea.0.compare(eb.0)
+      if c0 != 0 {
+        c0
+      } else {
+        ea.1.compare(eb.1)
+      }
+    })
+    let mut prev_fs = raw_edges[idx[0]].0
+    let mut prev_ts = raw_edges[idx[0]].1
+    let mut prev_strict = raw_edges[idx[0]].2
+    for k = 1; k < idx.length(); k = k + 1 {
+      let e = raw_edges[idx[k]]
+      if e.0 == prev_fs && e.1 == prev_ts {
+        prev_strict = prev_strict || e.2
+      } else {
+        stratum_edges[prev_fs].push((prev_ts, prev_strict))
+        prev_fs = e.0
+        prev_ts = e.1
+        prev_strict = e.2
+      }
+    }
+    stratum_edges[prev_fs].push((prev_ts, prev_strict))
   }
 
   {
@@ -795,8 +827,7 @@ fn check_program(
     facts,
     rules,
     rule_sources,
-    agg_col_types,
-    agg_group_by,
+    agg_meta,
     rel_stratum,
     strata_rels: sccs,
     strata_rules,

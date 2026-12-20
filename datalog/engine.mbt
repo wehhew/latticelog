@@ -319,11 +319,8 @@ pub struct Engine {
   priv config : EngineConfig
   priv mut vt : ValTable
   priv mut idx_budget : IndexBudget
-  priv custom_lattices : Map[String, LatticeOps]
-  priv custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ]
+  priv custom_lattices : CustomLatticeRegistry
+  priv custom_fns : CustomFnRegistry
   priv mut schemas : Array[RelSchema]
   priv mut name_to_id : Map[String, Int32]
   priv mut rules_with_sources : Array[(RuleStmt, String)]
@@ -355,8 +352,8 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
     config,
     vt,
     idx_budget: new_index_budget(config.max_index_entries),
-    custom_lattices: Map([]),
-    custom_fns: Map([]),
+    custom_lattices: CustomLatticeRegistry::new(),
+    custom_fns: CustomFnRegistry::new(),
     schemas: [],
     name_to_id: Map([]),
     rules_with_sources: [],
@@ -428,13 +425,8 @@ pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
   self.ensure_not_aborted()
   let vt = self.vt.clone()
   let pre_run_snap = vt.snapshot()
-  let custom_lattices : Map[String, LatticeOps] = Map([])
-  self.custom_lattices.each((k, v) => custom_lattices[k] = v)
-  let custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ] = Map([])
-  self.custom_fns.each((k, v) => custom_fns[k] = v)
+  let custom_lattices = self.custom_lattices.clone()
+  let custom_fns = self.custom_fns.clone()
   let schemas = Array::makei(self.schemas.length(), i => {
     let s = self.schemas[i]
     { name: s.name, id: s.id, key_cols: s.key_cols.copy(), lattice: s.lattice, }
@@ -690,11 +682,10 @@ fn Engine::lattice_has_narrow(self : Engine, lk : LatticeKind?) -> Bool {
 
 ///|
 fn Engine::build_check_env(self : Engine) -> CheckEnv {
-  let lats : Map[String, Bool] = Map([])
-  self.custom_lattices.each((k, _) => lats[k] = true)
-  let fns : Map[String, (Int32, Bool)] = Map([])
-  self.custom_fns.each((k, v) => fns[k] = (v.0, v.1))
-  { custom_lattices: lats, custom_fns: fns, }
+  let env = empty_check_env()
+  self.custom_lattices.each_name(k => env.add_lattice(k))
+  self.custom_fns.each_meta((k, ar, mono) => env.add_fn(k, ar, mono))
+  env
 }
 
 ///|
@@ -744,7 +735,7 @@ pub fn Engine::register_lattice(
       "lattice `\{name}` is already registered or built-in",
     )
   }
-  self.custom_lattices[name] = ops
+  self.custom_lattices.set(name, ops)
 }
 
 ///|
@@ -770,7 +761,7 @@ pub fn Engine::register_fn(
       "function `\{name}` conflicts with an existing function or relation",
     )
   }
-  self.custom_fns[name] = (arity, is_monotone, f)
+  self.custom_fns.set(name, arity, is_monotone, f)
 }
 
 ///|
@@ -964,7 +955,7 @@ pub fn Engine::reset(self : Engine) -> Unit {
 fn Engine::sorted_tids(self : Engine, tbl : Table) -> Array[Int32] {
   let tids = Array::makei(tbl.len, i => i)
   if tbl.len > 1 && tbl.key_arity > 0 {
-    let memo : Map[Int32, Array[ValId]] = Map([])
+    let memo = SetSortMemo::new()
     tids.sort_by((a, b) => tbl.compare_keys(self.vt, a, b, memo))
   }
   tids
@@ -994,7 +985,7 @@ pub fn Engine::query(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Array[Value]] = Array(capacity=tids.length())
-  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let memo = SetSortMemo::new()
   let budget = new_node_budget(self.vt.materialize_node_limit())
   for tid in tids {
     let row : Array[Value] = Array(capacity=tbl.cols.length())

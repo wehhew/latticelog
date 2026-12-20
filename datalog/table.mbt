@@ -1452,7 +1452,7 @@ fn Table::compare_keys(
   vt : ValTable,
   tid_a : Int32,
   tid_b : Int32,
-  memo : Map[Int32, Array[ValId]],
+  memo : SetSortMemo,
 ) -> Int32 {
   for c = 0; c < self.key_arity; c = c + 1 {
     let col = self.cols.unsafe_get(c)
