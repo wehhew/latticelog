@@ -115,15 +115,21 @@ fn Engine::resolve_col_encodings(
     for i = 0; i < names.length(); i = i + 1 {
       name_to_idx[names[i]] = i
     }
-    let bad : Array[String] = []
+    let mut min_bad : String? = None
     cmap.each((k, enc) => {
       match name_to_idx.get(k) {
         Some(ci) => encs.unsafe_set(ci, enc)
-        None => bad.push(k)
+        None =>
+          match min_bad {
+            None => min_bad = Some(k)
+            Some(cur) =>
+              if k.lexical_compare(cur) < 0 {
+                min_bad = Some(k)
+              }
+          }
       }
     })
-    if bad.length() > 0 {
-      let bk = bad[0]
+    if min_bad is Some(bk) {
       let hint = match suggest_closest(bk, names) {
         Some(sug) => Some("did you mean `\{sug}`?")
         None => None
@@ -154,7 +160,7 @@ pub fn Engine::query_json(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Json] = Array(capacity=tids.length())
-  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let memo = SetSortMemo::new()
   let mat_limit = self.vt.materialize_node_limit()
   let mat_budget = new_node_budget(mat_limit)
   let json_budget = new_node_budget(mat_limit)
@@ -196,7 +202,7 @@ pub fn[T : @json.FromJson] Engine::query_typed(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[T] = Array(capacity=tids.length())
-  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let memo = SetSortMemo::new()
   let mat_limit = self.vt.materialize_node_limit()
   let mat_budget = new_node_budget(mat_limit)
   let json_budget = new_node_budget(mat_limit)
@@ -409,9 +415,9 @@ pub fn Engine::load_json_doc(
         tagged_rows.push((0, [nid_vid, k_obj, len_vid]))
         doc_fact_est += 1
         // Sort keys canonically so pre-order IDs are 100% deterministic across all 4 targets
-        let keys : Array[String] = Array(capacity=m.length())
-        m.each((k, _) => keys.push(k))
-        keys.sort_by((a, b) => a.lexical_compare(b))
+        let raw_keys : Array[String] = Array(capacity=m.length())
+        m.each((k, _) => raw_keys.push(k))
+        let keys = sort_strings_lex(raw_keys)
         let child_ids : Array[Int64] = Array(capacity=keys.length())
         for k in keys {
           let cid = next_id

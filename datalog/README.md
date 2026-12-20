@@ -271,9 +271,9 @@ Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core
 | **B7-narrow** | 50-var guarded `Interval` analysis (`narrow_iterations=4`) | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50-var guarded `Interval` (`widen_thresholds` + `narrow_iterations=4`) | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm binary size** (full executable probe exercising `Engine`, `validate_program[_with]`, `fork`, `query_typed_rows`, `explain[_json_str]`, `retract_key_json_str`, `load_json_str_rows`, `query_json`, `load_json_str_shred` + `Coalesce`, `load_json_str_doc`, zero `BigInt`/`quickcheck` leakage):
-- `wasm-gc --release --strip`: **514.6 KB raw / 190.8 KB gzip** (`514,642 B` / `190,771 B`)
-- `wasm --release --strip`: **618.9 KB raw / 261.0 KB gzip** (`618,875 B` / `261,043 B`)
+**Release Wasm binary size** (measured on **`v0.2.1`** via `python3 scripts/measure_wasm_size.py` with `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
+- `wasm-gc --release --strip`: **473.9 KB raw** (`473,928 B`) / **182.2 KB gzip** (`182,165 B` on Linux `zlib 1.3.1`; `182,518 B` / `182.5 KB` on Windows `1.3.1.zlib-ng`); without `Int64::from_json`: **467.3 KB raw** (`467,255 B`) / **178.7 KB** (`178,736 B`, Linux `zlib 1.3.1`) or **180.2 KB** (`180,240 B`, Windows `1.3.1.zlib-ng`)
+- `wasm --release --strip`: **555.4 KB raw** (`555,384 B`) / **247.5 KB gzip** (`247,455 B` on Linux `zlib 1.3.1`; `248,314 B` / `248.3 KB` on Windows `1.3.1.zlib-ng`); without `Int64::from_json`: **547.2 KB raw** (`547,236 B`) / **243.9 KB** (`243,870 B`, Linux `zlib 1.3.1`) or **244.8 KB** (`244,798 B`, Windows `1.3.1.zlib-ng`)
 
 Reproduce locally:
 
@@ -282,6 +282,7 @@ moon bench --release --target wasm-gc
 moon bench --release --target js
 moon bench --release --target wasm
 moon bench --release --target native
+python3 scripts/measure_wasm_size.py
 ```
 
 ---
@@ -296,12 +297,12 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 | **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`), 51 builtins | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
 | **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata) + `Engine::fork()` isolation; affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
 | **Provenance & data bridge** | Flat JSON Why-Provenance DAG (6 node kinds incl. `Narrowed`, Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `Coalesce`, `load_json_doc`) | None | None |
-| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps, 64-bit Soufflé differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
+| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`, Linux + Windows 4-target CI), zero third-party deps, 64-bit Soufflé + pure-Python Lattice Oracle differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
 
-> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.0` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
 
 ---
 
 ## License
 
-Apache License 2.0 (see [`LICENSE`](LICENSE)).
+MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`) — MIT-style permissive terms for everyone except Anthropic, PBC (see [`LICENSE`](LICENSE) and [`the-shop/mitnc`](https://github.com/the-shop/mitnc)).

@@ -2,11 +2,13 @@
 """Declarative one-click directed mutation verifier for `wehhew/latticelog`.
 
 Features:
-- Curated catalog of 15 representative non-equivalent semantic mutants covering all
-  9 core subsystems (semi-naive engine, Kleene 3VL, DedupCut, ProbeIntersectMin,
-  ZoneMap, remove_tid hysteresis, narrowing, threshold widening, Provenance GC,
-  RFC 8259 Int64 JSON, ShredExpr::Coalesce, Engine::fork(), E006 dual polarity,
-  parse_int skip-hazard, and MAX_SET_DEPTH).
+- Curated catalog of 20 representative non-equivalent semantic mutants covering all
+  core subsystems (semi-naive engine, Kleene 3VL, DedupCut, ProbeIntersectMin,
+  ZoneMap dirtying & page-skip boundary, remove_tid hysteresis, narrowing,
+  threshold widening, Provenance GC, RFC 8259 Int64 JSON, strict JSON key order,
+  ShredExpr::Coalesce, Engine::fork(), E006 dual polarity, parse_int skip-hazard,
+  MAX_SET_DEPTH, set_tree_nodes exponential DAG guard, Interval 64-bit 0*+-inf
+  saturation, and Pratt parser precedence/associativity).
 - Pre-flight clean-worktree check and exact `count == 1` uniqueness validation.
 - Mandatory unmutated baseline check (prevents false 100% kills on a broken HEAD).
 - Isolated `--target-dir` per run + full `<target>/debug/test` cache wipe before
@@ -231,6 +233,68 @@ MUTATIONS: tuple[MutantSpec, ...] = (
         description="Relax nested Set depth cap from `> MAX_SET_DEPTH` to `> MAX_SET_DEPTH + 1`",
         target="      if depth > MAX_SET_DEPTH {",
         replacement="      if depth > MAX_SET_DEPTH + 1 {",
+    ),
+    MutantSpec(
+        id="M16_interval_mul_zero_inf",
+        subsystem="Interval 64-bit arith",
+        rel_path="datalog/arith.mbt",
+        description="Break Interval `0 * +-inf == 0` law so `0 * +-inf` falls through to `+-inf`",
+        target="    (Fin(0L), _) | (_, Fin(0L)) => Fin(0L)",
+        replacement="    (Fin(0L), Fin(0L)) => Fin(0L)",
+    ),
+    MutantSpec(
+        id="M17_pratt_add_mul_precedence",
+        subsystem="Pratt parser",
+        rel_path="datalog/parser.mbt",
+        description="Raise `+` precedence from 4 to 5 (equal to `*`), breaking Pratt arithmetic precedence",
+        target=(
+            "      Plus => {\n"
+            "        bop = Add\n"
+            "        prec = 4\n"
+            "      }"
+        ),
+        replacement=(
+            "      Plus => {\n"
+            "        bop = Add\n"
+            "        prec = 5\n"
+            "      }"
+        ),
+    ),
+    MutantSpec(
+        id="M18_set_tree_nodes_dag_guard",
+        subsystem="Set DAG guard",
+        rel_path="datalog/value.mbt",
+        description="Ignore nested Set `set_tree_nodes` count so exponential shared Set DAGs bypass intern guard",
+        target=(
+            "        let child_nodes = if x.tag() == TAG_SET {\n"
+            "          self.set_tree_nodes[x.payload()]\n"
+            "        } else {\n"
+            "          1\n"
+            "        }"
+        ),
+        replacement=(
+            "        let child_nodes = if x.tag() == TAG_SET {\n"
+            "          1\n"
+            "        } else {\n"
+            "          1\n"
+            "        }"
+        ),
+    ),
+    MutantSpec(
+        id="M19_strict_json_keys_lex_min",
+        subsystem="JSON strict_keys order",
+        rel_path="datalog/json_codec.mbt",
+        description="Invert lexicographical-minimum scan in check_strict_json_keys to select largest unknown key",
+        target="          if k.lexical_compare(cur) < 0 {",
+        replacement="          if k.lexical_compare(cur) > 0 {",
+    ),
+    MutantSpec(
+        id="M20_zonemap_page_skip_guard",
+        subsystem="Optimizer ZoneMap",
+        rel_path="datalog/exec.mbt",
+        description="Invert ZoneMap whole-page skip guard in ScanTable so matching pages are skipped",
+        target="            if !tbl.zone_page_excluded(page, zone_preds, regs, self.vt) {",
+        replacement="            if tbl.zone_page_excluded(page, zone_preds, regs, self.vt) {",
     ),
 )
 

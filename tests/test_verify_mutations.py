@@ -17,9 +17,14 @@ import scripts.verify_mutations as vm  # noqa: E402
 
 class TestVerifyMutationsCatalogAndLogic(unittest.TestCase):
     def test_catalog_integrity_and_unique_live_targets(self) -> None:
-        self.assertGreaterEqual(len(vm.MUTATIONS), 15)
+        self.assertGreaterEqual(len(vm.MUTATIONS), 20)
         ids = [m.id for m in vm.MUTATIONS]
         self.assertEqual(len(ids), len(set(ids)), "duplicate mutant IDs")
+        for expected_prefix in ("M16_", "M17_", "M18_", "M19_", "M20_"):
+            self.assertTrue(
+                any(mid.startswith(expected_prefix) for mid in ids),
+                f"missing required mutant prefix {expected_prefix}",
+            )
         for m in vm.MUTATIONS:
             full_path = REPO_ROOT / m.rel_path
             self.assertTrue(full_path.is_file(), f"missing file {m.rel_path}")

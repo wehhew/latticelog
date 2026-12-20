@@ -364,3 +364,448 @@ test "hardening bb: followup ShredSpec multiplicative DAG, 0-arity/lat shred, ex
   }
   assert_eq(err_qj, Some("E017"))
 }
+
+///|
+test "Wave 2 deterministic unknown JSON keys, flat_mul type guard, and NegAtom hints" {
+  let eng = @latticelog.Engine::new()
+  eng.load_program("rel User(id: Int, name: Str).")
+
+  // 1. load_json_str_rows(strict_keys=true) deterministically picks lex-min unknown key regardless of key order
+  let err_row_1 = try {
+    ignore(
+      eng.load_json_str_rows(
+        "User",
+        "[{\"id\": 1, \"name\": \"a\", \"z_bad\": 1, \"a_bad\": 2, \"m_bad\": 3}]",
+        strict_keys=true,
+      ),
+    )
+    ""
+  } catch {
+    e => e.message()
+  }
+  let err_row_2 = try {
+    ignore(
+      eng.load_json_str_rows(
+        "User",
+        "[{\"m_bad\": 3, \"id\": 1, \"z_bad\": 1, \"name\": \"a\", \"a_bad\": 2}]",
+        strict_keys=true,
+      ),
+    )
+    ""
+  } catch {
+    e => e.message()
+  }
+  assert_true(err_row_1.contains("unknown JSON key `a_bad`"))
+  assert_eq(err_row_1, err_row_2)
+
+  // 2. query_json(col_encodings=...) deterministically picks lex-min unknown column regardless of insertion order
+  let enc1 : Map[String, @latticelog.JsonIntEncoding] = Map([])
+  enc1["z_col"] = AsNumber
+  enc1["a_col"] = AsString
+  enc1["m_col"] = AsNumber
+  let enc2 : Map[String, @latticelog.JsonIntEncoding] = Map([])
+  enc2["m_col"] = AsNumber
+  enc2["z_col"] = AsNumber
+  enc2["a_col"] = AsString
+  let err_enc_1 = try {
+    ignore(eng.query_json("User", col_encodings=enc1))
+    ""
+  } catch {
+    e => e.message()
+  }
+  let err_enc_2 = try {
+    ignore(eng.query_json("User", col_encodings=enc2))
+    ""
+  } catch {
+    e => e.message()
+  }
+  assert_true(err_enc_1.contains("unknown column `a_col`"))
+  assert_eq(err_enc_1, err_enc_2)
+
+  // 3. flat_mul validates both operands BEFORE zero absorption on Any columns
+  let eng_fm = @latticelog.Engine::new()
+  eng_fm.load_program(
+    (
+      #|rel A(x: Any, y: Any).
+      #|lat R(k: Int; v: Flat<Any>).
+      #|A("oops", 0).
+      #|R(1; flat_mul(x, y)) :- A(x, y).
+    ),
+  )
+  let fm_err = try {
+    ignore(eng_fm.run())
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(fm_err, Some(TypeMismatch))
+
+  // 4. NegAtom preserves distinct unbound-variable hints for key vs lattice columns
+  let neg_key_hint = try {
+    ignore(
+      @latticelog.validate_program(
+        (
+          #|rel A(x: Int).
+          #|lat B(x: Int; v: Min<Int>).
+          #|rel Out(x: Int).
+          #|Out(x) :- A(x), not B(y; _).
+        ),
+      ),
+    )
+    ""
+  } catch {
+    e => e.format_diagnostic()
+  }
+  assert_true(neg_key_hint.contains("bind `y` in a positive body atom or use `_`"))
+
+  let neg_lat_hint = try {
+    ignore(
+      @latticelog.validate_program(
+        (
+          #|rel A(x: Int).
+          #|lat B(x: Int; v: Min<Int>).
+          #|rel Out(x: Int).
+          #|Out(x) :- A(x), not B(x; v).
+        ),
+      ),
+    )
+    ""
+  } catch {
+    e => e.format_diagnostic()
+  }
+  assert_true(neg_lat_hint.contains("use `_` to test key absence (`not B(...; _)`)"))
+}
+
+///|
+test "Wave 3 hardening: 20-round incremental provenance GC zero-leak" {
+  // Tight max_proof_nodes forces repeated Mark-and-Compact GC cycles across 20 rounds.
+  let cfg = @latticelog.EngineConfig::new(
+    enable_provenance=true,
+    max_proof_nodes=120,
+    widen_delay=2,
+    narrow_iterations=3,
+  )
+  let eng = @latticelog.Engine::new(config=cfg)
+  eng.load_program(
+    (
+      #|rel Edge(u: Int, v: Int, w: Int).
+      #|lat Dist(u: Int, v: Int; c: Min<Int>).
+      #|lat Tags(k: Int; s: SetUnion).
+      #|lat Bound(k: Int; iv: Interval).
+      #|Dist(u, v; w) :- Edge(u, v, w).
+      #|Dist(u, z; d + w) :- Dist(u, v; d), Edge(v, z, w).
+      #|Tags(u; set[v]) :- Edge(u, v, _).
+      #|Tags(u; s) :- Edge(u, v, _), Tags(v; s).
+      #|Bound(0; iv(0, 0)) :- Edge(0, _, _).
+      #|Bound(0; iv_add(iv_meet(iv, iv_le(10)), iv(1, 1))) :- Bound(0; iv).
+    ),
+  )
+  ignore(eng.add_fact("Edge", [Int(0L), Int(1L), Int(10L)]))
+  ignore(eng.add_fact("Edge", [Int(1L), Int(2L), Int(10L)]))
+  ignore(eng.add_fact("Edge", [Int(2L), Int(3L), Int(10L)]))
+  ignore(eng.run())
+  let mut max_proof_seen = 0
+  let mut first_facts = -1
+  for round = 0; round < 20; round = round + 1 {
+    let w = 25L - round.to_int64()
+    ignore(eng.add_fact("Edge", [Int(0L), Int(3L), Int(w)]))
+    ignore(eng.add_fact("Tags", [Int(0L), Set([Int(100L + round.to_int64())])]))
+    ignore(eng.run())
+    let dag_dist = eng.explain("Dist", [Int(0L), Int(3L)])
+    assert_true(dag_dist is Some(_))
+    let dag_tags = eng.explain("Tags", [Int(0L)])
+    assert_true(dag_tags is Some(_))
+    let dag_bound = eng.explain("Bound", [Int(0L)])
+    assert_true(dag_bound is Some(_))
+    assert_true(
+      eng.retract("Edge", [Int(0L), Int(3L), Int(w)]),
+    )
+    assert_true(
+      eng.retract("Tags", [Int(0L), Set([Int(100L + round.to_int64())])]),
+    )
+    let st = eng.run()
+    let pn = st.proof_nodes()
+    assert_true(pn <= 120)
+    if first_facts < 0 {
+      first_facts = st.total_facts()
+    } else {
+      assert_eq(st.total_facts(), first_facts)
+    }
+    if pn > max_proof_seen {
+      max_proof_seen = pn
+    }
+    let after_dist = eng.explain("Dist", [Int(0L), Int(3L)])
+    assert_true(after_dist is Some(_))
+    assert_eq(
+      eng.query("Dist"),
+      [
+        [Int(0L), Int(1L), Int(10L)],
+        [Int(0L), Int(2L), Int(20L)],
+        [Int(0L), Int(3L), Int(30L)],
+        [Int(1L), Int(2L), Int(10L)],
+        [Int(1L), Int(3L), Int(20L)],
+        [Int(2L), Int(3L), Int(10L)],
+      ],
+    )
+  }
+  assert_true(max_proof_seen <= 120)
+}
+
+///|
+test "Wave 3 hardening: enable_provenance true vs false equivalence across intersect, joins, widen, narrow, and reseed" {
+  let prog =
+    #|rel Hub(x: Int).
+    #|rel A(x: Int, y: Int).
+    #|rel B(y: Int, z: Int).
+    #|rel C(x: Int, z: Int).
+    #|rel Tri(x: Int, y: Int, z: Int).
+    #|lat Bag(k: Str; s: SetUnion).
+    #|lat Loop(k: Int; iv: Interval).
+    #|Hub(1). Hub(2).
+    #|A(1, 10). A(1, 20). A(1, 30). A(2, 20). A(2, 40).
+    #|B(10, 100). B(20, 100). B(20, 200). B(40, 200).
+    #|C(1, 100). C(2, 200).
+    #|Tri(x, y, z) :- Hub(x), A(x, y), B(y, z), C(x, z).
+    #|Bag("k"; set[1]). Bag("k"; set[2]).
+    #|Bag("out"; s) :- Bag("k"; s).
+    #|Bag("out"; set[x]) :- Tri(x, _, _).
+    #|Loop(0; iv(0, 0)).
+    #|Loop(0; iv_add(iv_meet(iv, iv_le(10)), iv(1, 1))) :- Loop(0; iv).
+  let eng_on = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=true,
+      widen_delay=2,
+      narrow_iterations=4,
+    ),
+  )
+  let eng_off = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=false,
+      widen_delay=2,
+      narrow_iterations=4,
+    ),
+  )
+  eng_on.load_program(prog)
+  eng_off.load_program(prog)
+  ignore(eng_on.run())
+  ignore(eng_off.run())
+  for rel in ["Tri", "Bag", "Loop"] {
+    assert_eq(eng_on.query(rel), eng_off.query(rel))
+  }
+  let off_err = try {
+    ignore(eng_off.explain("Bag", [Str("out")]))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(off_err, Some(ProvenanceDisabled))
+  let bag_dag = eng_on.explain("Bag", [Str("out")]).unwrap().stringify()
+  assert_true(bag_dag.contains("\"LatticeJoin\""))
+  let loop_dag = eng_on.explain("Loop", [Int(0L)]).unwrap().stringify()
+  assert_true(loop_dag.contains("\"Widened\""))
+  assert_true(loop_dag.contains("\"Narrowed\""))
+
+  // Phase 2: incremental add_fact + JSON batch ingest (`FactBatchStager`)
+  let bag_json =
+    #|[{"k":"k","s":[3,4]},{"k":"k","s":[4,5]}]
+  let a_json =
+    #|[{"x":2,"y":30}]
+  let b_json =
+    #|[{"y":30,"z":200}]
+  ignore(eng_on.add_fact("Bag", [Str("k"), Set([Int(6L)])]))
+  ignore(eng_off.add_fact("Bag", [Str("k"), Set([Int(6L)])]))
+  ignore(eng_on.load_json_str_rows("Bag", bag_json))
+  ignore(eng_off.load_json_str_rows("Bag", bag_json))
+  ignore(eng_on.load_json_str_rows("A", a_json))
+  ignore(eng_off.load_json_str_rows("A", a_json))
+  ignore(eng_on.load_json_str_rows("B", b_json))
+  ignore(eng_off.load_json_str_rows("B", b_json))
+  ignore(eng_on.run())
+  ignore(eng_off.run())
+  for rel in ["Tri", "Bag", "Loop"] {
+    assert_eq(eng_on.query(rel), eng_off.query(rel))
+  }
+
+  // Phase 3: retract + clear_and_reseed_stratum
+  assert_true(eng_on.retract("Bag", [Str("k"), Set([Int(6L)])]))
+  assert_true(eng_off.retract("Bag", [Str("k"), Set([Int(6L)])]))
+  assert_true(eng_on.retract("A", [Int(2L), Int(30L)]))
+  assert_true(eng_off.retract("A", [Int(2L), Int(30L)]))
+  ignore(eng_on.run())
+  ignore(eng_off.run())
+  for rel in ["Tri", "Bag", "Loop"] {
+    assert_eq(eng_on.query(rel), eng_off.query(rel))
+  }
+  assert_true(eng_on.explain("Bag", [Str("out")]) is Some(_))
+  assert_true(eng_on.explain("Tri", [Int(1L), Int(10L), Int(100L)]) is Some(_))
+}
+
+///|
+fn bb_repeat_str(s : String, n : Int32) -> String {
+  let sb = StringBuilder()
+  for _i = 0; _i < n; _i = _i + 1 {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+///|
+test "Pratt parser bb: depth 255/256/270 nesting across set/abs/parens and precedence/non-assoc chains" {
+  // 1. Exact depth boundary across all 4 targets (especially shallow-stack --target wasm):
+  //    depth 255 MUST parse cleanly; depth 256 and 270 MUST return E001 Syntax.
+  for depth in [255, 256, 270] {
+    let cases : Array[(String, String)] = [
+      (
+        "set",
+        "rel S(s: Set). S(" +
+        bb_repeat_str("set[", depth) +
+        "1" +
+        bb_repeat_str("]", depth) +
+        ").",
+      ),
+      (
+        "abs",
+        "rel A(x: Int). A(" +
+        bb_repeat_str("abs(", depth) +
+        "1" +
+        bb_repeat_str(")", depth) +
+        ").",
+      ),
+      (
+        "parens",
+        "rel P(x: Int). P(" +
+        bb_repeat_str("(", depth) +
+        "1" +
+        bb_repeat_str(")", depth) +
+        ").",
+      ),
+      (
+        "binop_parens",
+        "rel B(x: Int). B(" +
+        bb_repeat_str("1+(", depth) +
+        "1" +
+        bb_repeat_str(")", depth) +
+        ").",
+      ),
+    ]
+    for c in cases {
+      let res = try {
+        ignore(@latticelog.validate_program(c.1))
+        None
+      } catch {
+        e => Some(e.code())
+      }
+      if depth == 255 {
+        assert_eq(res, None)
+      } else {
+        assert_eq(res, Some("E001"))
+      }
+    }
+  }
+
+  // 2. Pratt operator precedence & left-associativity end-to-end evaluation
+  let eng = @latticelog.Engine::new()
+  eng.load_program(
+    (
+      #|rel R(k: Str, v: Int).
+      #|rel B(k: Str, v: Bool).
+      #|R("prec_add_mul", 1 + 2 * 3).
+      #|R("prec_mul_add", 2 * 3 + 1).
+      #|R("prec_paren", (1 + 2) * 3).
+      #|R("left_sub", 10 - 3 - 2).
+      #|R("left_div", 24 / 6 / 2).
+      #|R("left_mod", 17 % 10 % 4).
+      #|B("or_and_1", true || false && false).
+      #|B("or_and_2", false && false || true).
+      #|B("cmp_and_in", 1 + 2 < 2 * 2 && 3 not in set[1, 2] && 2 in set[1, 2]).
+      #|B("paren_cmp", (1 < 2) == true && (2 < 1) != true).
+    ),
+  )
+  ignore(eng.run())
+  assert_eq(eng.query("R"), [
+    [Str("left_div"), Int(2L)],
+    [Str("left_mod"), Int(3L)],
+    [Str("left_sub"), Int(5L)],
+    [Str("prec_add_mul"), Int(7L)],
+    [Str("prec_mul_add"), Int(7L)],
+    [Str("prec_paren"), Int(9L)],
+  ])
+  assert_eq(eng.query("B"), [
+    [Str("cmp_and_in"), Bool(true)],
+    [Str("or_and_1"), Bool(true)],
+    [Str("or_and_2"), Bool(true)],
+    [Str("paren_cmp"), Bool(true)],
+  ])
+
+  // 3. Non-associative comparison chains MUST all fail with E001
+  let bad_chains : Array[String] = [
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a < b < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a == b == c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a < b + 1 < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a + 1 < b < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), true && a < b < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), false || a < b < c.",
+    "rel T(a: Int, b: Int, s: Set). rel O(a: Int). O(a) :- T(a, b, s), a < b in s.",
+    "rel T(a: Int, s: Set). rel O(a: Int). O(a) :- T(a, s), a not in s == true.",
+    "rel T(a: Int, s: Set, t: Set). rel O(a: Int). O(a) :- T(a, s, t), a in s not in t.",
+    "rel T(a: Int, b: Int). rel O(a: Int). O(a) :- T(a, b), a not b.",
+  ]
+  for prog in bad_chains {
+    let err = try {
+      ignore(@latticelog.validate_program(prog))
+      None
+    } catch {
+      e => Some(e.code())
+    }
+    assert_eq(err, Some("E001"))
+  }
+
+  // 4. Adversarial worst-case 5-precedence-level horizontal Pratt climbing at depth 255
+  //    MUST fail cleanly with E001 (never stack-overflow --target wasm!)
+  let climb_cases : Array[String] = [
+    "rel C(x: Bool). C(" +
+    bb_repeat_str("true || true && 1 == 1 + 1 * (", 255) +
+    "1" +
+    bb_repeat_str(")", 255) +
+    ").",
+    "rel C(x: Bool). C(" +
+    bb_repeat_str("true || true && 1 == 1 + 1 * set[", 255) +
+    "1" +
+    bb_repeat_str("]", 255) +
+    ").",
+  ]
+  for prog in climb_cases {
+    let err = try {
+      ignore(@latticelog.validate_program(prog))
+      None
+    } catch {
+      e => Some(e.code())
+    }
+    assert_eq(err, Some("E001"))
+  }
+
+  // 5. End-to-end evaluation at depth 255 across all 4 targets
+  let e2e_255 = @latticelog.Engine::new()
+  e2e_255.load_program(
+    "rel P(x: Int). rel A(x: Int). rel B(x: Int).\n" +
+    "P(" +
+    bb_repeat_str("(", 255) +
+    "42" +
+    bb_repeat_str(")", 255) +
+    ").\n" +
+    "A(" +
+    bb_repeat_str("abs(", 255) +
+    "7" +
+    bb_repeat_str(")", 255) +
+    ").\n" +
+    "B(" +
+    bb_repeat_str("1+(", 255) +
+    "0" +
+    bb_repeat_str(")", 255) +
+    ").\n",
+  )
+  ignore(e2e_255.run())
+  assert_eq(e2e_255.query("P"), [[Int(42L)]])
+  assert_eq(e2e_255.query("A"), [[Int(7L)]])
+  assert_eq(e2e_255.query("B"), [[Int(255L)]])
+}

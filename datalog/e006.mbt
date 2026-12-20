@@ -13,7 +13,39 @@ fn is_nonneg_numeric_literal(e : Expr) -> Bool {
 }
 
 ///|
-fn is_non_discrete(active_tone : Map[String, ValTone], vname : String) -> Bool {
+/// Variable-to-`ValTone` environment backed by `Map[String, Int32]` + `Array[ValTone]`.
+priv struct ValToneEnv {
+  idx : Map[String, Int32]
+  vals : Array[ValTone]
+}
+
+///|
+fn ValToneEnv::new() -> ValToneEnv {
+  { idx: Map([]), vals: [] }
+}
+
+///|
+fn ValToneEnv::get(self : ValToneEnv, name : String) -> ValTone? {
+  match self.idx.get(name) {
+    Some(i) => Some(self.vals[i])
+    None => None
+  }
+}
+
+///|
+fn ValToneEnv::set(self : ValToneEnv, name : String, tone : ValTone) -> Unit {
+  match self.idx.get(name) {
+    Some(i) => self.vals[i] = tone
+    None => {
+      let i = self.vals.length()
+      self.vals.push(tone)
+      self.idx[name] = i
+    }
+  }
+}
+
+///|
+fn is_non_discrete(active_tone : ValToneEnv, vname : String) -> Bool {
   match active_tone.get(vname) {
     Some(Discrete) | None => false
     Some(_) => true
@@ -54,7 +86,7 @@ fn is_ordered_num_lattice(l : LatticeKind) -> Bool {
 /// Computes domain-indexed `ValTone` for `expr` wrt `active_tone`.
 fn eval_expr_tone(
   expr : Expr,
-  active_tone : Map[String, ValTone],
+  active_tone : ValToneEnv,
   env : CheckEnv,
 ) -> ValTone {
   match expr {
@@ -233,34 +265,6 @@ fn eval_expr_tone(
             Mono(Interval) => Mono(Interval)
             _ => NonMono
           }
-        // Discrete-only interval / flat / scalar / string functions
-        "iv"
-        | "iv_point"
-        | "iv_le"
-        | "iv_ge"
-        | "iv_lt"
-        | "iv_gt"
-        | "iv_lo"
-        | "iv_hi"
-        | "iv_is_empty"
-        | "iv_is_bounded"
-        | "flat"
-        | "flat_unwrap"
-        | "abs"
-        | "str_len"
-        | "str_concat"
-        | "str_contains"
-        | "str_starts_with"
-        | "str_ends_with"
-        | "str_lower"
-        | "str_upper"
-        | "str_trim"
-        | "str_index_of"
-        | "str_last_index_of"
-        | "str_slice"
-        | "str_split_set"
-        | "to_str"
-        | "parse_int" => NonMono
         // Set ops
         "union" | "intersect" =>
           match combine_same_mono(tones[0], tones[1]) {
@@ -321,15 +325,19 @@ fn eval_expr_tone(
             _ => NonMono
           }
         _ =>
-          match env.custom_fns.get(name) {
-            Some((_, true)) => {
-              let mut acc = Discrete
-              for t in tones {
-                acc = combine_same_mono(acc, t)
+          if lookup_builtin_arity(name) is Some(_) {
+            NonMono
+          } else {
+            match env.get_fn(name) {
+              Some((_, true)) => {
+                let mut acc = Discrete
+                for t in tones {
+                  acc = combine_same_mono(acc, t)
+                }
+                acc
               }
-              acc
+              _ => NonMono
             }
-            _ => NonMono
           }
       }
     }
@@ -343,15 +351,15 @@ fn check_rule_monotonicity(
   head_schema : RelSchema,
   body_schemas : Array[RelSchema?],
   let_order : Array[Int32],
-  active_atom_indices : Map[Int32, Bool],
+  active_atom_indices : Array[Bool],
   env : CheckEnv,
 ) -> (String, Span)? {
-  let active_tone : Map[String, ValTone] = Map([])
+  let active_tone = ValToneEnv::new()
   let active_lat_owner : Map[String, Int32] = Map([])
 
   // 0. Bind active lattice variables and reject constant patterns / duplicate active joins
   for idx = 0; idx < rule.body.length(); idx = idx + 1 {
-    if !active_atom_indices.contains(idx) {
+    if !active_atom_indices[idx] {
       continue
     }
     match rule.body[idx] {
@@ -372,7 +380,7 @@ fn check_rule_monotonicity(
                       )
                     } else {
                       active_lat_owner[vname] = idx
-                      active_tone[vname] = Mono(lat_kind)
+                      active_tone.set(vname, Mono(lat_kind))
                     }
                   _ =>
                     return Some(
@@ -411,7 +419,7 @@ fn check_rule_monotonicity(
             ),
           )
         }
-        active_tone[target] = tone
+        active_tone.set(target, tone)
       }
       _ => ()
     }
@@ -546,12 +554,12 @@ fn check_rule_monotonicity(
 /// dependency edges, preventing false cycles on post-agg `CheckLetEq`.
 fn topo_sort_binds(
   rule : RuleStmt,
-  pos_vars : Map[String, Bool],
+  pos_vars : Map[String, Int32],
   src : String,
 ) -> Array[Int32] raise DatalogError {
   let bind_indices : Array[Int32] = []
-  let let_targets : Map[String, Bool] = Map([])
-  let agg_targets : Map[String, Bool] = Map([])
+  let let_targets : Map[String, Int32] = Map([])
+  let agg_targets : Map[String, Int32] = Map([])
   let dep_owner : Map[String, Int32] = Map([])
   for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
     match rule.body[b_idx] {
@@ -574,7 +582,7 @@ fn topo_sort_binds(
             hint="choose a fresh variable name",
           )
         }
-        let_targets[target] = true
+        let_targets[target] = 1
         let node = bind_indices.length()
         bind_indices.push(b_idx)
         if !pos_vars.contains(target) {
@@ -593,7 +601,7 @@ fn topo_sort_binds(
             hint="choose a fresh variable name for the aggregation result",
           )
         }
-        agg_targets[target] = true
+        agg_targets[target] = 1
         let node = bind_indices.length()
         bind_indices.push(b_idx)
         dep_owner[target] = node
@@ -747,7 +755,7 @@ fn tarjan_scc(n : Int32, adj : Array[Array[Int32]]) -> Array[Array[Int32]] {
               break
             }
           }
-          comp.sort()
+          comp.sort_by((a, b) => a.compare(b))
           sccs.push(comp)
         }
         ignore(call_stack.pop())

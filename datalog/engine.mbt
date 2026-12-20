@@ -51,18 +51,28 @@ priv struct StagedTable {
 }
 
 ///|
-fn new_staged_table(tbl : Table) -> StagedTable {
+fn new_staged_table_raw(
+  rel_id : Int32,
+  key_arity : Int32,
+  total_cols : Int32,
+  lat_kind : LatticeKind?,
+) -> StagedTable {
   {
-    rel_id: tbl.id,
-    key_arity: tbl.key_arity,
-    total_cols: tbl.cols.length(),
-    lat_kind: tbl.lat_kind,
+    rel_id,
+    key_arity,
+    total_cols,
+    lat_kind,
     data: [],
     row_count: 0,
     proofs: [],
     slots: [],
     mask: -1,
   }
+}
+
+///|
+fn new_staged_table(tbl : Table) -> StagedTable {
+  new_staged_table_raw(tbl.id, tbl.key_arity, tbl.cols.length(), tbl.lat_kind)
 }
 
 ///|
@@ -319,11 +329,8 @@ pub struct Engine {
   priv config : EngineConfig
   priv mut vt : ValTable
   priv mut idx_budget : IndexBudget
-  priv custom_lattices : Map[String, LatticeOps]
-  priv custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ]
+  priv custom_lattices : CustomLatticeRegistry
+  priv custom_fns : CustomFnRegistry
   priv mut schemas : Array[RelSchema]
   priv mut name_to_id : Map[String, Int32]
   priv mut rules_with_sources : Array[(RuleStmt, String)]
@@ -355,8 +362,8 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
     config,
     vt,
     idx_budget: new_index_budget(config.max_index_entries),
-    custom_lattices: Map([]),
-    custom_fns: Map([]),
+    custom_lattices: CustomLatticeRegistry::new(),
+    custom_fns: CustomFnRegistry::new(),
     schemas: [],
     name_to_id: Map([]),
     rules_with_sources: [],
@@ -428,13 +435,8 @@ pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
   self.ensure_not_aborted()
   let vt = self.vt.clone()
   let pre_run_snap = vt.snapshot()
-  let custom_lattices : Map[String, LatticeOps] = Map([])
-  self.custom_lattices.each((k, v) => custom_lattices[k] = v)
-  let custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ] = Map([])
-  self.custom_fns.each((k, v) => custom_fns[k] = v)
+  let custom_lattices = self.custom_lattices.clone()
+  let custom_fns = self.custom_fns.clone()
   let schemas = Array::makei(self.schemas.length(), i => {
     let s = self.schemas[i]
     { name: s.name, id: s.id, key_cols: s.key_cols.copy(), lattice: s.lattice, }
@@ -568,6 +570,133 @@ fn Engine::alloc_edb_proof_unchecked(
 }
 
 ///|
+/// Allocates a `LatticeJoin` proof node (or replaces `prev_id` directly with
+/// `contrib_id` when `merged == cand`, bumping `dead_hint`).
+/// Caller MUST have reserved capacity via `ensure_proof_capacity` beforehand.
+fn Engine::alloc_join_proof_unchecked(
+  self : Engine,
+  rel_id : Int32,
+  row : ArrayView[ValId],
+  klen : Int32,
+  merged : ValId,
+  cand : ValId,
+  prev_id : Int32,
+  contrib_id : Int32,
+) -> Int32 {
+  if merged == cand {
+    self.proofs.dead_hint += 1
+    contrib_id
+  } else {
+    self.proofs.alloc_unchecked(
+      LatticeJoin(
+        rel_id~,
+        key=snap_key_slice(row, klen),
+        val=merged,
+        prev_id~,
+        contrib_id~,
+      ),
+    )
+  }
+}
+
+///|
+/// Releases an unconsumed staged proof slot and records it as dead for GC.
+fn Engine::mark_staged_dead_proof(
+  self : Engine,
+  st : StagedTable,
+  ri : Int32,
+) -> Unit {
+  st.proofs[ri] = -1
+  self.proofs.dead_hint += 1
+}
+
+///|
+/// Inserts or lattice-joins a live EDB row into `self.tables[rid]`.
+/// When `prechecked == true` (`load_program` Phase 4 / `FactBatchStager::commit`),
+/// all budgets and proof slots were pre-validated so no `max_facts` re-check or
+/// proof compaction runs here. When `prechecked == false` (`clear_and_reseed_stratum`),
+/// checks `max_facts` and obeys reserve-before-read BEFORE reading `tbl.proofs`.
+/// Returns `true` iff a novel non-lattice (`rel`) row was inserted.
+fn Engine::insert_or_join_live_edb_row(
+  self : Engine,
+  rid : Int32,
+  row : ArrayView[ValId],
+  ep : Int32,
+  prechecked~ : Bool = false,
+) -> Bool raise DatalogError {
+  let tbl = self.tables[rid]
+  let klen = tbl.key_arity
+  match tbl.lat_kind {
+    None =>
+      if tbl.pk_lookup_vals(row) < 0 {
+        if !prechecked && self.total_facts + 1 > self.config.max_facts {
+          raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+        }
+        let pid = if tbl.has_proofs {
+          if !prechecked {
+            self.ensure_proof_capacity(1, None)
+          }
+          self.alloc_edb_proof_unchecked(rid, row, klen, false, ep)
+        } else {
+          -1
+        }
+        ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
+        self.total_facts += 1
+        true
+      } else {
+        false
+      }
+    Some(lk) => {
+      let existing_tid = tbl.pk_lookup_vals(row)
+      if existing_tid < 0 {
+        if !prechecked && self.total_facts + 1 > self.config.max_facts {
+          raise DatalogError::resource_limit("max_facts", self.config.max_facts)
+        }
+        let pid = if tbl.has_proofs {
+          if !prechecked {
+            self.ensure_proof_capacity(1, None)
+          }
+          self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
+        } else {
+          -1
+        }
+        ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
+        self.total_facts += 1
+      } else {
+        let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
+        let cand = row[klen]
+        let merged = lattice_join_vid(
+          lk,
+          old_v,
+          cand,
+          self.vt,
+          self.custom_lattices,
+        )
+        if merged != old_v {
+          let new_pid = if tbl.has_proofs {
+            if !prechecked {
+              let need = if merged == cand { 1 } else { 2 }
+              self.ensure_proof_capacity(need, None)
+            }
+            let old_pid = tbl.proofs.get(existing_tid)
+            let edb_pid = self.alloc_edb_proof_unchecked(
+              rid, row, klen, true, ep,
+            )
+            self.alloc_join_proof_unchecked(
+              rid, row, klen, merged, cand, old_pid, edb_pid,
+            )
+          } else {
+            -1
+          }
+          tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
 /// Allocates `NegatedAbsence` nodes + `RuleDerivation` node via infallible `alloc_unchecked`.
 /// Caller MUST have invoked `ensure_proof_capacity(rule.neg_specs.length() + 1 + extra, ...)` first!
 fn Engine::alloc_rule_derivation_unchecked(
@@ -690,11 +819,10 @@ fn Engine::lattice_has_narrow(self : Engine, lk : LatticeKind?) -> Bool {
 
 ///|
 fn Engine::build_check_env(self : Engine) -> CheckEnv {
-  let lats : Map[String, Bool] = Map([])
-  self.custom_lattices.each((k, _) => lats[k] = true)
-  let fns : Map[String, (Int32, Bool)] = Map([])
-  self.custom_fns.each((k, v) => fns[k] = (v.0, v.1))
-  { custom_lattices: lats, custom_fns: fns, }
+  let env = empty_check_env()
+  self.custom_lattices.each_name(k => env.add_lattice(k))
+  self.custom_fns.each_meta((k, ar, mono) => env.add_fn(k, ar, mono))
+  env
 }
 
 ///|
@@ -744,7 +872,7 @@ pub fn Engine::register_lattice(
       "lattice `\{name}` is already registered or built-in",
     )
   }
-  self.custom_lattices[name] = ops
+  self.custom_lattices.set(name, ops)
 }
 
 ///|
@@ -770,7 +898,7 @@ pub fn Engine::register_fn(
       "function `\{name}` conflicts with an existing function or relation",
     )
   }
-  self.custom_fns[name] = (arity, is_monotone, f)
+  self.custom_fns.set(name, arity, is_monotone, f)
 }
 
 ///|
@@ -964,7 +1092,7 @@ pub fn Engine::reset(self : Engine) -> Unit {
 fn Engine::sorted_tids(self : Engine, tbl : Table) -> Array[Int32] {
   let tids = Array::makei(tbl.len, i => i)
   if tbl.len > 1 && tbl.key_arity > 0 {
-    let memo : Map[Int32, Array[ValId]] = Map([])
+    let memo = SetSortMemo::new()
     tids.sort_by((a, b) => tbl.compare_keys(self.vt, a, b, memo))
   }
   tids
@@ -994,7 +1122,7 @@ pub fn Engine::query(
   let tbl = self.tables[rid]
   let tids = self.sorted_tids(tbl)
   let out : Array[Array[Value]] = Array(capacity=tids.length())
-  let memo : Ref[Map[Int32, Array[ValId]]?] = Ref(None)
+  let memo = SetSortMemo::new()
   let budget = new_node_budget(self.vt.materialize_node_limit())
   for tid in tids {
     let row : Array[Value] = Array(capacity=tbl.cols.length())

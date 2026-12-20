@@ -1,4 +1,168 @@
 ///|
+fn register_rel_or_lat(
+  schemas : Array[RelSchema],
+  name_to_id : Map[String, Int32],
+  name : String,
+  kind_label : String,
+  raw_cols : Array[ColSpec],
+  lat_spec : (String, LatticeKind)?,
+  sp : Span,
+  src : String,
+  env : CheckEnv,
+) -> Unit raise DatalogError {
+  if lookup_builtin_arity(name) is Some(_) || env.has_fn(name) {
+    raise DatalogError::make(
+      DuplicateDeclaration,
+      "\{kind_label} name `\{name}` conflicts with registered function `\{name}`",
+      span=sp,
+      source=src,
+      hint="choose a \{kind_label} name that does not shadow a built-in or custom function",
+    )
+  }
+  if name_to_id.contains(name) {
+    raise DatalogError::make(
+      DuplicateDeclaration,
+      "duplicate \{kind_label} declaration `\{name}`",
+      span=sp,
+      source=src,
+    )
+  }
+  let extra_val : String? = match lat_spec {
+    Some((vn, _)) => Some(vn)
+    None => None
+  }
+  check_unique_col_names(name, raw_cols, extra_val, sp, src)
+  if lat_spec is Some((_, Custom(lname))) && !env.has_lattice(lname) {
+    let known : Array[String] = [
+      "Min<Int>", "Max<Int>", "Min<Float>", "Max<Float>", "BoolOr", "BoolAnd", "SetUnion",
+      "Flat<Int>", "Interval",
+    ]
+    env.push_lattice_names(known)
+    let hint = match suggest_closest(lname, known) {
+      Some(sug) =>
+        Some(
+          "did you mean `\{sug}`? Or register it via `engine.register_lattice(...)` before loading the program.",
+        )
+      None =>
+        Some(
+          "register custom lattice `\{lname}` via `engine.register_lattice(...)` before loading the program.",
+        )
+    }
+    raise DatalogError::make(
+      UnknownLattice,
+      "unknown lattice `\{lname}` in declaration of `\{name}`",
+      span=sp,
+      source=src,
+      hint?,
+    )
+  }
+  let cols : Array[(String, ColType)] = Array(capacity=raw_cols.length())
+  for c in raw_cols {
+    cols.push((c.name, c.ty))
+  }
+  let id = schemas.length()
+  schemas.push({ name, id, key_cols: cols, lattice: lat_spec, })
+  name_to_id[name] = id
+}
+
+///|
+fn check_value_atom_types(
+  sch : RelSchema,
+  rel_name : String,
+  keys : Array[Expr],
+  lat_val : Expr?,
+  var_types : ExprTypeEnv,
+  env : CheckEnv,
+  src : String,
+  prefix : String,
+) -> Unit raise DatalogError {
+  for ci = 0; ci < keys.length(); ci = ci + 1 {
+    let ke = keys[ci]
+    let actual = check_expr_type(
+      ke,
+      var_types,
+      env,
+      src,
+      "\{prefix} `\{rel_name}`",
+    )
+    ignore(
+      unify_expr_type_or_err(
+        Scalar(sch.key_cols[ci].1),
+        actual,
+        ke.span(),
+        src,
+        "\{prefix} `\{rel_name}` column `\{sch.key_cols[ci].0}`",
+      ),
+    )
+  }
+  match (sch.lattice, lat_val) {
+    (Some((vname, lat_kind)), Some(ve)) =>
+      check_lattice_val_expr_type(
+        lat_kind,
+        ve,
+        var_types,
+        env,
+        src,
+        "\{prefix} `\{rel_name}` lattice column `\{vname}`",
+      )
+    _ => ()
+  }
+}
+
+///|
+fn check_pat_atom_cols(
+  sch : RelSchema,
+  atom : AtomPat,
+  src : String,
+  key_desc_prefix : String,
+  lat_desc_prefix : String,
+  on_var : (String, Span, ExprType, String, Bool) -> Unit raise DatalogError,
+) -> Unit raise DatalogError {
+  for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
+    let col_et = Scalar(sch.key_cols[ci].1)
+    let desc = "\{key_desc_prefix} column `\{sch.key_cols[ci].0}`"
+    match atom.keys[ci] {
+      Var(vname, vsp) => on_var(vname, vsp, col_et, desc, false)
+      pat => check_pattern_literal_type(pat, col_et, src, desc)
+    }
+  }
+  match (sch.lattice, atom.lat_val) {
+    (Some((vcol, lat_kind)), Some(pat)) => {
+      let l_et = lattice_expr_type(lat_kind)
+      let desc = "\{lat_desc_prefix} column `\{vcol}`"
+      match pat {
+        Var(vname, vsp) => on_var(vname, vsp, l_et, desc, true)
+        _ => check_pattern_literal_type(pat, l_et, src, desc)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn require_agg_col(
+  inner_types : ExprTypeEnv,
+  col : String?,
+  col_span : Span?,
+  rel_name : String,
+  src : String,
+) -> (String, Span, ExprType) raise DatalogError {
+  let col_name = col.unwrap()
+  let csp = col_span.unwrap()
+  match inner_types.get(col_name) {
+    Some(et) => (col_name, csp, et)
+    None =>
+      raise DatalogError::make(
+        UnboundVariable,
+        "aggregation column `\{col_name}` does not appear in `over \{rel_name}(...)`",
+        span=csp,
+        source=src,
+        hint="bind `\{col_name}` inside `over \{rel_name}(...)`",
+      )
+  }
+}
+
+///|
 /// Validates, order-independently type-checks, polarity-checks (two-pass E006),
 /// and stratifies a parsed `ProgramAst` together with any previously committed
 /// schemas and already-resolved rules (`existing_rules`).
@@ -28,99 +192,30 @@ fn check_program(
   // Step 1: Collect & validate declarations (forbid built-in/custom fn & duplicate col names)
   for stmt in ast.stmts {
     match stmt {
-      Rel(d) => {
-        if lookup_builtin_arity(d.name) is Some(_) ||
-          env.custom_fns.contains(d.name) {
-          raise DatalogError::make(
-            DuplicateDeclaration,
-            "relation name `\{d.name}` conflicts with registered function `\{d.name}`",
-            span=d.span,
-            source=ast.source,
-            hint="choose a relation name that does not shadow a built-in or custom function",
-          )
-        }
-        if name_to_id.contains(d.name) {
-          raise DatalogError::make(
-            DuplicateDeclaration,
-            "duplicate relation declaration `\{d.name}`",
-            span=d.span,
-            source=ast.source,
-          )
-        }
-        check_unique_col_names(d.name, d.cols, None, d.span, ast.source)
-        let cols : Array[(String, ColType)] = Array(capacity=d.cols.length())
-        for c in d.cols {
-          cols.push((c.name, c.ty))
-        }
-        let id = schemas.length()
-        schemas.push({ name: d.name, id, key_cols: cols, lattice: None, })
-        name_to_id[d.name] = id
-      }
-      Lat(d) => {
-        if lookup_builtin_arity(d.name) is Some(_) ||
-          env.custom_fns.contains(d.name) {
-          raise DatalogError::make(
-            DuplicateDeclaration,
-            "lattice name `\{d.name}` conflicts with registered function `\{d.name}`",
-            span=d.span,
-            source=ast.source,
-            hint="choose a lattice name that does not shadow a built-in or custom function",
-          )
-        }
-        if name_to_id.contains(d.name) {
-          raise DatalogError::make(
-            DuplicateDeclaration,
-            "duplicate lattice declaration `\{d.name}`",
-            span=d.span,
-            source=ast.source,
-          )
-        }
-        check_unique_col_names(
+      Rel(d) =>
+        register_rel_or_lat(
+          schemas,
+          name_to_id,
           d.name,
-          d.key_cols,
-          Some(d.val_name),
+          "relation",
+          d.cols,
+          None,
           d.span,
           ast.source,
+          env,
         )
-        if d.lattice is Custom(lname) && !env.custom_lattices.contains(lname) {
-          let known : Array[String] = [
-            "Min<Int>", "Max<Int>", "Min<Float>", "Max<Float>", "BoolOr", "BoolAnd",
-            "SetUnion", "Flat<Int>", "Interval",
-          ]
-          env.custom_lattices.each(fn(k, _) { known.push(k) })
-          let hint = match suggest_closest(lname, known) {
-            Some(sug) =>
-              Some(
-                "did you mean `\{sug}`? Or register it via `engine.register_lattice(...)` before loading the program.",
-              )
-            None =>
-              Some(
-                "register custom lattice `\{lname}` via `engine.register_lattice(...)` before loading the program.",
-              )
-          }
-          raise DatalogError::make(
-            UnknownLattice,
-            "unknown lattice `\{lname}` in declaration of `\{d.name}`",
-            span=d.span,
-            source=ast.source,
-            hint?,
-          )
-        }
-        let cols : Array[(String, ColType)] = Array(
-          capacity=d.key_cols.length(),
+      Lat(d) =>
+        register_rel_or_lat(
+          schemas,
+          name_to_id,
+          d.name,
+          "lattice",
+          d.key_cols,
+          Some((d.val_name, d.lattice)),
+          d.span,
+          ast.source,
+          env,
         )
-        for c in d.key_cols {
-          cols.push((c.name, c.ty))
-        }
-        let id = schemas.length()
-        schemas.push({
-          name: d.name,
-          id,
-          key_cols: cols,
-          lattice: Some((d.val_name, d.lattice)),
-        })
-        name_to_id[d.name] = id
-      }
       Fact(f) => facts.push(f)
       Rule(r) => {
         rules.push(r)
@@ -130,7 +225,7 @@ fn check_program(
   }
 
   // Step 2: Validate ground facts (arity, groundness, static column types)
-  let empty_types : Map[String, ExprType] = Map([])
+  let empty_types = ExprTypeEnv::new()
   for f in facts {
     let sch = find_rel_schema(
       schemas,
@@ -148,45 +243,23 @@ fn check_program(
       f.span,
       ast.source,
     )
-    for ci = 0; ci < f.keys.length(); ci = ci + 1 {
-      let ke = f.keys[ci]
-      let actual = check_expr_type(
-        ke,
-        empty_types,
-        env,
-        ast.source,
-        "ground fact `\{f.rel}`",
-      )
-      ignore(
-        unify_expr_type_or_err(
-          Scalar(sch.key_cols[ci].1),
-          actual,
-          ke.span(),
-          ast.source,
-          "ground fact `\{f.rel}` column `\{sch.key_cols[ci].0}`",
-        ),
-      )
-    }
-    match (sch.lattice, f.lat_val) {
-      (Some((vname, lat_kind)), Some(ve)) =>
-        check_lattice_val_expr_type(
-          lat_kind,
-          ve,
-          empty_types,
-          env,
-          ast.source,
-          "ground fact `\{f.rel}` lattice column `\{vname}`",
-        )
-      _ => ()
-    }
+    check_value_atom_types(
+      sch,
+      f.rel,
+      f.keys,
+      f.lat_val,
+      empty_types,
+      env,
+      ast.source,
+      "ground fact",
+    )
   }
 
   // Step 3: Validate all rules (order-independent unification + unified Let/Agg DAG + Pass 1 edges)
   let dep_edges : Array[DepEdge] = []
   let rule_body_schemas : Array[Array[RelSchema?]] = []
   let rule_bind_orders : Array[Array[Int32]] = []
-  let agg_col_types : Map[(Int32, Int32), ColType] = Map([])
-  let agg_group_by : Map[(Int32, Int32), Array[String]] = Map([])
+  let agg_meta : Array[Array[(Int32, ColType, Array[String])]] = []
 
   for r_idx = 0; r_idx < rules.length(); r_idx = r_idx + 1 {
     let is_new_rule = r_idx >= existing_rule_count
@@ -227,9 +300,10 @@ fn check_program(
       r_src,
     )
 
-    let var_types : Map[String, ExprType] = Map([])
-    let pos_vars : Map[String, Bool] = Map([])
+    let var_types = ExprTypeEnv::new()
+    let pos_vars : Map[String, Int32] = Map([])
     let b_schemas : Array[RelSchema?] = Array::make(rule.body.length(), None)
+    let rule_aggs : Array[(Int32, ColType, Array[String])] = []
 
     // Pass 1a: PosAtom bindings, literal pattern type checks, & cross-atom join type unification
     for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
@@ -251,51 +325,32 @@ fn check_program(
           r_src,
         )
         b_schemas[b_idx] = Some(sch)
-        for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
-          let col_ty = Scalar(sch.key_cols[ci].1)
-          let desc = "atom `\{atom.rel}` column `\{sch.key_cols[ci].0}`"
-          match atom.keys[ci] {
-            Var(vname, vsp) => {
-              pos_vars[vname] = true
-              match var_types.get(vname) {
-                Some(prev) =>
-                  var_types[vname] = unify_expr_type_or_err(
+        check_pat_atom_cols(
+          sch,
+          atom,
+          r_src,
+          "atom `\{atom.rel}`",
+          "lattice atom `\{atom.rel}`",
+          (vname, vsp, col_et, desc, is_lat) => {
+            pos_vars[vname] = 1
+            match var_types.get(vname) {
+              Some(prev) => {
+                let role = if is_lat { "variable" } else { "join variable" }
+                var_types.set(
+                  vname,
+                  unify_expr_type_or_err(
                     prev,
-                    col_ty,
+                    col_et,
                     vsp,
                     r_src,
-                    "join variable `\{vname}` in \{desc}",
-                  )
-                None => var_types[vname] = col_ty
+                    "\{role} `\{vname}` in \{desc}",
+                  ),
+                )
               }
+              None => var_types.set(vname, col_et)
             }
-            pat => check_pattern_literal_type(pat, col_ty, r_src, desc)
-          }
-        }
-        match (sch.lattice, atom.lat_val) {
-          (Some((vcol, lat_kind)), Some(pat)) => {
-            let l_ty = lattice_expr_type(lat_kind)
-            let desc = "lattice atom `\{atom.rel}` column `\{vcol}`"
-            match pat {
-              Var(vname, vsp) => {
-                pos_vars[vname] = true
-                match var_types.get(vname) {
-                  Some(prev) =>
-                    var_types[vname] = unify_expr_type_or_err(
-                      prev,
-                      l_ty,
-                      vsp,
-                      r_src,
-                      "variable `\{vname}` in \{desc}",
-                    )
-                  None => var_types[vname] = l_ty
-                }
-              }
-              _ => check_pattern_literal_type(pat, l_ty, r_src, desc)
-            }
-          }
-          _ => ()
-        }
+          },
+        )
       }
     }
 
@@ -303,8 +358,8 @@ fn check_program(
     let bind_order = topo_sort_binds(rule, pos_vars, r_src)
     rule_bind_orders.push(bind_order)
 
-    let outer_groupable : Map[String, Bool] = Map([])
-    pos_vars.each(fn(k, _) { outer_groupable[k] = true })
+    let outer_groupable : Map[String, Int32] = Map([])
+    pos_vars.each(fn(k, _) { outer_groupable[k] = 1 })
 
     for b_idx in bind_order {
       match rule.body[b_idx] {
@@ -318,16 +373,19 @@ fn check_program(
           )
           match var_types.get(target) {
             Some(prev) =>
-              var_types[target] = unify_expr_type_or_err(
-                prev,
-                rhs_ty,
-                target_span,
-                r_src,
-                "unified `let \{target}` binding",
+              var_types.set(
+                target,
+                unify_expr_type_or_err(
+                  prev,
+                  rhs_ty,
+                  target_span,
+                  r_src,
+                  "unified `let \{target}` binding",
+                ),
               )
-            None => var_types[target] = rhs_ty
+            None => var_types.set(target, rhs_ty)
           }
-          outer_groupable[target] = true
+          outer_groupable[target] = 1
         }
         AggBind(target~, op~, col~, col_span~, atom~, span~, ..) => {
           let agg_sch = find_rel_schema(
@@ -349,112 +407,68 @@ fn check_program(
           b_schemas[b_idx] = Some(agg_sch)
 
           let group_by : Array[String] = []
-          let group_seen : Map[String, Bool] = Map([])
-          let inner_types : Map[String, ExprType] = Map([])
+          let group_seen : Map[String, Int32] = Map([])
+          let inner_types = ExprTypeEnv::new()
 
-          let check_agg_var = fn(
-            vname : String,
-            vsp : Span,
-            col_et : ExprType,
-            desc : String,
-          ) -> Unit raise DatalogError {
-            let mut merged = match inner_types.get(vname) {
-              Some(prev) =>
-                unify_expr_type_or_err(
-                  prev,
-                  col_et,
+          check_pat_atom_cols(
+            agg_sch,
+            atom,
+            r_src,
+            "`agg over \{atom.rel}`",
+            "`agg over \{atom.rel}` lattice",
+            (vname, vsp, col_et, desc, _is_lat) => {
+              let mut merged = match inner_types.get(vname) {
+                Some(prev) =>
+                  unify_expr_type_or_err(
+                    prev,
+                    col_et,
+                    vsp,
+                    r_src,
+                    "repeated variable `\{vname}` in \{desc}",
+                  )
+                None => col_et
+              }
+              if outer_groupable.contains(vname) {
+                merged = unify_expr_type_or_err(
+                  var_types.get(vname).unwrap(),
+                  merged,
                   vsp,
                   r_src,
-                  "repeated variable `\{vname}` in \{desc}",
+                  "group-by variable `\{vname}` in \{desc}",
                 )
-              None => col_et
-            }
-            if outer_groupable.contains(vname) {
-              merged = unify_expr_type_or_err(
-                var_types[vname],
-                merged,
-                vsp,
-                r_src,
-                "group-by variable `\{vname}` in \{desc}",
-              )
-              var_types[vname] = merged
-              if !group_seen.contains(vname) {
-                group_seen[vname] = true
-                group_by.push(vname)
+                var_types.set(vname, merged)
+                if !group_seen.contains(vname) {
+                  group_seen[vname] = 1
+                  group_by.push(vname)
+                }
               }
-            }
-            inner_types[vname] = merged
-          }
-
-          for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
-            let col_et = Scalar(agg_sch.key_cols[ci].1)
-            let desc = "`agg over \{atom.rel}` column `\{agg_sch.key_cols[ci].0}`"
-            match atom.keys[ci] {
-              Var(vname, vsp) => check_agg_var(vname, vsp, col_et, desc)
-              pat => check_pattern_literal_type(pat, col_et, r_src, desc)
-            }
-          }
-
-          match (agg_sch.lattice, atom.lat_val) {
-            (Some((vcol, lat_kind)), Some(pat)) => {
-              let l_et = lattice_expr_type(lat_kind)
-              let desc = "`agg over \{atom.rel}` lattice column `\{vcol}`"
-              match pat {
-                Var(vname, vsp) => check_agg_var(vname, vsp, l_et, desc)
-                _ => check_pattern_literal_type(pat, l_et, r_src, desc)
-              }
-            }
-            _ => ()
-          }
+              inner_types.set(vname, merged)
+            },
+          )
 
           let res_ty : ColType = match op {
             Count => Int
             CountDistinct => {
-              let col_name = col.unwrap()
-              let csp = col_span.unwrap()
-              match inner_types.get(col_name) {
-                None =>
-                  raise DatalogError::make(
-                    UnboundVariable,
-                    "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
-                    span=csp,
-                    source=r_src,
-                    hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
-                  )
-                Some(_) => Int
-              }
+              ignore(require_agg_col(inner_types, col, col_span, atom.rel, r_src))
+              Int
             }
             CollectSet => {
-              let col_name = col.unwrap()
-              let csp = col_span.unwrap()
-              match inner_types.get(col_name) {
-                None =>
-                  raise DatalogError::make(
-                    UnboundVariable,
-                    "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
-                    span=csp,
-                    source=r_src,
-                    hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
-                  )
-                Some(_) => Set
-              }
+              ignore(require_agg_col(inner_types, col, col_span, atom.rel, r_src))
+              Set
             }
             Sum | Min | Max => {
-              let col_name = col.unwrap()
-              let csp = col_span.unwrap()
-              match inner_types.get(col_name) {
-                None =>
-                  raise DatalogError::make(
-                    UnboundVariable,
-                    "aggregation column `\{col_name}` does not appear in `over \{atom.rel}(...)`",
-                    span=csp,
-                    source=r_src,
-                    hint="bind `\{col_name}` inside `over \{atom.rel}(...)`",
-                  )
-                Some(Scalar(Int)) => Int
-                Some(Scalar(Float)) => Float
-                Some(Scalar(Any)) => Any
-                Some(other) =>
+              let (col_name, csp, et) = require_agg_col(
+                inner_types,
+                col,
+                col_span,
+                atom.rel,
+                r_src,
+              )
+              match et {
+                Scalar(Int) => Int
+                Scalar(Float) => Float
+                Scalar(Any) => Any
+                other =>
                   raise DatalogError::make(
                     TypeMismatch,
                     "cannot apply numeric aggregation to non-numeric column `\{col_name}` of type `\{expr_type_name(other)}`",
@@ -465,10 +479,9 @@ fn check_program(
               }
             }
           }
-          agg_col_types[(r_idx, b_idx)] = res_ty
-          agg_group_by[(r_idx, b_idx)] = group_by
-          var_types[target] = Scalar(res_ty)
-          outer_groupable[target] = true
+          rule_aggs.push((b_idx, res_ty, group_by))
+          var_types.set(target, Scalar(res_ty))
+          outer_groupable[target] = 1
 
           dep_edges.push({
             from_rel: agg_sch.id,
@@ -505,49 +518,32 @@ fn check_program(
             r_src,
           )
           b_schemas[b_idx] = Some(neg_sch)
-          for ci = 0; ci < atom.keys.length(); ci = ci + 1 {
-            let col_et = Scalar(neg_sch.key_cols[ci].1)
-            let desc = "negated atom `not \{atom.rel}` column `\{neg_sch.key_cols[ci].0}`"
-            match atom.keys[ci] {
-              Var(vname, vsp) =>
-                match var_types.get(vname) {
-                  Some(vt) =>
-                    ignore(unify_expr_type_or_err(col_et, vt, vsp, r_src, desc))
-                  None =>
-                    raise DatalogError::make(
-                      UnboundVariable,
-                      "variable `\{vname}` in negated atom `not \{atom.rel}` is not positively bound",
-                      span=vsp,
-                      source=r_src,
-                      hint="bind `\{vname}` in a positive body atom or use `_`",
-                    )
-                }
-              pat => check_pattern_literal_type(pat, col_et, r_src, desc)
-            }
-          }
-          match (neg_sch.lattice, atom.lat_val) {
-            (Some((vcol, lat_kind)), Some(pat)) => {
-              let l_et = lattice_expr_type(lat_kind)
-              let desc = "negated atom `not \{atom.rel}` column `\{vcol}`"
-              match pat {
-                Var(vname, vsp) =>
-                  match var_types.get(vname) {
-                    Some(vt) =>
-                      ignore(unify_expr_type_or_err(l_et, vt, vsp, r_src, desc))
-                    None =>
-                      raise DatalogError::make(
-                        UnboundVariable,
-                        "variable `\{vname}` in negated atom `not \{atom.rel}` is not positively bound",
-                        span=vsp,
-                        source=r_src,
-                        hint="use `_` to test key absence (`not \{atom.rel}(...; _)`) or bind `\{vname}` positively",
-                      )
+          check_pat_atom_cols(
+            neg_sch,
+            atom,
+            r_src,
+            "negated atom `not \{atom.rel}`",
+            "negated atom `not \{atom.rel}`",
+            (vname, vsp, col_et, desc, is_lat) =>
+              match var_types.get(vname) {
+                Some(vt) =>
+                  ignore(unify_expr_type_or_err(col_et, vt, vsp, r_src, desc))
+                None => {
+                  let hint = if is_lat {
+                    "use `_` to test key absence (`not \{atom.rel}(...; _)`) or bind `\{vname}` positively"
+                  } else {
+                    "bind `\{vname}` in a positive body atom or use `_`"
                   }
-                _ => check_pattern_literal_type(pat, l_et, r_src, desc)
-              }
-            }
-            _ => ()
-          }
+                  raise DatalogError::make(
+                    UnboundVariable,
+                    "variable `\{vname}` in negated atom `not \{atom.rel}` is not positively bound",
+                    span=vsp,
+                    source=r_src,
+                    hint~,
+                  )
+                }
+              },
+          )
           dep_edges.push({
             from_rel: neg_sch.id,
             to_rel: head_sch.id,
@@ -575,37 +571,16 @@ fn check_program(
     }
 
     // Head key columns & lattice value column type checks
-    for ci = 0; ci < rule.head.keys.length(); ci = ci + 1 {
-      let ke = rule.head.keys[ci]
-      let actual = check_expr_type(
-        ke,
-        var_types,
-        env,
-        r_src,
-        "head `\{rule.head.rel}`",
-      )
-      ignore(
-        unify_expr_type_or_err(
-          Scalar(head_sch.key_cols[ci].1),
-          actual,
-          ke.span(),
-          r_src,
-          "head `\{rule.head.rel}` column `\{head_sch.key_cols[ci].0}`",
-        ),
-      )
-    }
-    match (head_sch.lattice, rule.head.lat_val) {
-      (Some((vname, lat_kind)), Some(ve)) =>
-        check_lattice_val_expr_type(
-          lat_kind,
-          ve,
-          var_types,
-          env,
-          r_src,
-          "head `\{rule.head.rel}` lattice column `\{vname}`",
-        )
-      _ => ()
-    }
+    check_value_atom_types(
+      head_sch,
+      rule.head.rel,
+      rule.head.keys,
+      rule.head.lat_val,
+      var_types,
+      env,
+      r_src,
+      "head",
+    )
 
     // Pass 1 E006 edge labeling per positive body atom
     for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
@@ -623,7 +598,7 @@ fn check_program(
               is_new: is_new_rule,
             })
           Some(_) => {
-            let single : Map[Int32, Bool] = Map([])
+            let single = Array::make(rule.body.length(), false)
             single[b_idx] = true
             match
               check_rule_monotonicity(
@@ -655,6 +630,7 @@ fn check_program(
       }
     }
 
+    agg_meta.push(rule_aggs)
     rule_body_schemas.push(b_schemas)
   }
 
@@ -716,16 +692,18 @@ fn check_program(
     let head_sch = schemas[head_id]
     let h_stratum = rel_stratum[head_id]
     let b_schemas = rule_body_schemas[r_idx]
-    let active_in_scc : Map[Int32, Bool] = Map([])
+    let active_in_scc = Array::make(rule.body.length(), false)
+    let mut active_cnt = 0
     for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
       if rule.body[b_idx] is PosAtom(_) {
         let b_sch = b_schemas[b_idx].unwrap()
         if b_sch.lattice is Some(_) && rel_stratum[b_sch.id] == h_stratum {
           active_in_scc[b_idx] = true
+          active_cnt += 1
         }
       }
     }
-    if active_in_scc.length() > 0 {
+    if active_cnt > 0 {
       match
         check_rule_monotonicity(
           rule,
@@ -767,16 +745,12 @@ fn check_program(
     }
   }
 
-  let edge_map : Map[(Int32, Int32), Bool] = Map([])
+  let raw_edges : Array[(Int32, Int32, Bool)] = []
   for e in dep_edges {
     let fs = rel_stratum[e.from_rel]
     let ts = rel_stratum[e.to_rel]
     if fs != ts {
-      let is_strict = e.kind is Strict(_)
-      match edge_map.get((fs, ts)) {
-        Some(prev) => edge_map[(fs, ts)] = prev || is_strict
-        None => edge_map[(fs, ts)] = is_strict
-      }
+      raw_edges.push((fs, ts, e.kind is Strict(_)))
     }
   }
   let stratum_edges : Array[Array[(Int32, Bool)]] = Array::makei(n_strata, fn(
@@ -784,9 +758,36 @@ fn check_program(
   ) {
     []
   })
-  edge_map.each(fn(k, is_strict) { stratum_edges[k.0].push((k.1, is_strict)) })
-  for s = 0; s < n_strata; s = s + 1 {
-    stratum_edges[s].sort_by(fn(a, b) { a.0.compare(b.0) })
+  if raw_edges.length() > 0 {
+    let idx : Array[Int32] = Array(capacity=raw_edges.length())
+    for i = 0; i < raw_edges.length(); i = i + 1 {
+      idx.push(i)
+    }
+    idx.sort_by((a, b) => {
+      let ea = raw_edges[a]
+      let eb = raw_edges[b]
+      let c0 = ea.0.compare(eb.0)
+      if c0 != 0 {
+        c0
+      } else {
+        ea.1.compare(eb.1)
+      }
+    })
+    let mut prev_fs = raw_edges[idx[0]].0
+    let mut prev_ts = raw_edges[idx[0]].1
+    let mut prev_strict = raw_edges[idx[0]].2
+    for k = 1; k < idx.length(); k = k + 1 {
+      let e = raw_edges[idx[k]]
+      if e.0 == prev_fs && e.1 == prev_ts {
+        prev_strict = prev_strict || e.2
+      } else {
+        stratum_edges[prev_fs].push((prev_ts, prev_strict))
+        prev_fs = e.0
+        prev_ts = e.1
+        prev_strict = e.2
+      }
+    }
+    stratum_edges[prev_fs].push((prev_ts, prev_strict))
   }
 
   {
@@ -795,8 +796,7 @@ fn check_program(
     facts,
     rules,
     rule_sources,
-    agg_col_types,
-    agg_group_by,
+    agg_meta,
     rel_stratum,
     strata_rels: sccs,
     strata_rules,

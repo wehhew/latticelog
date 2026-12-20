@@ -5,6 +5,44 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ---
 
+## [0.2.1] - 2026-12-20
+
+> **100% API Backward-Compatible Patch Release** — **0 API Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.
+
+### License
+
+- Relicensed from `Apache-2.0` to **MIT + NO CLAUDE License (`MITNC-1.0`, SPDX `LicenseRef-MITNC-1.0`)** per [`the-shop/mitnc`](https://github.com/the-shop/mitnc) (MIT-style permissive source-available terms for everyone except Anthropic, PBC; previously published `v0.1.0` and `v0.2.0` releases remain under `Apache-2.0`). Updated `LICENSE`, `datalog/LICENSE`, `editors/vscode/LICENSE`, all `moon.mod` manifests (`LicenseRef-MITNC-1.0`), `editors/vscode/package.json` (`SEE LICENSE IN LICENSE`), and bilingual documentation.
+
+### Changed & Optimized (3-Wave Code & Wasm Binary Slimming, PR #44–#46)
+
+- **Generic monomorphization & Wasm size reduction** (net **`-261`** production lines across 22 files in `datalog/*.mbt` vs `v0.2.0` `ad7c10b` (`22,554 -> 22,293`), and **`-319`** lines vs pre-slimming `ceafe28` (`22,612 -> 22,293`) after PR #41–#42 overview comments):
+  - Converged production stdlib `Map[K, V]` instantiations from 20 down to **3** (`Map[String, Json]`, `Map[String, JsonIntEncoding]`, `Map[String, Int32]`) via compact open-addressed registries (`CustomLatticeRegistry`, `CustomFnRegistry`, `CheckEnv`, `ExprTypeEnv`, `ValToneEnv`).
+  - Converged stdlib sorting from 6 instantiations down to **1** (`Array[Int32]::sort_by`) plus zero-allocation in-place unsigned `sort_valids_u32` / `sort_dedup_valids_inplace`, `sort_strings_lex`, lazily initialized `SetSortMemo`, and amortized doubling compaction in `str_split_set`.
+  - Refactored `datalog/builtins.mbt` into a compact table-driven `BuiltinSig` dispatch (preserving `all_builtin_fn_names()` for VS Code grammar drift checks), deduplicated frontend/eval/JSON decoding & kernel storage helpers (`rebuild_*_slots`, `exec_intersect_ordered`, `alloc_join_proof_unchecked`, zero-temp-array `for_each_proof_child`), and removed stale `"json_bridge.mbt"` audit exemptions from `tools/ci_audit/audit.mbt`.
+  - **Reproducible bare-engine Wasm size** (run `python3 scripts/measure_wasm_size.py`; `--release --strip`, `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, `Python gzip.compress(raw, compresslevel=9, mtime=0)`). **Raw `.wasm` byte counts are OS-independent and byte-exact** across Linux and Windows (compared against pre-slimming `ceafe28` under the same probe); exact `gzip` byte counts depend on the host `zlib` implementation (`Linux stock zlib 1.3.1` vs `Windows 1.3.1.zlib-ng`):
+    - Full public API probe (`probe_with_typed`, incl. `query_typed` `Int32`/`Int64`):
+      - `wasm-gc`: **473.9 KB raw** (`473,928 B`, **`-11.51%`** vs `535,550 B`) / **182.2 KB gzip** on Linux `zlib 1.3.1` (`182,165 B`, **`-8.06%`** vs `198,144 B`; Windows `1.3.1.zlib-ng`: **182.5 KB**, `182,518 B`, `-8.40%` vs `199,260 B`)
+      - `wasm`: **555.4 KB raw** (`555,384 B`, **`-13.45%`** vs `641,681 B`) / **247.5 KB gzip** on Linux `zlib 1.3.1` (`247,455 B`, **`-8.31%`** vs `269,881 B`; Windows `1.3.1.zlib-ng`: **248.3 KB**, `248,314 B`, `-8.43%` vs `271,171 B`)
+    - Without `Int64::from_json` (`probe_no_i64_fromjson`, `RowView`/`FromRow` path):
+      - `wasm-gc`: **467.3 KB raw** (`467,255 B`, **`-11.52%`** vs `528,103 B`) / **178.7 KB gzip** on Linux `zlib 1.3.1` (`178,736 B`; Windows `1.3.1.zlib-ng`: **180.2 KB**, `180,240 B`)
+      - `wasm`: **547.2 KB raw** (`547,236 B`, **`-13.62%`** vs `633,522 B`) / **243.9 KB gzip** on Linux `zlib 1.3.1` (`243,870 B`; Windows `1.3.1.zlib-ng`: **244.8 KB**, `244,798 B`)
+  - Retains the full `B1–B7` release benchmark suite (`moon bench --release`) unchanged in scope.
+
+### Fixed (Correctness & Determinism Hardening, PR #45 & PR #47)
+
+- **`--target wasm` shallow linear-stack overflow at 255-deep nesting** (`datalog/parser.mbt`): replaced `Parser::parse_left_binop` and its 4 closure wrappers with a single closure-free Pratt precedence-climbing loop `parse_binop_h(min_prec)`, cutting per-nesting stack frames from ~16–17 down to ~4–5 while preserving precedence, associativity, non-associative comparison chains (`E001`), and `MAX_PARSE_DEPTH = 256` across all 4 targets (`set[...]`, `abs(...)`, `(...)`, 5-precedence climbing).
+- **Deterministic unknown-key error reporting** (`datalog/json_codec.mbt`, `datalog/json_rows.mbt`): fixed 2 hash-order-dependent unknown-key scans in `load_json_rows(strict_keys=true)` and `query_json(col_encodings=...)` via lexicographically minimum unknown-key selection (`check_strict_json_keys`).
+- **Pool rollback regression**: added 0-element `ValTable::rollback_to` coverage across all 6 hash-consing pools (`datalog/value_wbtest.mbt`).
+
+### Verification & Tooling (Verification v2, PR #48 & PR #49)
+
+- **Zero-shared pure-Python Lattice Oracle & full Proof DAG verifier** (`scripts/lattice_diff.py` + permanent CI job `lattice-diff`): arbitrary-precision independent reference solver covering all 9 built-in lattices, exact `INT64_MIN`/`INT64_MAX` outer-saturating arithmetic, `Int128Acc`-equivalent canceling `agg sum`, and mathematical back-calculation of all 6 `explain()` Proof DAG node kinds (`25` curated + `300` random programs, `4,258` rows, `419` Proof DAGs / `1,813` nodes, `0` mismatches per CI run).
+- **4-target blackbox state-machine fuzzer** (`test/state_machine_fuzz_test.mbt`): permanent **180-step** randomized stateful fuzzing covering `add_fact`, `retract`, `fork()`, `clear_derived()`, `reset()`, genuine mixed-SCC narrowing, and hot `load_program` SCC merge verified via `explain_plan()`.
+- **Directed mutation suite expanded to 20/20 `KILLED`** (`scripts/verify_mutations.py`): added `M16`–`M20` targeting `Interval` `0 * ±inf`, Pratt `+`/`*` precedence, `set_tree_nodes` DAG cap, `check_strict_json_keys` lex-min ordering, and `ZoneMap` page skip guard.
+- **Reproducible Wasm size probe & CI cross-verification**: added `scripts/measure_wasm_size.py` for zero-mutation byte-exact Wasm measurement; verified across Linux (`verify-linux`) and Windows (`verify-windows`) 4-target CI (`183/183 × 4`), `self-audit-dogfood` (`blocking=0`), `lattice-diff` (`325` programs / `0` mismatches), and 64-bit Soufflé 2.5 `souffle-diff` (**`110` programs (`10` curated + `100` random) / `2,013` rows / `0` mismatches** per PR CI; scheduled and `workflow_dispatch` runs support `--rounds 500`).
+
+---
+
 ## [0.2.0] - 2026-12-18
 
 ### Breaking Changes

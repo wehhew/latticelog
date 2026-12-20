@@ -111,10 +111,10 @@ jobs:
       - name: Run repository hygiene checks
         run: python scripts/check_repo_hygiene.py
 
-      - name: Install PyYAML & test Python suites (grok runner + SQLite CTE oracle + docs staging + CI self-audit + Stage 11 tooling)
+      - name: Install PyYAML & test Python suites (grok runner + SQLite CTE oracle + docs staging + CI self-audit + Stage 11 tooling + Lattice Oracle)
         run: |
           python -m pip install --quiet pyyaml
-          python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py tests/test_prepare_docs_site.py tests/test_ci_self_audit.py tests/test_souffle_diff.py tests/test_verify_mutations.py tests/test_vscode_grammar.py -v
+          python -m unittest tests/test_cursor_grok_runner.py tests/test_oracle_sqlite.py tests/test_prepare_docs_site.py tests/test_ci_self_audit.py tests/test_souffle_diff.py tests/test_lattice_diff.py tests/test_verify_mutations.py tests/test_vscode_grammar.py -v
 
   self-audit-dogfood:
     runs-on: ubuntu-latest
@@ -209,6 +209,48 @@ jobs:
           path: |
             souffle_failures/
             souffle_diff_report.json
+          if-no-files-found: ignore
+
+  lattice-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Strict check, test, and build tools/souffle_diff JS ESM
+        run: |
+          moon -C tools/souffle_diff check --deny-warn
+          moon -C tools/souffle_diff test --target js
+          moon -C tools/souffle_diff build --target js
+
+      - name: Run pure-Python arbitrary-precision Lattice Oracle & Proof DAG verifier (25 extreme + 300 random)
+        run: |
+          python scripts/lattice_diff.py \
+            --rounds 300 \
+            --dump-fail-dir lattice_failures \
+            --json-out lattice_diff_report.json
+
+      - name: Upload failing lattice-diff cases on mismatch
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lattice-diff-failures
+          path: |
+            lattice_failures/
+            lattice_diff_report.json
           if-no-files-found: ignore
 
   # Manual-only until upstream MoonBit RC1 `moonc-prove` fixes `unbound type symbol 'array'`

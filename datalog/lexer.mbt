@@ -75,6 +75,39 @@ fn Lexer::eof(self : Lexer) -> Bool {
 }
 
 ///|
+fn Lexer::span_from(
+  self : Lexer,
+  start_pos : Int32,
+  start_line : Int32,
+  start_col : Int32,
+) -> Span {
+  {
+    offset: start_pos,
+    length: self.pos - start_pos,
+    line: start_line,
+    column: start_col,
+  }
+}
+
+///|
+fn Lexer::esc_err(
+  self : Lexer,
+  msg : String,
+  esc_pos : Int32,
+  esc_line : Int32,
+  esc_col : Int32,
+  hint? : String,
+) -> DatalogError {
+  DatalogError::make(
+    Syntax,
+    msg,
+    span=self.span_from(esc_pos, esc_line, esc_col),
+    source=self.src,
+    hint?,
+  )
+}
+
+///|
 fn Lexer::peek_u16(self : Lexer) -> UInt16 {
   self.src.unsafe_get(self.pos)
 }
@@ -213,25 +246,17 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
     let u = self.peek_u16()
     if u == '"' {
       ignore(self.advance_ascii())
-      let sp : Span = {
-        offset: start_pos,
-        length: self.pos - start_pos,
-        line: start_line,
-        column: start_col,
+      return {
+        kind: StrLit(buf.to_string()),
+        span: self.span_from(start_pos, start_line, start_col),
       }
-      return { kind: StrLit(buf.to_string()), span: sp, }
     }
     if u == '\n' || u == '\r' {
-      raise DatalogError::make(
-        Syntax,
+      raise self.esc_err(
         "unterminated string literal",
-        span={
-          offset: start_pos,
-          length: self.pos - start_pos,
-          line: start_line,
-          column: start_col,
-        },
-        source=self.src,
+        start_pos,
+        start_line,
+        start_col,
         hint="close the string literal with `\"` or escape newlines as `\\n`",
       )
     }
@@ -241,11 +266,11 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
       let esc_col = self.col
       ignore(self.advance_ascii())
       if self.eof() {
-        raise DatalogError::make(
-          Syntax,
+        raise self.esc_err(
           "unterminated escape sequence in string literal",
-          span={ offset: esc_pos, length: 1, line: esc_line, column: esc_col, },
-          source=self.src,
+          esc_pos,
+          esc_line,
+          esc_col,
         )
       }
       let e_u16 = self.peek_u16()
@@ -280,31 +305,21 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
             let mut v = 0
             for _i = 0; _i < 4; _i = _i + 1 {
               if self.eof() {
-                raise DatalogError::make(
-                  Syntax,
+                raise self.esc_err(
                   "incomplete \\uXXXX escape in string literal",
-                  span={
-                    offset: esc_pos,
-                    length: self.pos - esc_pos,
-                    line: esc_line,
-                    column: esc_col,
-                  },
-                  source=self.src,
+                  esc_pos,
+                  esc_line,
+                  esc_col,
                 )
               }
               match hex_val(self.advance_ascii()) {
                 Some(d) => v = (v << 4) | d
                 None =>
-                  raise DatalogError::make(
-                    Syntax,
+                  raise self.esc_err(
                     "invalid hex digit in \\uXXXX escape",
-                    span={
-                      offset: esc_pos,
-                      length: self.pos - esc_pos,
-                      line: esc_line,
-                      column: esc_col,
-                    },
-                    source=self.src,
+                    esc_pos,
+                    esc_line,
+                    esc_col,
                   )
               }
             }
@@ -316,32 +331,22 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
             if self.pos + 2 > self.len ||
               self.peek_u16() != '\\' ||
               self.peek_u16_at(1) != Some('u') {
-              raise DatalogError::make(
-                Syntax,
+              raise self.esc_err(
                 "unpaired high surrogate in \\u escape",
-                span={
-                  offset: esc_pos,
-                  length: self.pos - esc_pos,
-                  line: esc_line,
-                  column: esc_col,
-                },
-                source=self.src,
+                esc_pos,
+                esc_line,
+                esc_col,
               )
             }
             ignore(self.advance_ascii())
             ignore(self.advance_ascii())
             let low = read_hex4()
             if low < 0xDC00 || low > 0xDFFF {
-              raise DatalogError::make(
-                Syntax,
+              raise self.esc_err(
                 "invalid low surrogate in \\u escape pair",
-                span={
-                  offset: esc_pos,
-                  length: self.pos - esc_pos,
-                  line: esc_line,
-                  column: esc_col,
-                },
-                source=self.src,
+                esc_pos,
+                esc_line,
+                esc_col,
               )
             }
             let cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
@@ -350,32 +355,22 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
             match Int32::to_char(code) {
               Some(ch) => buf.write_char(ch)
               None =>
-                raise DatalogError::make(
-                  Syntax,
+                raise self.esc_err(
                   "invalid Unicode scalar value in \\u escape",
-                  span={
-                    offset: esc_pos,
-                    length: self.pos - esc_pos,
-                    line: esc_line,
-                    column: esc_col,
-                  },
-                  source=self.src,
+                  esc_pos,
+                  esc_line,
+                  esc_col,
                 )
             }
           }
         }
         _ => {
           self.advance_char()
-          raise DatalogError::make(
-            Syntax,
+          raise self.esc_err(
             "unknown string escape sequence",
-            span={
-              offset: esc_pos,
-              length: self.pos - esc_pos,
-              line: esc_line,
-              column: esc_col,
-            },
-            source=self.src,
+            esc_pos,
+            esc_line,
+            esc_col,
             hint="supported escapes are \\\", \\\\, \\n, \\r, \\t, \\0, \\uXXXX",
           )
         }
@@ -387,16 +382,11 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
       buf.write_stringview(self.src.clamped_view(start=p0, end=self.pos))
     }
   }
-  raise DatalogError::make(
-    Syntax,
+  raise self.esc_err(
     "unterminated string literal at end of input",
-    span={
-      offset: start_pos,
-      length: self.pos - start_pos,
-      line: start_line,
-      column: start_col,
-    },
-    source=self.src,
+    start_pos,
+    start_line,
+    start_col,
   )
 }
 
@@ -433,26 +423,16 @@ fn Lexer::lex_number(self : Lexer) -> Token raise DatalogError {
       ignore(self.advance_ascii())
     }
     if self.pos == exp_start {
-      raise DatalogError::make(
-        Syntax,
+      raise self.esc_err(
         "expected exponent digits in floating-point literal",
-        span={
-          offset: start_pos,
-          length: self.pos - start_pos,
-          line: start_line,
-          column: start_col,
-        },
-        source=self.src,
+        start_pos,
+        start_line,
+        start_col,
       )
     }
   }
   let sv = self.src.clamped_view(start=start_pos, end=self.pos)
-  let sp : Span = {
-    offset: start_pos,
-    length: self.pos - start_pos,
-    line: start_line,
-    column: start_col,
-  }
+  let sp = self.span_from(start_pos, start_line, start_col)
   if is_float {
     let parsed = @string.parse_double(sv) catch {
       _ =>
@@ -505,12 +485,7 @@ fn Lexer::lex_ident_or_kw(self : Lexer) -> Token {
     ignore(self.advance_ascii())
   }
   let text = self.src.clamped_view(start=start_pos, end=self.pos).to_owned()
-  let sp : Span = {
-    offset: start_pos,
-    length: self.pos - start_pos,
-    line: start_line,
-    column: start_col,
-  }
+  let sp = self.span_from(start_pos, start_line, start_col)
   let kind = match text {
     "rel" => KwRel
     "lat" => KwLat
@@ -571,12 +546,7 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
           ignore(lex.advance_ascii())
           out.push({
             kind: k,
-            span: {
-              offset: start_pos,
-              length: 2,
-              line: start_line,
-              column: start_col,
-            },
+            span: lex.span_from(start_pos, start_line, start_col),
           })
         }
         None => {
@@ -605,12 +575,7 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
               ignore(lex.advance_ascii())
               out.push({
                 kind: k,
-                span: {
-                  offset: start_pos,
-                  length: 1,
-                  line: start_line,
-                  column: start_col,
-                },
+                span: lex.span_from(start_pos, start_line, start_col),
               })
             }
             None =>
@@ -642,16 +607,11 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
                 )
               } else {
                 lex.advance_char()
-                raise DatalogError::make(
-                  Syntax,
+                raise lex.esc_err(
                   "unexpected character in Datalog source",
-                  span={
-                    offset: start_pos,
-                    length: lex.pos - start_pos,
-                    line: start_line,
-                    column: start_col,
-                  },
-                  source=src,
+                  start_pos,
+                  start_line,
+                  start_col,
                 )
               }
           }

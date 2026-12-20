@@ -5,6 +5,144 @@ priv enum EvalOutcome {
 }
 
 ///|
+/// Registry of user-defined custom lattices backed by `Map[String, Int32]` +
+/// `Array[LatticeOps]` (avoiding `Map[String, LatticeOps]` monomorphization).
+priv struct CustomLatticeRegistry {
+  idx : Map[String, Int32]
+  ops : Array[LatticeOps]
+}
+
+///|
+fn CustomLatticeRegistry::new() -> CustomLatticeRegistry {
+  { idx: Map([]), ops: [] }
+}
+
+///|
+fn CustomLatticeRegistry::contains(
+  self : CustomLatticeRegistry,
+  name : String,
+) -> Bool {
+  self.idx.contains(name)
+}
+
+///|
+fn CustomLatticeRegistry::get(
+  self : CustomLatticeRegistry,
+  name : String,
+) -> LatticeOps? {
+  match self.idx.get(name) {
+    Some(i) => Some(self.ops[i])
+    None => None
+  }
+}
+
+///|
+fn CustomLatticeRegistry::set(
+  self : CustomLatticeRegistry,
+  name : String,
+  ops : LatticeOps,
+) -> Unit {
+  match self.idx.get(name) {
+    Some(i) => self.ops[i] = ops
+    None => {
+      let i = self.ops.length()
+      self.ops.push(ops)
+      self.idx[name] = i
+    }
+  }
+}
+
+///|
+fn CustomLatticeRegistry::clone(
+  self : CustomLatticeRegistry,
+) -> CustomLatticeRegistry {
+  let idx : Map[String, Int32] = Map([])
+  self.idx.each((k, v) => idx[k] = v)
+  { idx, ops: self.ops.copy() }
+}
+
+///|
+fn CustomLatticeRegistry::each_name(
+  self : CustomLatticeRegistry,
+  f : (String) -> Unit,
+) -> Unit {
+  self.idx.each((k, _) => f(k))
+}
+
+///|
+priv struct CustomFnEntry {
+  arity : Int32
+  is_monotone : Bool
+  func : (ArrayView[Value]) -> Value raise DatalogError
+}
+
+///|
+/// Registry of user-defined scalar/predicate functions backed by
+/// `Map[String, Int32]` + `Array[CustomFnEntry]`.
+priv struct CustomFnRegistry {
+  idx : Map[String, Int32]
+  entries : Array[CustomFnEntry]
+}
+
+///|
+fn CustomFnRegistry::new() -> CustomFnRegistry {
+  { idx: Map([]), entries: [] }
+}
+
+///|
+fn CustomFnRegistry::contains(self : CustomFnRegistry, name : String) -> Bool {
+  self.idx.contains(name)
+}
+
+///|
+fn CustomFnRegistry::get(
+  self : CustomFnRegistry,
+  name : String,
+) -> CustomFnEntry? {
+  match self.idx.get(name) {
+    Some(i) => Some(self.entries[i])
+    None => None
+  }
+}
+
+///|
+fn CustomFnRegistry::set(
+  self : CustomFnRegistry,
+  name : String,
+  arity : Int32,
+  is_monotone : Bool,
+  func : (ArrayView[Value]) -> Value raise DatalogError,
+) -> Unit {
+  let entry : CustomFnEntry = { arity, is_monotone, func }
+  match self.idx.get(name) {
+    Some(i) => self.entries[i] = entry
+    None => {
+      let i = self.entries.length()
+      self.entries.push(entry)
+      self.idx[name] = i
+    }
+  }
+}
+
+///|
+fn CustomFnRegistry::clone(self : CustomFnRegistry) -> CustomFnRegistry {
+  let idx : Map[String, Int32] = Map([])
+  self.idx.each((k, v) => idx[k] = v)
+  { idx, entries: self.entries.copy() }
+}
+
+///|
+fn CustomFnRegistry::each_meta(
+  self : CustomFnRegistry,
+  f : (String, Int32, Bool) -> Unit,
+) -> Unit {
+  self.idx.each((k, i) => {
+    let e = self.entries[i]
+    f(k, e.arity, e.is_monotone)
+  })
+}
+
+///|
 /// Per-branch soft-capped flat open-addressing deduplication set for `PlanOp::DedupCut`.
 ///
 /// Uses generation stamping (`gens[slot] == gen`) so top-level branch resets are O(1),
@@ -437,7 +575,7 @@ fn eval_agg_fold_group(
       for i = 0; i < cnt; i = i + 1 {
         vals.push(col.get(tids[i]))
       }
-      vals.sort_by((a, b) => a.0.compare(b.0))
+      sort_valids_u32(vals)
       let mut distinct = 1
       let mut prev = vals[0]
       for i = 1; i < cnt; i = i + 1 {
@@ -458,18 +596,8 @@ fn eval_agg_fold_group(
       for i = 0; i < cnt; i = i + 1 {
         vals.push(col.get(tids[i]))
       }
-      vals.sort_by((a, b) => a.0.compare(b.0))
-      let dedup : Array[ValId] = Array(capacity=cnt)
-      let mut prev = vals[0]
-      dedup.push(prev)
-      for i = 1; i < cnt; i = i + 1 {
-        let cur = vals[i]
-        if cur != prev {
-          dedup.push(cur)
-          prev = cur
-        }
-      }
-      (Val(vt.intern_sorted_set(dedup)), cnt)
+      sort_dedup_valids_inplace(vals)
+      (Val(vt.intern_sorted_set(vals)), cnt)
     }
     Sum => {
       let col = tbl.cols.unsafe_get(col_idx)
@@ -489,7 +617,7 @@ fn eval_agg_fold_group(
         return (Val(vt.intern_int(acc.to_i64())), cnt)
       }
       // Sort by canonical logical primary-key order before Float left-fold / mixed check
-      let memo : Map[Int32, Array[ValId]] = Map([])
+      let memo = SetSortMemo::new()
       tids.sort_by((a, b) => tbl.compare_keys(vt, a, b, memo))
       let ft = col.get(tids[0]).tag()
       if ft == TAG_FLOAT {
@@ -526,7 +654,7 @@ fn eval_agg_fold_group(
         }
         return (Val(vt.intern_int(best)), cnt)
       }
-      let memo : Map[Int32, Array[ValId]] = Map([])
+      let memo = SetSortMemo::new()
       tids.sort_by((a, b) => tbl.compare_keys(vt, a, b, memo))
       let first = col.get(tids[0])
       if first.tag() == TAG_FLOAT {
@@ -649,10 +777,7 @@ fn eval_compiled_expr(
   expr : CompiledExpr,
   regs : FixedArray[ValId],
   vt : ValTable,
-  custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ],
+  custom_fns : CustomFnRegistry,
 ) -> EvalOutcome raise DatalogError {
   match expr {
     Const(vid) => Val(vid)
@@ -784,46 +909,7 @@ fn eval_compiled_expr(
           } else {
             raise DatalogError::type_mismatch("`not in` expects Set")
           }
-        Add =>
-          match (vt.as_int(lv), vt.as_int(rv)) {
-            (Some(a), Some(b)) => Val(vt.intern_int(checked_add_i64(a, b)))
-            _ =>
-              match (vt.as_float(lv), vt.as_float(rv)) {
-                (Some(a), Some(b)) =>
-                  Val(vt.intern_float(checked_add_f64(a, b)))
-                _ => raise DatalogError::type_mismatch("`+` type mismatch")
-              }
-          }
-        Sub =>
-          match (vt.as_int(lv), vt.as_int(rv)) {
-            (Some(a), Some(b)) => Val(vt.intern_int(checked_sub_i64(a, b)))
-            _ =>
-              match (vt.as_float(lv), vt.as_float(rv)) {
-                (Some(a), Some(b)) =>
-                  Val(vt.intern_float(checked_sub_f64(a, b)))
-                _ => raise DatalogError::type_mismatch("`-` type mismatch")
-              }
-          }
-        Mul =>
-          match (vt.as_int(lv), vt.as_int(rv)) {
-            (Some(a), Some(b)) => Val(vt.intern_int(checked_mul_i64(a, b)))
-            _ =>
-              match (vt.as_float(lv), vt.as_float(rv)) {
-                (Some(a), Some(b)) =>
-                  Val(vt.intern_float(checked_mul_f64(a, b)))
-                _ => raise DatalogError::type_mismatch("`*` type mismatch")
-              }
-          }
-        Div =>
-          match (vt.as_int(lv), vt.as_int(rv)) {
-            (Some(a), Some(b)) => Val(vt.intern_int(checked_div_i64(a, b)))
-            _ =>
-              match (vt.as_float(lv), vt.as_float(rv)) {
-                (Some(a), Some(b)) =>
-                  Val(vt.intern_float(checked_div_f64(a, b)))
-                _ => raise DatalogError::type_mismatch("`/` type mismatch")
-              }
-          }
+        Add | Sub | Mul | Div => eval_num_binop(op, lv, rv, vt)
         Mod =>
           match (vt.as_int(lv), vt.as_int(rv)) {
             (Some(a), Some(b)) => Val(vt.intern_int(checked_mod_i64(a, b)))
@@ -847,8 +933,140 @@ fn eval_compiled_expr(
 }
 
 ///|
+fn eval_num_binop(
+  op : BinOp,
+  lv : ValId,
+  rv : ValId,
+  vt : ValTable,
+) -> EvalOutcome raise DatalogError {
+  match (vt.as_int(lv), vt.as_int(rv)) {
+    (Some(a), Some(b)) => {
+      let r = match op {
+        Add => checked_add_i64(a, b)
+        Sub => checked_sub_i64(a, b)
+        Mul => checked_mul_i64(a, b)
+        _ => checked_div_i64(a, b)
+      }
+      Val(vt.intern_int(r))
+    }
+    _ =>
+      match (vt.as_float(lv), vt.as_float(rv)) {
+        (Some(a), Some(b)) => {
+          let r = match op {
+            Add => checked_add_f64(a, b)
+            Sub => checked_sub_f64(a, b)
+            Mul => checked_mul_f64(a, b)
+            _ => checked_div_f64(a, b)
+          }
+          Val(vt.intern_float(r))
+        }
+        _ => {
+          let sym = match op {
+            Add => "+"
+            Sub => "-"
+            Mul => "*"
+            _ => "/"
+          }
+          raise DatalogError::type_mismatch("`\{sym}` type mismatch")
+        }
+      }
+  }
+}
+
+///|
 fn is_interval_vid(id : ValId) -> Bool {
   id == val_interval_empty || id.tag() == TAG_INTERVAL
+}
+
+///|
+fn err_expects(name : String, expected : String) -> DatalogError {
+  DatalogError::type_mismatch("`\{name}` expects \{expected}")
+}
+
+///|
+fn eval_minmax(
+  a : ValId,
+  b : ValId,
+  vt : ValTable,
+  is_max : Bool,
+  name : String,
+) -> EvalOutcome raise DatalogError {
+  match (vt.as_int(a), vt.as_int(b)) {
+    (Some(x), Some(y)) =>
+      Val(if is_max { if x > y { a } else { b } } else if x < y { a } else { b })
+    _ =>
+      match (vt.as_float(a), vt.as_float(b)) {
+        (Some(x), Some(y)) =>
+          Val(
+            if is_max {
+              if x > y { a } else { b }
+            } else if x < y {
+              a
+            } else {
+              b
+            },
+          )
+        _ => raise err_expects(name, "matching numerics")
+      }
+  }
+}
+
+///|
+fn eval_flat_arith(
+  name : String,
+  a : ValId,
+  b : ValId,
+  vt : ValTable,
+) -> EvalOutcome raise DatalogError {
+  let ta = a.tag()
+  let tb = b.tag()
+  // Validate BOTH operands BEFORE zero absorption (`flat_mul("oops", 0)` MUST raise TypeMismatch)
+  let a_ok = a == val_top ||
+    ta == TAG_INLINE_INT ||
+    ta == TAG_BIG_INT ||
+    ta == TAG_FLOAT
+  let b_ok = b == val_top ||
+    tb == TAG_INLINE_INT ||
+    tb == TAG_BIG_INT ||
+    tb == TAG_FLOAT
+  if !a_ok || !b_ok {
+    raise err_expects(name, "numeric or Top")
+  }
+  if name == "flat_mul" && (a == val_top || b == val_top) {
+    let other = if a == val_top { b } else { a }
+    match vt.as_int(other) {
+      Some(0L) => return Val(pack_inline_int(0L))
+      _ =>
+        match vt.as_float(other) {
+          Some(d) if d == 0.0 => return Val(vt.intern_float(0.0))
+          _ => ()
+        }
+    }
+  }
+  if a == val_top || b == val_top {
+    return Val(val_top)
+  }
+  match (vt.as_int(a), vt.as_int(b)) {
+    (Some(x), Some(y)) =>
+      match name {
+        "flat_add" => Val(vt.intern_int(checked_add_i64(x, y)))
+        "flat_sub" => Val(vt.intern_int(checked_sub_i64(x, y)))
+        _ => Val(vt.intern_int(checked_mul_i64(x, y)))
+      }
+    _ =>
+      match (vt.as_float(a), vt.as_float(b)) {
+        (Some(x), Some(y)) =>
+          match name {
+            "flat_add" => Val(vt.intern_float(checked_add_f64(x, y)))
+            "flat_sub" => Val(vt.intern_float(checked_sub_f64(x, y)))
+            _ => Val(vt.intern_float(checked_mul_f64(x, y)))
+          }
+        _ =>
+          raise DatalogError::type_mismatch(
+            "`\{name}` cannot mix Int and Float",
+          )
+      }
+  }
 }
 
 ///|
@@ -856,33 +1074,30 @@ fn eval_builtin_or_custom_call(
   name : String,
   args : FixedArray[ValId],
   vt : ValTable,
-  custom_fns : Map[
-    String,
-    (Int32, Bool, (ArrayView[Value]) -> Value raise DatalogError),
-  ],
+  custom_fns : CustomFnRegistry,
 ) -> EvalOutcome raise DatalogError {
   match name {
     "iv" =>
       match (vt.as_int(args.unsafe_get(0)), vt.as_int(args.unsafe_get(1))) {
         (Some(lo), Some(hi)) => Val(vt.intern_interval(Some(lo), Some(hi)))
-        _ => raise DatalogError::type_mismatch("`iv` expects (Int, Int)")
+        _ => raise err_expects(name, "(Int, Int)")
       }
     "iv_point" =>
       match vt.as_int(args.unsafe_get(0)) {
         Some(x) => Val(vt.intern_interval(Some(x), Some(x)))
-        None => raise DatalogError::type_mismatch("`iv_point` expects Int")
+        None => raise err_expects(name, "Int")
       }
     "iv_empty" => Val(val_interval_empty)
     "iv_top" => Val(val_interval_top)
     "iv_le" =>
       match vt.as_int(args.unsafe_get(0)) {
         Some(k) => Val(vt.intern_interval(None, Some(k)))
-        None => raise DatalogError::type_mismatch("`iv_le` expects Int")
+        None => raise err_expects(name, "Int")
       }
     "iv_ge" =>
       match vt.as_int(args.unsafe_get(0)) {
         Some(k) => Val(vt.intern_interval(Some(k), None))
-        None => raise DatalogError::type_mismatch("`iv_ge` expects Int")
+        None => raise err_expects(name, "Int")
       }
     "iv_lt" =>
       match vt.as_int(args.unsafe_get(0)) {
@@ -892,7 +1107,7 @@ fn eval_builtin_or_custom_call(
           } else {
             Val(vt.intern_interval(None, Some(k - 1L)))
           }
-        None => raise DatalogError::type_mismatch("`iv_lt` expects Int")
+        None => raise err_expects(name, "Int")
       }
     "iv_gt" =>
       match vt.as_int(args.unsafe_get(0)) {
@@ -902,15 +1117,13 @@ fn eval_builtin_or_custom_call(
           } else {
             Val(vt.intern_interval(Some(k + 1L), None))
           }
-        None => raise DatalogError::type_mismatch("`iv_gt` expects Int")
+        None => raise err_expects(name, "Int")
       }
     "iv_meet" => {
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if !is_interval_vid(a) || !is_interval_vid(b) {
-        raise DatalogError::type_mismatch(
-          "`iv_meet` expects (Interval, Interval)",
-        )
+        raise err_expects(name, "(Interval, Interval)")
       }
       Val(vt.interval_meet(a, b))
     }
@@ -918,57 +1131,43 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if !is_interval_vid(a) || !is_interval_vid(b) {
-        raise DatalogError::type_mismatch(
-          "`iv_join` expects (Interval, Interval)",
-        )
+        raise err_expects(name, "(Interval, Interval)")
       }
       Val(vt.interval_join(a, b))
     }
     "iv_is_empty" => {
       let a = args.unsafe_get(0)
       if !is_interval_vid(a) {
-        raise DatalogError::type_mismatch("`iv_is_empty` expects Interval")
+        raise err_expects(name, "Interval")
       }
       Val(ValTable::intern_bool(ValTable::interval_is_empty(a)))
     }
     "iv_not_empty" => {
       let a = args.unsafe_get(0)
       if !is_interval_vid(a) {
-        raise DatalogError::type_mismatch("`iv_not_empty` expects Interval")
+        raise err_expects(name, "Interval")
       }
       Val(ValTable::intern_bool(ValTable::interval_not_empty(a)))
     }
     "iv_is_bounded" => {
       let a = args.unsafe_get(0)
       if !is_interval_vid(a) {
-        raise DatalogError::type_mismatch("`iv_is_bounded` expects Interval")
+        raise err_expects(name, "Interval")
       }
       Val(ValTable::intern_bool(vt.interval_is_bounded(a)))
     }
-    "iv_lo" => {
+    "iv_lo" | "iv_hi" => {
       let a = args.unsafe_get(0)
       if !is_interval_vid(a) {
-        raise DatalogError::type_mismatch("`iv_lo` expects Interval")
+        raise err_expects(name, "Interval")
       }
       if a == val_interval_empty {
         Skip
       } else {
-        match vt.interval_bounds(a).0 {
-          Some(lo) => Val(vt.intern_int(lo))
-          None => Skip
-        }
-      }
-    }
-    "iv_hi" => {
-      let a = args.unsafe_get(0)
-      if !is_interval_vid(a) {
-        raise DatalogError::type_mismatch("`iv_hi` expects Interval")
-      }
-      if a == val_interval_empty {
-        Skip
-      } else {
-        match vt.interval_bounds(a).1 {
-          Some(hi) => Val(vt.intern_int(hi))
+        let bounds = vt.interval_bounds(a)
+        let opt = if name == "iv_lo" { bounds.0 } else { bounds.1 }
+        match opt {
+          Some(v) => Val(vt.intern_int(v))
           None => Skip
         }
       }
@@ -977,20 +1176,14 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       match (is_interval_vid(a), vt.as_int(args.unsafe_get(1))) {
         (true, Some(k)) => Val(ValTable::intern_bool(vt.interval_lo_le(a, k)))
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`iv_lo_le` expects (Interval, Int)",
-          )
+        _ => raise err_expects(name, "(Interval, Int)")
       }
     }
     "iv_hi_ge" => {
       let a = args.unsafe_get(0)
       match (is_interval_vid(a), vt.as_int(args.unsafe_get(1))) {
         (true, Some(k)) => Val(ValTable::intern_bool(vt.interval_hi_ge(a, k)))
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`iv_hi_ge` expects (Interval, Int)",
-          )
+        _ => raise err_expects(name, "(Interval, Int)")
       }
     }
     "iv_contains" => {
@@ -998,19 +1191,14 @@ fn eval_builtin_or_custom_call(
       match (is_interval_vid(a), vt.as_int(args.unsafe_get(1))) {
         (true, Some(x)) =>
           Val(ValTable::intern_bool(vt.interval_contains(a, x)))
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`iv_contains` expects (Interval, Int)",
-          )
+        _ => raise err_expects(name, "(Interval, Int)")
       }
     }
     "iv_add" => {
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if !is_interval_vid(a) || !is_interval_vid(b) {
-        raise DatalogError::type_mismatch(
-          "`iv_add` expects (Interval, Interval)",
-        )
+        raise err_expects(name, "(Interval, Interval)")
       }
       Val(vt.interval_add(a, b))
     }
@@ -1018,9 +1206,7 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if !is_interval_vid(a) || !is_interval_vid(b) {
-        raise DatalogError::type_mismatch(
-          "`iv_sub` expects (Interval, Interval)",
-        )
+        raise err_expects(name, "(Interval, Interval)")
       }
       Val(vt.interval_sub(a, b))
     }
@@ -1028,9 +1214,7 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if !is_interval_vid(a) || !is_interval_vid(b) {
-        raise DatalogError::type_mismatch(
-          "`iv_mul` expects (Interval, Interval)",
-        )
+        raise err_expects(name, "(Interval, Interval)")
       }
       Val(vt.interval_mul(a, b))
     }
@@ -1038,7 +1222,7 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if a.tag() != TAG_SET || b.tag() != TAG_SET {
-        raise DatalogError::type_mismatch("`union` expects (Set, Set)")
+        raise err_expects(name, "(Set, Set)")
       }
       Val(vt.set_union(a, b))
     }
@@ -1046,7 +1230,7 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if a.tag() != TAG_SET || b.tag() != TAG_SET {
-        raise DatalogError::type_mismatch("`intersect` expects (Set, Set)")
+        raise err_expects(name, "(Set, Set)")
       }
       Val(vt.set_intersect(a, b))
     }
@@ -1054,7 +1238,7 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if a.tag() != TAG_SET || b.tag() != TAG_SET {
-        raise DatalogError::type_mismatch("`diff` expects (Set, Set)")
+        raise err_expects(name, "(Set, Set)")
       }
       Val(vt.set_diff(a, b))
     }
@@ -1062,14 +1246,14 @@ fn eval_builtin_or_custom_call(
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if a.tag() != TAG_SET || b.tag() != TAG_SET {
-        raise DatalogError::type_mismatch("`is_subset` expects (Set, Set)")
+        raise err_expects(name, "(Set, Set)")
       }
       Val(ValTable::intern_bool(vt.set_is_subset(a, b)))
     }
     "size" => {
       let a = args.unsafe_get(0)
       if a.tag() != TAG_SET {
-        raise DatalogError::type_mismatch("`size` expects Set")
+        raise err_expects(name, "Set")
       }
       Val(vt.intern_int(vt.set_len(a).to_int64()))
     }
@@ -1083,78 +1267,17 @@ fn eval_builtin_or_custom_call(
         Val(a)
       }
     }
-    "flat_add" | "flat_sub" | "flat_mul" => {
-      let a = args.unsafe_get(0)
-      let b = args.unsafe_get(1)
-      let ta = a.tag()
-      let tb = b.tag()
-      // Validate BOTH operands BEFORE zero absorption (`flat_mul("oops", 0)` MUST raise TypeMismatch)
-      let a_ok = a == val_top ||
-        ta == TAG_INLINE_INT ||
-        ta == TAG_BIG_INT ||
-        ta == TAG_FLOAT
-      let b_ok = b == val_top ||
-        tb == TAG_INLINE_INT ||
-        tb == TAG_BIG_INT ||
-        tb == TAG_FLOAT
-      if !a_ok || !b_ok {
-        raise DatalogError::type_mismatch("`\{name}` expects numeric or Top")
-      }
-      if name == "flat_mul" {
-        if a == val_top {
-          match vt.as_int(b) {
-            Some(0L) => return Val(pack_inline_int(0L))
-            _ =>
-              match vt.as_float(b) {
-                Some(d) if d == 0.0 => return Val(vt.intern_float(0.0))
-                _ => ()
-              }
-          }
-        } else if b == val_top {
-          match vt.as_int(a) {
-            Some(0L) => return Val(pack_inline_int(0L))
-            _ =>
-              match vt.as_float(a) {
-                Some(d) if d == 0.0 => return Val(vt.intern_float(0.0))
-                _ => ()
-              }
-          }
-        }
-      }
-      if a == val_top || b == val_top {
-        return Val(val_top)
-      }
-      match (vt.as_int(a), vt.as_int(b)) {
-        (Some(x), Some(y)) =>
-          match name {
-            "flat_add" => Val(vt.intern_int(checked_add_i64(x, y)))
-            "flat_sub" => Val(vt.intern_int(checked_sub_i64(x, y)))
-            _ => Val(vt.intern_int(checked_mul_i64(x, y)))
-          }
-        _ =>
-          match (vt.as_float(a), vt.as_float(b)) {
-            (Some(x), Some(y)) =>
-              match name {
-                "flat_add" => Val(vt.intern_float(checked_add_f64(x, y)))
-                "flat_sub" => Val(vt.intern_float(checked_sub_f64(x, y)))
-                _ => Val(vt.intern_float(checked_mul_f64(x, y)))
-              }
-            _ =>
-              raise DatalogError::type_mismatch(
-                "`\{name}` cannot mix Int and Float",
-              )
-          }
-      }
-    }
+    "flat_add" | "flat_sub" | "flat_mul" =>
+      eval_flat_arith(name, args.unsafe_get(0), args.unsafe_get(1), vt)
     "to_float" =>
       match vt.as_int(args.unsafe_get(0)) {
         Some(i) => Val(vt.intern_float(canon_float(i.to_double())))
-        None => raise DatalogError::type_mismatch("`to_float` expects Int")
+        None => raise err_expects(name, "Int")
       }
     "to_int" =>
       match vt.as_float(args.unsafe_get(0)) {
         Some(d) => Val(vt.intern_int(checked_double_to_int64(d)))
-        None => raise DatalogError::type_mismatch("`to_int` expects Float")
+        None => raise err_expects(name, "Float")
       }
     "abs" => {
       let a = args.unsafe_get(0)
@@ -1165,118 +1288,75 @@ fn eval_builtin_or_custom_call(
           match vt.as_float(a) {
             Some(d) =>
               Val(vt.intern_float(canon_float(if d < 0.0 { -d } else { d })))
-            None => raise DatalogError::type_mismatch("`abs` expects numeric")
+            None => raise err_expects(name, "numeric")
           }
       }
     }
-    "min_val" => {
-      let a = args.unsafe_get(0)
-      let b = args.unsafe_get(1)
-      match (vt.as_int(a), vt.as_int(b)) {
-        (Some(x), Some(y)) => Val(if x < y { a } else { b })
-        _ =>
-          match (vt.as_float(a), vt.as_float(b)) {
-            (Some(x), Some(y)) => Val(if x < y { a } else { b })
-            _ =>
-              raise DatalogError::type_mismatch(
-                "`min_val` expects matching numerics",
-              )
-          }
-      }
-    }
-    "max_val" => {
-      let a = args.unsafe_get(0)
-      let b = args.unsafe_get(1)
-      match (vt.as_int(a), vt.as_int(b)) {
-        (Some(x), Some(y)) => Val(if x > y { a } else { b })
-        _ =>
-          match (vt.as_float(a), vt.as_float(b)) {
-            (Some(x), Some(y)) => Val(if x > y { a } else { b })
-            _ =>
-              raise DatalogError::type_mismatch(
-                "`max_val` expects matching numerics",
-              )
-          }
-      }
-    }
-    "str_len" =>
+    "min_val" =>
+      eval_minmax(args.unsafe_get(0), args.unsafe_get(1), vt, false, name)
+    "max_val" =>
+      eval_minmax(args.unsafe_get(0), args.unsafe_get(1), vt, true, name)
+    "str_len" | "parse_int" =>
       match vt.as_str(args.unsafe_get(0)) {
-        Some(s) => Val(vt.intern_int(s.length().to_int64()))
-        None => raise DatalogError::type_mismatch("`str_len` expects Str")
+        Some(s) =>
+          if name == "str_len" {
+            Val(vt.intern_int(s.length().to_int64()))
+          } else {
+            match parse_int64_ascii(s) {
+              Some(i) => Val(vt.intern_int(i))
+              None => Skip
+            }
+          }
+        None => raise err_expects(name, "Str")
       }
-    "str_concat" => {
+    "str_lower" | "str_upper" | "str_trim" => {
+      let a = args.unsafe_get(0)
+      if a.tag() != TAG_STR {
+        raise err_expects(name, "Str")
+      }
+      match name {
+        "str_lower" => Val(vt.str_ascii_case(a, false))
+        "str_upper" => Val(vt.str_ascii_case(a, true))
+        _ => Val(vt.str_trim_ascii(a))
+      }
+    }
+    "str_concat" | "str_split_set" => {
       let a = args.unsafe_get(0)
       let b = args.unsafe_get(1)
       if a.tag() != TAG_STR || b.tag() != TAG_STR {
-        raise DatalogError::type_mismatch("`str_concat` expects (Str, Str)")
+        raise err_expects(name, "(Str, Str)")
       }
-      Val(vt.concat_str(a, b))
+      if name == "str_concat" {
+        Val(vt.concat_str(a, b))
+      } else {
+        Val(vt.str_split_set(a, b))
+      }
     }
-    "str_contains" =>
-      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
-        (Some(a), Some(b)) => Val(ValTable::intern_bool(a.contains(b)))
-        _ =>
-          raise DatalogError::type_mismatch("`str_contains` expects (Str, Str)")
-      }
-    "str_starts_with" =>
-      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
-        (Some(a), Some(b)) => Val(ValTable::intern_bool(a.has_prefix(b)))
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`str_starts_with` expects (Str, Str)",
-          )
-      }
-    "str_ends_with" =>
-      match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
-        (Some(a), Some(b)) => Val(ValTable::intern_bool(a.has_suffix(b)))
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`str_ends_with` expects (Str, Str)",
-          )
-      }
-    "str_lower" => {
-      let a = args.unsafe_get(0)
-      if a.tag() != TAG_STR {
-        raise DatalogError::type_mismatch("`str_lower` expects Str")
-      }
-      Val(vt.str_ascii_case(a, false))
-    }
-    "str_upper" => {
-      let a = args.unsafe_get(0)
-      if a.tag() != TAG_STR {
-        raise DatalogError::type_mismatch("`str_upper` expects Str")
-      }
-      Val(vt.str_ascii_case(a, true))
-    }
-    "str_trim" => {
-      let a = args.unsafe_get(0)
-      if a.tag() != TAG_STR {
-        raise DatalogError::type_mismatch("`str_trim` expects Str")
-      }
-      Val(vt.str_trim_ascii(a))
-    }
-    "str_index_of" =>
+    "str_contains" | "str_starts_with" | "str_ends_with" =>
       match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
         (Some(a), Some(b)) => {
-          let idx : Int64 = if b.length() == 0 {
-            0L
-          } else {
-            match a.find(b) {
-              Some(p) => p.to_int64()
-              None => -1L
-            }
+          let ok = match name {
+            "str_contains" => a.contains(b)
+            "str_starts_with" => a.has_prefix(b)
+            _ => a.has_suffix(b)
           }
-          Val(vt.intern_int(idx))
+          Val(ValTable::intern_bool(ok))
         }
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`str_index_of` expects (Str, Str)",
-          )
+        _ => raise err_expects(name, "(Str, Str)")
       }
-    "str_last_index_of" =>
+    "str_index_of" | "str_last_index_of" =>
       match (vt.as_str(args.unsafe_get(0)), vt.as_str(args.unsafe_get(1))) {
         (Some(a), Some(b)) => {
-          let idx : Int64 = if b.length() == 0 {
+          let idx : Int64 = if name == "str_index_of" {
+            if b.length() == 0 {
+              0L
+            } else {
+              match a.find(b) {
+                Some(p) => p.to_int64()
+                None => -1L
+              }
+            }
+          } else if b.length() == 0 {
             a.length().to_int64()
           } else {
             match a.rev_find(b) {
@@ -1286,10 +1366,7 @@ fn eval_builtin_or_custom_call(
           }
           Val(vt.intern_int(idx))
         }
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`str_last_index_of` expects (Str, Str)",
-          )
+        _ => raise err_expects(name, "(Str, Str)")
       }
     "str_slice" => {
       let a = args.unsafe_get(0)
@@ -1300,38 +1377,18 @@ fn eval_builtin_or_custom_call(
           vt.as_int(args.unsafe_get(2)),
         ) {
         (true, Some(st), Some(en)) => Val(vt.str_slice_utf16(a, st, en))
-        _ =>
-          raise DatalogError::type_mismatch(
-            "`str_slice` expects (Str, Int, Int)",
-          )
+        _ => raise err_expects(name, "(Str, Int, Int)")
       }
-    }
-    "str_split_set" => {
-      let a = args.unsafe_get(0)
-      let b = args.unsafe_get(1)
-      if a.tag() != TAG_STR || b.tag() != TAG_STR {
-        raise DatalogError::type_mismatch("`str_split_set` expects (Str, Str)")
-      }
-      Val(vt.str_split_set(a, b))
     }
     "to_str" => Val(vt.val_to_str(args.unsafe_get(0)))
-    "parse_int" =>
-      match vt.as_str(args.unsafe_get(0)) {
-        Some(s) =>
-          match parse_int64_ascii(s) {
-            Some(i) => Val(vt.intern_int(i))
-            None => Skip
-          }
-        None => raise DatalogError::type_mismatch("`parse_int` expects Str")
-      }
     _ =>
       match custom_fns.get(name) {
-        Some((_, _, f)) => {
+        Some(entry) => {
           let pub_args : Array[Value] = Array(capacity=args.length())
           for i = 0; i < args.length(); i = i + 1 {
             pub_args.push(vt.materialize_checked(args.unsafe_get(i)))
           }
-          Val(vt.intern_value(f(pub_args)))
+          Val(vt.intern_value((entry.func)(pub_args)))
         }
         None =>
           raise DatalogError::make(
@@ -1400,13 +1457,28 @@ fn check_valid_lattice_type(
 }
 
 ///|
+fn get_custom_lattice(
+  custom_lattices : CustomLatticeRegistry,
+  name : String,
+) -> LatticeOps raise DatalogError {
+  match custom_lattices.get(name) {
+    Some(ops) => ops
+    None =>
+      raise DatalogError::make(
+        UnknownLattice,
+        "unknown custom lattice `\{name}`",
+      )
+  }
+}
+
+///|
 /// Joins two non-bottom `ValId`s under `kind` (zero boxing for all 9 built-in lattices).
 fn lattice_join_vid(
   kind : LatticeKind,
   a : ValId,
   b : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
 ) -> ValId raise DatalogError {
   if a == b {
     return a
@@ -1442,19 +1514,12 @@ fn lattice_join_vid(
     SetUnion => vt.set_union(a, b)
     Flat(_) => val_top // since a != b!
     Interval => vt.interval_join(a, b)
-    Custom(name) =>
-      match custom_lattices.get(name) {
-        Some(ops) => {
-          let va = vt.materialize_checked(a)
-          let vb = vt.materialize_checked(b)
-          vt.intern_value((ops.join)(va, vb))
-        }
-        None =>
-          raise DatalogError::make(
-            UnknownLattice,
-            "unknown custom lattice `\{name}`",
-          )
-      }
+    Custom(name) => {
+      let ops = get_custom_lattice(custom_lattices, name)
+      let va = vt.materialize_checked(a)
+      let vb = vt.materialize_checked(b)
+      vt.intern_value((ops.join)(va, vb))
+    }
   }
 }
 
@@ -1464,7 +1529,7 @@ fn lattice_leq_vid(
   a : ValId,
   b : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
 ) -> Bool raise DatalogError {
   if a == b {
     return true
@@ -1472,19 +1537,13 @@ fn lattice_leq_vid(
   match kind {
     SetUnion => vt.set_is_subset(a, b)
     Interval => vt.interval_is_subset(a, b)
-    Custom(name) =>
-      match custom_lattices.get(name) {
-        Some(ops) =>
-          match ops.leq {
-            Some(f) => f(vt.materialize_checked(a), vt.materialize_checked(b))
-            None => lattice_join_vid(kind, a, b, vt, custom_lattices) == b
-          }
-        None =>
-          raise DatalogError::make(
-            UnknownLattice,
-            "unknown custom lattice `\{name}`",
-          )
+    Custom(name) => {
+      let ops = get_custom_lattice(custom_lattices, name)
+      match ops.leq {
+        Some(f) => f(vt.materialize_checked(a), vt.materialize_checked(b))
+        None => lattice_join_vid(kind, a, b, vt, custom_lattices) == b
       }
+    }
     _ => lattice_join_vid(kind, a, b, vt, custom_lattices) == b
   }
 }
@@ -1497,36 +1556,30 @@ fn lattice_widen_vid(
   old : ValId,
   joined : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
   widen_thresholds : FixedArray[Int64],
 ) -> ValId raise DatalogError {
   match kind {
     Interval => vt.interval_widen_thresholds(old, joined, widen_thresholds)
-    Custom(name) =>
-      match custom_lattices.get(name) {
-        Some(ops) =>
-          match ops.widen {
-            Some(wf) => {
-              let w = vt.intern_value(
-                wf(vt.materialize_checked(old), vt.materialize_checked(joined)),
-              )
-              if !lattice_leq_vid(kind, old, w, vt, custom_lattices) ||
-                !lattice_leq_vid(kind, joined, w, vt, custom_lattices) {
-                raise DatalogError::make(
-                  InvalidLatticeResult,
-                  "custom widen for `\{name}` is not extensive",
-                )
-              }
-              w
-            }
-            None => joined
-          }
-        None =>
-          raise DatalogError::make(
-            UnknownLattice,
-            "unknown custom lattice `\{name}`",
+    Custom(name) => {
+      let ops = get_custom_lattice(custom_lattices, name)
+      match ops.widen {
+        Some(wf) => {
+          let w = vt.intern_value(
+            wf(vt.materialize_checked(old), vt.materialize_checked(joined)),
           )
+          if !lattice_leq_vid(kind, old, w, vt, custom_lattices) ||
+            !lattice_leq_vid(kind, joined, w, vt, custom_lattices) {
+            raise DatalogError::make(
+              InvalidLatticeResult,
+              "custom widen for `\{name}` is not extensive",
+            )
+          }
+          w
+        }
+        None => joined
       }
+    }
     _ => joined
   }
 }
@@ -1540,35 +1593,29 @@ fn lattice_narrow_vid(
   old : ValId,
   rhs : ValId,
   vt : ValTable,
-  custom_lattices : Map[String, LatticeOps],
+  custom_lattices : CustomLatticeRegistry,
 ) -> ValId raise DatalogError {
   match kind {
     Interval => vt.interval_narrow(old, rhs)
-    Custom(name) =>
-      match custom_lattices.get(name) {
-        Some(ops) =>
-          match ops.narrow {
-            Some(nf) => {
-              let n = vt.intern_value(
-                nf(vt.materialize_checked(old), vt.materialize_checked(rhs)),
-              )
-              if !lattice_leq_vid(kind, rhs, n, vt, custom_lattices) ||
-                !lattice_leq_vid(kind, n, old, vt, custom_lattices) {
-                raise DatalogError::make(
-                  InvalidLatticeResult,
-                  "custom narrow for `\{name}` violates sandwich law `rhs <= narrow(old, rhs) <= old`",
-                )
-              }
-              n
-            }
-            None => old
-          }
-        None =>
-          raise DatalogError::make(
-            UnknownLattice,
-            "unknown custom lattice `\{name}`",
+    Custom(name) => {
+      let ops = get_custom_lattice(custom_lattices, name)
+      match ops.narrow {
+        Some(nf) => {
+          let n = vt.intern_value(
+            nf(vt.materialize_checked(old), vt.materialize_checked(rhs)),
           )
+          if !lattice_leq_vid(kind, rhs, n, vt, custom_lattices) ||
+            !lattice_leq_vid(kind, n, old, vt, custom_lattices) {
+            raise DatalogError::make(
+              InvalidLatticeResult,
+              "custom narrow for `\{name}` violates sandwich law `rhs <= narrow(old, rhs) <= old`",
+            )
+          }
+          n
+        }
+        None => old
       }
+    }
     _ => old
   }
 }
