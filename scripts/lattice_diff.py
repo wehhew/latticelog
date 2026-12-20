@@ -1132,19 +1132,18 @@ def _eval_agg_for_env(
             agg_res = PySet.of([cv for _, cv in matched_rows])
         elif item.op == "sum":
             assert agg_col_idx is not None
-            matched_rows.sort(
-                key=lambda kv: tuple(semantic_sort_key(x) for x in kv[0])
-            )
             if col_types[agg_col_idx] == "Float":
+                matched_rows.sort(
+                    key=lambda kv: tuple(semantic_sort_key(x) for x in kv[0])
+                )
                 acc_f = 0.0
                 for _, cv in matched_rows:
                     acc_f = canon_float(acc_f + cv)
                 agg_res = acc_f
             else:
-                acc_i = 0
-                for _, cv in matched_rows:
-                    acc_i = check_i64(acc_i + cv)
-                agg_res = acc_i
+                # Matches engine `Int128Acc`: exact order-independent accumulation,
+                # range-checked against Int64 only on the final total.
+                agg_res = check_i64(sum(cv for _, cv in matched_rows))
         elif item.op == "min":
             assert agg_col_idx is not None
             raw_min = min(cv for _, cv in matched_rows)
@@ -3116,11 +3115,20 @@ def build_handcrafted_corpus() -> list[LatticeProgramIR]:
             ),
             facts=(
                 Fact("Grp", ("g1",)),
+                Fact("Grp", ("g128_cancel",)),
+                Fact("Grp", ("g_max_cancel",)),
                 Fact("Grp", ("empty",)),
                 Fact("Item", ("g1", 1, 10)),
                 Fact("Item", ("g1", 2, 10)),
                 Fact("Item", ("g1", 3, -5)),
                 Fact("Item", ("g1", 4, 20)),
+                Fact("Item", ("g128_cancel", 1, INT64_MIN)),
+                Fact("Item", ("g128_cancel", 2, INT64_MIN)),
+                Fact("Item", ("g128_cancel", 3, INT64_MAX)),
+                Fact("Item", ("g128_cancel", 4, INT64_MAX)),
+                Fact("Item", ("g_max_cancel", 1, INT64_MAX)),
+                Fact("Item", ("g_max_cancel", 2, 1)),
+                Fact("Item", ("g_max_cancel", 3, -1)),
             ),
             rules=(
                 Rule(
