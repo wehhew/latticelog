@@ -849,8 +849,9 @@ fn ValTable::intern_sorted_set(
 
 ///|
 /// Sorts `ids` in-place in ascending unsigned `UInt32` (`ValId.0`) order.
-/// Uses insertion sort for small slices (`<= 16`) and iterative bottom-up
-/// heapsort for larger slices (worst-case O(n log n), O(1) space, zero recursion).
+/// Uses insertion sort for small slices (`<= 16`) and iterative heapsort
+/// (Floyd heap construction + top-down sift-down) for larger slices
+/// (worst-case O(n log n), O(1) space, zero recursion).
 fn sort_valids_u32(ids : Array[ValId]) -> Unit {
   let n = ids.length()
   if n <= 1 {

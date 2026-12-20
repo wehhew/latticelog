@@ -639,3 +639,124 @@ test "Wave 3 hardening: enable_provenance true vs false equivalence across inter
   assert_true(eng_on.explain("Bag", [Str("out")]) is Some(_))
   assert_true(eng_on.explain("Tri", [Int(1L), Int(10L), Int(100L)]) is Some(_))
 }
+
+///|
+fn bb_repeat_str(s : String, n : Int32) -> String {
+  let sb = StringBuilder()
+  for _i = 0; _i < n; _i = _i + 1 {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+///|
+test "Pratt parser bb: depth 255/256/270 nesting across set/abs/parens and precedence/non-assoc chains" {
+  // 1. Exact depth boundary across all 4 targets (especially shallow-stack --target wasm):
+  //    depth 255 MUST parse cleanly; depth 256 and 270 MUST return E001 Syntax.
+  for depth in [255, 256, 270] {
+    let cases : Array[(String, String)] = [
+      (
+        "set",
+        "rel S(s: Set). S(" +
+        bb_repeat_str("set[", depth) +
+        "1" +
+        bb_repeat_str("]", depth) +
+        ").",
+      ),
+      (
+        "abs",
+        "rel A(x: Int). A(" +
+        bb_repeat_str("abs(", depth) +
+        "1" +
+        bb_repeat_str(")", depth) +
+        ").",
+      ),
+      (
+        "parens",
+        "rel P(x: Int). P(" +
+        bb_repeat_str("(", depth) +
+        "1" +
+        bb_repeat_str(")", depth) +
+        ").",
+      ),
+      (
+        "binop_parens",
+        "rel B(x: Int). B(" +
+        bb_repeat_str("1+(", depth) +
+        "1" +
+        bb_repeat_str(")", depth) +
+        ").",
+      ),
+    ]
+    for c in cases {
+      let res = try {
+        ignore(@latticelog.validate_program(c.1))
+        None
+      } catch {
+        e => Some(e.code())
+      }
+      if depth == 255 {
+        assert_eq(res, None)
+      } else {
+        assert_eq(res, Some("E001"))
+      }
+    }
+  }
+
+  // 2. Pratt operator precedence & left-associativity end-to-end evaluation
+  let eng = @latticelog.Engine::new()
+  eng.load_program(
+    (
+      #|rel R(k: Str, v: Int).
+      #|rel B(k: Str, v: Bool).
+      #|R("prec_add_mul", 1 + 2 * 3).
+      #|R("prec_mul_add", 2 * 3 + 1).
+      #|R("prec_paren", (1 + 2) * 3).
+      #|R("left_sub", 10 - 3 - 2).
+      #|R("left_div", 24 / 6 / 2).
+      #|R("left_mod", 17 % 10 % 4).
+      #|B("or_and_1", true || false && false).
+      #|B("or_and_2", false && false || true).
+      #|B("cmp_and_in", 1 + 2 < 2 * 2 && 3 not in set[1, 2] && 2 in set[1, 2]).
+      #|B("paren_cmp", (1 < 2) == true && (2 < 1) != true).
+    ),
+  )
+  ignore(eng.run())
+  assert_eq(eng.query("R"), [
+    [Str("left_div"), Int(2L)],
+    [Str("left_mod"), Int(3L)],
+    [Str("left_sub"), Int(5L)],
+    [Str("prec_add_mul"), Int(7L)],
+    [Str("prec_mul_add"), Int(7L)],
+    [Str("prec_paren"), Int(9L)],
+  ])
+  assert_eq(eng.query("B"), [
+    [Str("cmp_and_in"), Bool(true)],
+    [Str("or_and_1"), Bool(true)],
+    [Str("or_and_2"), Bool(true)],
+    [Str("paren_cmp"), Bool(true)],
+  ])
+
+  // 3. Non-associative comparison chains MUST all fail with E001
+  let bad_chains : Array[String] = [
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a < b < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a == b == c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a < b + 1 < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), a + 1 < b < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), true && a < b < c.",
+    "rel T(a: Int, b: Int, c: Int). rel O(a: Int). O(a) :- T(a, b, c), false || a < b < c.",
+    "rel T(a: Int, b: Int, s: Set). rel O(a: Int). O(a) :- T(a, b, s), a < b in s.",
+    "rel T(a: Int, s: Set). rel O(a: Int). O(a) :- T(a, s), a not in s == true.",
+    "rel T(a: Int, s: Set, t: Set). rel O(a: Int). O(a) :- T(a, s, t), a in s not in t.",
+    "rel T(a: Int, b: Int). rel O(a: Int). O(a) :- T(a, b), a not b.",
+  ]
+  for prog in bad_chains {
+    let err = try {
+      ignore(@latticelog.validate_program(prog))
+      None
+    } catch {
+      e => Some(e.code())
+    }
+    assert_eq(err, Some("E001"))
+  }
+}

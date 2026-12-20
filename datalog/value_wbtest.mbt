@@ -711,3 +711,106 @@ test "Wave 3 whitebox: ValTable rollback_to and lookup_value across all 6 pools"
   let re_iv = vt.intern_value(added_ivs[0])
   assert_true(vt.lookup_value(added_ivs[0]) == Some(re_iv))
 }
+
+///|
+test "ValTable rollback_to 0-element snapshot branch resets all 6 pools and preserves sentinels" {
+  let vt = new_val_table()
+  let snap0 = vt.snapshot()
+  assert_eq(snap0.strings_len, 0)
+  assert_eq(snap0.int64s_len, 0)
+  assert_eq(snap0.floats_len, 0)
+  assert_eq(snap0.sets_len, 1) // slot 0 = val_empty_set
+  assert_eq(snap0.set_elems_len, 0)
+  assert_eq(snap0.ivs_len, 1) // slot 0 = val_interval_top
+  assert_eq(snap0.exts_len, 0)
+
+  // No-op rollback on unmodified 0-element snapshot
+  vt.rollback_to(snap0)
+  assert_eq(vt.str_slots.length(), 64)
+  assert_eq(vt.arena_cells, 4)
+
+  // Grow all 6 pools past initial 64-slot rehash threshold (>= 48 entries -> 128 slots)
+  let first_str = Value::Str("zero_0")
+  let first_big = Value::Int(5_000_000_000_000L)
+  let first_flt = Value::Float(7.25)
+  let first_set = Value::Set([Int(10L), Int(20L)])
+  let first_iv = Value::Interval(lo=Some(1L), hi=Some(9L))
+  let first_ext = Value::Custom(tag=1, payload=b"\x01")
+  for i = 0; i < 60; i = i + 1 {
+    ignore(vt.intern_value(Str("zero_\{i}")))
+    ignore(vt.intern_value(Int(5_000_000_000_000L + i.to_int64())))
+    ignore(vt.intern_value(Float(7.25 + i.to_double())))
+    ignore(vt.intern_value(Set([Int(10L + i.to_int64()), Int(20L)])))
+    ignore(
+      vt.intern_value(
+        Interval(lo=Some(1L + i.to_int64()), hi=Some(9L + i.to_int64())),
+      ),
+    )
+    ignore(vt.intern_value(Custom(tag=1 + i, payload=b"\x01")))
+  }
+  assert_true(vt.str_slots.length() >= 128)
+  assert_true(vt.i64_slots.length() >= 128)
+  assert_true(vt.f64_slots.length() >= 128)
+  assert_true(vt.set_slots.length() >= 128)
+  assert_true(vt.iv_slots.length() >= 128)
+  assert_true(vt.ext_slots.length() >= 128)
+
+  // Roll back all 6 pools to the empty snapshot (0 user entries)
+  vt.rollback_to(snap0)
+  assert_eq(vt.strings.length(), 0)
+  assert_eq(vt.str_slots.length(), 64)
+  assert_eq(vt.str_mask, 63)
+  assert_eq(vt.int64s.length(), 0)
+  assert_eq(vt.i64_slots.length(), 64)
+  assert_eq(vt.i64_mask, 63)
+  assert_eq(vt.floats.length(), 0)
+  assert_eq(vt.float_bits.length(), 0)
+  assert_eq(vt.f64_slots.length(), 64)
+  assert_eq(vt.f64_mask, 63)
+  assert_eq(vt.set_offsets.length(), 2)
+  assert_eq(vt.set_elems.length(), 0)
+  assert_eq(vt.set_depths.length(), 1)
+  assert_eq(vt.set_tree_nodes.length(), 1)
+  assert_eq(vt.set_slots.length(), 64)
+  assert_eq(vt.set_mask, 63)
+  assert_eq(vt.iv_flags.length(), 1)
+  assert_eq(vt.iv_lo.length(), 1)
+  assert_eq(vt.iv_hi.length(), 1)
+  assert_eq(vt.iv_slots.length(), 64)
+  assert_eq(vt.iv_mask, 63)
+  assert_eq(vt.exts.length(), 0)
+  assert_eq(vt.ext_slots.length(), 64)
+  assert_eq(vt.ext_mask, 63)
+  assert_eq(vt.arena_cells, 4)
+  assert_eq(vt.string_bytes, 0)
+
+  // Pre-populated sentinels must remain intact; rolled-back values must be absent
+  assert_true(vt.lookup_value(Set([])) == Some(val_empty_set))
+  assert_true(vt.lookup_value(Interval(lo=None, hi=None)) == Some(val_interval_top))
+  assert_true(vt.lookup_value(first_str) is None)
+  assert_true(vt.lookup_value(first_big) is None)
+  assert_true(vt.lookup_value(first_flt) is None)
+  assert_true(vt.lookup_value(first_set) is None)
+  assert_true(vt.lookup_value(first_iv) is None)
+  assert_true(vt.lookup_value(first_ext) is None)
+
+  // Re-interning into empty pools allocates canonical slot 0 (or 1 for Set/Interval)
+  let r_str = vt.intern_value(first_str)
+  let r_big = vt.intern_value(first_big)
+  let r_flt = vt.intern_value(first_flt)
+  let r_set = vt.intern_value(first_set)
+  let r_iv = vt.intern_value(first_iv)
+  let r_ext = vt.intern_value(first_ext)
+  assert_eq(r_str.payload(), 0)
+  assert_eq(r_big.payload(), 0)
+  assert_eq(r_flt.payload(), 0)
+  assert_eq(r_set.payload(), 1)
+  assert_eq(r_iv.payload(), 1)
+  assert_eq(r_ext.payload(), 0)
+  assert_true(vt.lookup_value(first_str) == Some(r_str))
+  assert_true(vt.lookup_value(first_big) == Some(r_big))
+  assert_true(vt.lookup_value(first_flt) == Some(r_flt))
+  assert_true(vt.lookup_value(first_set) == Some(r_set))
+  assert_true(vt.lookup_value(first_iv) == Some(r_iv))
+  assert_true(vt.lookup_value(first_ext) == Some(r_ext))
+}
