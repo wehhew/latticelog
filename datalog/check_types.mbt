@@ -811,412 +811,129 @@ fn check_expr_type(
           check_expr_type(a, var_types, env, src, "argument to `\{name}`"),
         )
       }
-      match name {
-        "iv" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`iv`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`iv`",
-            ),
-          )
-          Scalar(Interval)
-        }
-        "iv_point" | "iv_le" | "iv_ge" | "iv_lt" | "iv_gt" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Interval)
-        }
-        "iv_empty" | "iv_top" => Scalar(Interval)
-        "iv_lo" | "iv_hi" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Interval),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Int)
-        }
-        "iv_lo_le" | "iv_hi_ge" | "iv_contains" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Interval),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Bool)
-        }
-        "iv_not_empty" | "iv_is_empty" | "iv_is_bounded" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Interval),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Bool)
-        }
-        "iv_add" | "iv_sub" | "iv_mul" | "iv_meet" | "iv_join" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Interval),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Interval),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Interval)
-        }
-        "union" | "intersect" | "diff" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Set),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Set),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Set)
-        }
-        "is_subset" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Set),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`is_subset`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Set),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`is_subset`",
-            ),
-          )
-          Scalar(Bool)
-        }
-        "size" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Set),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`size`",
-            ),
-          )
-          Scalar(Int)
-        }
-        "is_top" => {
-          if !(arg_types[0] is (Flat(_) | TopLit | Scalar(Any))) {
-            raise DatalogError::make(
-              TypeMismatch,
-              "`is_top` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
-              span=args[0].span(),
-              source=src,
-            )
-          }
-          Scalar(Bool)
-        }
-        "flat" =>
-          match arg_types[0] {
-            Scalar(c) | Flat(c) => Flat(c)
-            TopLit => Flat(Any)
-            Custom(_) =>
-              raise DatalogError::make(
-                TypeMismatch,
-                "`flat` expects a scalar value, got `\{expr_type_name(arg_types[0])}`",
-                span=args[0].span(),
-                source=src,
-              )
-          }
-        "flat_unwrap" =>
-          match arg_types[0] {
-            Flat(c) => Scalar(c)
-            TopLit | Scalar(Any) => Scalar(Any)
-            _ =>
-              raise DatalogError::make(
-                TypeMismatch,
-                "`flat_unwrap` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
-                span=args[0].span(),
-                source=src,
-              )
-          }
-        "flat_add" | "flat_sub" | "flat_mul" => {
-          let c0 = check_flat_numeric_arg(
-            arg_types[0],
-            args[0].span(),
-            src,
-            name,
-          )
-          let c1 = check_flat_numeric_arg(
-            arg_types[1],
-            args[1].span(),
-            src,
-            name,
-          )
-          match unify_col_type(c0, c1) {
-            Some(c) => Flat(c)
-            None =>
-              raise DatalogError::make(
-                TypeMismatch,
-                "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
-                span=sp,
-                source=src,
-              )
-          }
-        }
-        "to_float" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`to_float`",
-            ),
-          )
-          Scalar(Float)
-        }
-        "to_int" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Float),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`to_int`",
-            ),
-          )
-          Scalar(Int)
-        }
-        "abs" =>
-          Scalar(
-            check_numeric_scalar(arg_types[0], args[0].span(), src, "`abs`"),
-          )
-        "min_val" | "max_val" => {
-          let c0 = check_numeric_scalar(
-            arg_types[0],
-            args[0].span(),
+      let check_scalar_arg = fn(
+        idx : Int32,
+        expected : ColType,
+      ) -> Unit raise DatalogError {
+        ignore(
+          unify_expr_type_or_err(
+            Scalar(expected),
+            arg_types[idx],
+            args[idx].span(),
             src,
             "`\{name}`",
-          )
-          let c1 = check_numeric_scalar(
-            arg_types[1],
-            args[1].span(),
-            src,
-            "`\{name}`",
-          )
-          match unify_col_type(c0, c1) {
-            Some(c) => Scalar(c)
-            None =>
-              raise DatalogError::make(
-                TypeMismatch,
-                "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
-                span=sp,
-                source=src,
+          ),
+        )
+      }
+      match lookup_builtin_sig(name) {
+        Some(Mono0(ret)) | Some(Any1(ret)) => Scalar(ret)
+        Some(Mono1(p0, ret)) => {
+          check_scalar_arg(0, p0)
+          Scalar(ret)
+        }
+        Some(Mono2(p0, p1, ret)) => {
+          check_scalar_arg(0, p0)
+          check_scalar_arg(1, p1)
+          Scalar(ret)
+        }
+        Some(Mono3(p0, p1, p2, ret)) => {
+          check_scalar_arg(0, p0)
+          check_scalar_arg(1, p1)
+          check_scalar_arg(2, p2)
+          Scalar(ret)
+        }
+        Some(Special(_, _)) =>
+          match name {
+            "is_top" => {
+              if !(arg_types[0] is (Flat(_) | TopLit | Scalar(Any))) {
+                raise DatalogError::make(
+                  TypeMismatch,
+                  "`is_top` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
+                  span=args[0].span(),
+                  source=src,
+                )
+              }
+              Scalar(Bool)
+            }
+            "flat" =>
+              match arg_types[0] {
+                Scalar(c) | Flat(c) => Flat(c)
+                TopLit => Flat(Any)
+                Custom(_) =>
+                  raise DatalogError::make(
+                    TypeMismatch,
+                    "`flat` expects a scalar value, got `\{expr_type_name(arg_types[0])}`",
+                    span=args[0].span(),
+                    source=src,
+                  )
+              }
+            "flat_unwrap" =>
+              match arg_types[0] {
+                Flat(c) => Scalar(c)
+                TopLit | Scalar(Any) => Scalar(Any)
+                _ =>
+                  raise DatalogError::make(
+                    TypeMismatch,
+                    "`flat_unwrap` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
+                    span=args[0].span(),
+                    source=src,
+                  )
+              }
+            "flat_add" | "flat_sub" | "flat_mul" => {
+              let c0 = check_flat_numeric_arg(
+                arg_types[0],
+                args[0].span(),
+                src,
+                name,
               )
+              let c1 = check_flat_numeric_arg(
+                arg_types[1],
+                args[1].span(),
+                src,
+                name,
+              )
+              match unify_col_type(c0, c1) {
+                Some(c) => Flat(c)
+                None =>
+                  raise DatalogError::make(
+                    TypeMismatch,
+                    "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
+                    span=sp,
+                    source=src,
+                  )
+              }
+            }
+            "abs" =>
+              Scalar(
+                check_numeric_scalar(arg_types[0], args[0].span(), src, "`abs`"),
+              )
+            "min_val" | "max_val" => {
+              let c0 = check_numeric_scalar(
+                arg_types[0],
+                args[0].span(),
+                src,
+                "`\{name}`",
+              )
+              let c1 = check_numeric_scalar(
+                arg_types[1],
+                args[1].span(),
+                src,
+                "`\{name}`",
+              )
+              match unify_col_type(c0, c1) {
+                Some(c) => Scalar(c)
+                None =>
+                  raise DatalogError::make(
+                    TypeMismatch,
+                    "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
+                    span=sp,
+                    source=src,
+                  )
+              }
+            }
+            _ => Scalar(Any)
           }
-        }
-        "str_len" | "parse_int" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Int)
-        }
-        "str_lower" | "str_upper" | "str_trim" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Str)
-        }
-        "str_concat" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`str_concat`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`str_concat`",
-            ),
-          )
-          Scalar(Str)
-        }
-        "str_contains" | "str_starts_with" | "str_ends_with" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Bool)
-        }
-        "str_index_of" | "str_last_index_of" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`\{name}`",
-            ),
-          )
-          Scalar(Int)
-        }
-        "str_slice" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`str_slice`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`str_slice`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Int),
-              arg_types[2],
-              args[2].span(),
-              src,
-              "`str_slice`",
-            ),
-          )
-          Scalar(Str)
-        }
-        "str_split_set" => {
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[0],
-              args[0].span(),
-              src,
-              "`str_split_set`",
-            ),
-          )
-          ignore(
-            unify_expr_type_or_err(
-              Scalar(Str),
-              arg_types[1],
-              args[1].span(),
-              src,
-              "`str_split_set`",
-            ),
-          )
-          Scalar(Set)
-        }
-        "to_str" => Scalar(Str)
-        _ => Scalar(Any) // custom registered fn
+        None => Scalar(Any) // custom registered fn
       }
     }
   }

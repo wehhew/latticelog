@@ -816,6 +816,27 @@ fn encode_value_json(
 }
 
 ///|
+const JSON_ROW_PRECISION_HINT : String = "Use `load_json_str_*` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats."
+
+///|
+const JSON_KEY_PRECISION_HINT : String = "Use `explain_json_str` / `retract_key_json_str` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats."
+
+///|
+fn check_safe_json_int_f64(
+  d : Double,
+  hint : String,
+) -> Int64 raise DatalogError {
+  if d < MIN_SAFE_JSON_F64 || d > MAX_SAFE_JSON_F64 {
+    raise DatalogError::make(
+      JsonPrecisionError,
+      "pre-parsed JSON number \{d} outside safe integer range ±(2^53 - 1)",
+      hint~,
+    )
+  }
+  d.to_int64()
+}
+
+///|
 fn decode_json_int(j : Json) -> Int64 raise DatalogError {
   match j {
     Number(_, repr=Some(raw)) => parse_rfc8259_exact_i64(raw)
@@ -824,10 +845,11 @@ fn decode_json_int(j : Json) -> Int64 raise DatalogError {
         raise DatalogError::float_non_finite("non-finite JSON number for Int")
       }
       if d < MIN_SAFE_JSON_F64 || d > MAX_SAFE_JSON_F64 {
-        raise DatalogError::make(
-          JsonPrecisionError,
-          "pre-parsed JSON number \{d} outside safe integer range ±(2^53 - 1)",
-          hint="Use `load_json_str_rows` / `@json.parse(..., preserve_number_repr=true)`, or encode Int64 as a JSON string.",
+        ignore(
+          check_safe_json_int_f64(
+            d,
+            "Use `load_json_str_rows` / `@json.parse(..., preserve_number_repr=true)`, or encode Int64 as a JSON string.",
+          ),
         )
       }
       if d != d.trunc() {
@@ -939,32 +961,91 @@ fn decode_json_custom_parts(j : Json) -> (Int32, Bytes) raise DatalogError {
 }
 
 ///|
-fn decode_json_custom(j : Json, vt : ValTable) -> ValId raise DatalogError {
-  let (tag, payload) = decode_json_custom_parts(j)
-  vt.intern_custom(tag, payload)
-}
-
-///|
-fn is_json_top_sentinel(j : Json) -> Bool {
-  match j {
-    Object(m) if m.length() == 1 => m.get("$top") is Some(True)
-    _ => false
+fn decode_json_any_number(
+  d : Double,
+  repr : String?,
+  precision_hint : String,
+) -> Value raise DatalogError {
+  match repr {
+    Some(raw) =>
+      if raw_has_frac_or_exp(raw) {
+        Float(canon_float(d))
+      } else {
+        Int(parse_rfc8259_exact_i64(raw))
+      }
+    None => {
+      let cf = canon_float(d)
+      if cf == cf.trunc() {
+        Int(check_safe_json_int_f64(cf, precision_hint))
+      } else {
+        Float(cf)
+      }
+    }
   }
 }
 
 ///|
-/// Iterative decoder for `Set` (nested JSON arrays up to `MAX_SET_JSON_DEPTH = 64`
-/// and bounded expanded tree node count).
-fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError {
+/// Validates that all keys in `obj` appear in `names`, deterministically
+/// reporting the lexicographically smallest unknown key on violation.
+fn check_strict_json_keys(
+  obj : Map[String, Json],
+  names : Array[String],
+  subject : String,
+  lat_val_name? : String,
+) -> Unit raise DatalogError {
+  let allowed : Map[String, Int32] = Map([])
+  for name in names {
+    allowed[name] = 1
+  }
+  let mut min_bad : String? = None
+  obj.each((k, _) => {
+    if !allowed.contains(k) {
+      match min_bad {
+        None => min_bad = Some(k)
+        Some(cur) =>
+          if k.lexical_compare(cur) < 0 {
+            min_bad = Some(k)
+          }
+      }
+    }
+  })
+  if min_bad is Some(bk) {
+    let hint = match lat_val_name {
+      Some(vn) if bk == vn =>
+        Some(
+          "lattice value column `\{vn}` is not a primary key; pass `strict_keys=false` (default) to ignore non-key fields",
+        )
+      _ =>
+        match suggest_closest(bk, names) {
+          Some(sug) => Some("did you mean `\{sug}`?")
+          None => None
+        }
+    }
+    raise DatalogError::make(
+      InvalidJson,
+      "unknown JSON key `\{bk}` for \{subject}",
+      hint?,
+    )
+  }
+}
+
+///|
+/// Iterative read-only `Set` JSON decoder shared by both interning (`ValId`)
+/// and read-only (`Value`) paths, capped at `MAX_SET_JSON_DEPTH` and `node_limit`.
+fn decode_json_set_to_value_with(
+  root : Json,
+  node_limit : Int32,
+  precision_hint : String,
+) -> Value raise DatalogError {
   guard root is Array(root_elems) else {
     raise DatalogError::make(InvalidJson, "expected JSON array for Set column")
   }
   if root_elems.length() == 0 {
-    return val_empty_set
+    return Set([])
   }
-  let budget = new_node_budget(vt.set_tree_node_limit())
+  let budget = new_node_budget(node_limit)
   budget.charge(1, "JSON Set")
-  let frames : Array[(Array[Json], Int32, Array[ValId])] = [
+  let frames : Array[(Array[Json], Int32, Array[Value])] = [
     (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
   ]
   while true {
@@ -988,23 +1069,32 @@ fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError 
         }
         other => {
           budget.charge(1, "JSON Set")
-          acc.push(decode_json_any_scalar(other, vt))
+          acc.push(
+            decode_json_any_scalar_to_value_with(
+              other, node_limit, precision_hint,
+            ),
+          )
         }
       }
     } else {
-      let sid = vt.intern_set(acc)
+      let sv = Value::Set(acc)
       ignore(frames.pop())
       if frames.length() == 0 {
-        return sid
+        return sv
       }
-      frames[frames.length() - 1].2.push(sid)
+      frames[frames.length() - 1].2.push(sv)
     }
   }
-  val_empty_set
+  Set([])
 }
 
 ///|
-fn decode_json_any_scalar(j : Json, vt : ValTable) -> ValId raise DatalogError {
+/// Shared `Any` JSON decoder producing public `Value`s with zero `ValTable` mutation.
+fn decode_json_any_scalar_to_value_with(
+  j : Json,
+  node_limit : Int32,
+  precision_hint : String,
+) -> Value raise DatalogError {
   match j {
     Null =>
       raise DatalogError::make(
@@ -1012,40 +1102,21 @@ fn decode_json_any_scalar(j : Json, vt : ValTable) -> ValId raise DatalogError {
         "JSON `null` is not allowed in relational columns",
         hint="Use `load_json_doc(...)` for lossless null/container graphs or `ShredRule(optional=true)` to skip null fields.",
       )
-    True => val_true
-    False => val_false
-    String(s) => vt.intern_str(s)
-    Number(d, repr=Some(raw)) =>
-      if raw_has_frac_or_exp(raw) {
-        vt.intern_float(canon_float(d))
-      } else {
-        vt.intern_int(parse_rfc8259_exact_i64(raw))
-      }
-    Number(d, repr=None) => {
-      let cf = canon_float(d)
-      if cf == cf.trunc() {
-        if cf < MIN_SAFE_JSON_F64 || cf > MAX_SAFE_JSON_F64 {
-          raise DatalogError::make(
-            JsonPrecisionError,
-            "pre-parsed JSON number \{cf} outside safe integer range ±(2^53 - 1)",
-            hint="Use `load_json_str_*` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats.",
-          )
-        }
-        vt.intern_int(cf.to_int64())
-      } else {
-        vt.intern_float(cf)
-      }
-    }
-    Array(_) => decode_json_set_iter(j, vt)
+    True => Bool(true)
+    False => Bool(false)
+    String(s) => Str(s)
+    Number(d, repr~) => decode_json_any_number(d, repr, precision_hint)
+    Array(_) => decode_json_set_to_value_with(j, node_limit, precision_hint)
     Object(m) =>
       if m.length() == 1 && m.get("$top") is Some(True) {
-        val_top
+        Top
       } else if m.length() == 1 && m.contains("$interval") {
-        decode_json_interval(j, vt)
+        decode_json_interval_to_value(j)
       } else if m.length() == 2 &&
         m.contains("$custom") &&
         m.contains("payload") {
-        decode_json_custom(j, vt)
+        let (tag, payload) = decode_json_custom_parts(j)
+        Custom(tag~, payload~)
       } else {
         raise DatalogError::make(
           InvalidJson,
@@ -1054,6 +1125,30 @@ fn decode_json_any_scalar(j : Json, vt : ValTable) -> ValId raise DatalogError {
         )
       }
   }
+}
+
+///|
+/// Iterative decoder for `Set` (nested JSON arrays up to `MAX_SET_JSON_DEPTH = 64`
+/// and bounded expanded tree node count).
+fn decode_json_set_iter(root : Json, vt : ValTable) -> ValId raise DatalogError {
+  vt.intern_value(
+    decode_json_set_to_value_with(
+      root,
+      vt.set_tree_node_limit(),
+      JSON_ROW_PRECISION_HINT,
+    ),
+  )
+}
+
+///|
+fn decode_json_any_scalar(j : Json, vt : ValTable) -> ValId raise DatalogError {
+  vt.intern_value(
+    decode_json_any_scalar_to_value_with(
+      j,
+      vt.set_tree_node_limit(),
+      JSON_ROW_PRECISION_HINT,
+    ),
+  )
 }
 
 ///|
@@ -1079,6 +1174,14 @@ fn decode_json_col(
       }
     Set => decode_json_set_iter(j, vt)
     Interval => decode_json_interval(j, vt)
+  }
+}
+
+///|
+fn is_json_top_sentinel(j : Json) -> Bool {
+  match j {
+    Object(m) if m.length() == 1 => m.get("$top") is Some(True)
+    _ => false
   }
 }
 
@@ -1125,30 +1228,14 @@ fn decode_json_row_for_schema(
   let klen = sch.key_cols.length()
   let total_cols = klen + (if sch.lattice is Some(_) { 1 } else { 0 })
   if strict_keys {
-    let allowed : Map[String, Int32] = Map([])
     let names : Array[String] = Array(capacity=total_cols)
     for p in sch.key_cols {
-      allowed[p.0] = 1
       names.push(p.0)
     }
     if sch.lattice is Some((vn, _)) {
-      allowed[vn] = 1
       names.push(vn)
     }
-    let bad_keys : Array[String] = []
-    obj.each((k, _) => if !allowed.contains(k) { bad_keys.push(k) })
-    if bad_keys.length() > 0 {
-      let bk = bad_keys[0]
-      let hint = match suggest_closest(bk, names) {
-        Some(sug) => Some("did you mean `\{sug}`?")
-        None => None
-      }
-      raise DatalogError::make(
-        InvalidJson,
-        "unknown JSON key `\{bk}` for relation `\{sch.name}`",
-        hint?,
-      )
-    }
+    check_strict_json_keys(obj, names, "relation `\{sch.name}`")
   }
   let row : Array[ValId] = Array(capacity=total_cols)
   for c = 0; c < klen; c = c + 1 {
@@ -1179,106 +1266,15 @@ fn decode_json_row_for_schema(
 /// Iterative read-only `Set` JSON decoder (zero `ValTable` mutation, capped at
 /// `MAX_SET_JSON_DEPTH` and `MAX_SET_TREE_NODES`).
 fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
-  guard root is Array(root_elems) else {
-    raise DatalogError::make(InvalidJson, "expected JSON array for Set column")
-  }
-  if root_elems.length() == 0 {
-    return Set([])
-  }
-  let budget = new_node_budget(MAX_SET_TREE_NODES)
-  budget.charge(1, "JSON Set")
-  let frames : Array[(Array[Json], Int32, Array[Value])] = [
-    (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
-  ]
-  while true {
-    let top_idx = frames.length() - 1
-    let (src, pos, acc) = frames[top_idx]
-    if pos < src.length() {
-      let elem = src[pos]
-      frames[top_idx] = (src, pos + 1, acc)
-      match elem {
-        Array(sub) => {
-          if frames.length() >= MAX_SET_JSON_DEPTH {
-            raise DatalogError::make(
-              InvalidJson,
-              "nested Set depth exceeds limit \{MAX_SET_JSON_DEPTH}",
-            )
-          }
-          budget.charge(1, "JSON Set")
-          frames.push(
-            (sub, 0, Array(capacity=bounded_cap(sub.length(), budget))),
-          )
-        }
-        other => {
-          budget.charge(1, "JSON Set")
-          acc.push(decode_json_any_scalar_to_value(other))
-        }
-      }
-    } else {
-      let sv = Value::Set(acc)
-      ignore(frames.pop())
-      if frames.length() == 0 {
-        return sv
-      }
-      frames[frames.length() - 1].2.push(sv)
-    }
-  }
-  Set([])
+  decode_json_set_to_value_with(root, MAX_SET_TREE_NODES, JSON_KEY_PRECISION_HINT)
 }
 
 ///|
 /// Read-only `Any` JSON decoder matching `decode_json_any_scalar` with zero `ValTable` mutation.
 fn decode_json_any_scalar_to_value(j : Json) -> Value raise DatalogError {
-  match j {
-    Null =>
-      raise DatalogError::make(
-        InvalidJson,
-        "JSON `null` is not allowed in relational columns",
-        hint="Use `load_json_doc(...)` for lossless null/container graphs or `ShredRule(optional=true)` to skip null fields.",
-      )
-    True => Bool(true)
-    False => Bool(false)
-    String(s) => Str(s)
-    Number(d, repr=Some(raw)) =>
-      if raw_has_frac_or_exp(raw) {
-        Float(canon_float(d))
-      } else {
-        Int(parse_rfc8259_exact_i64(raw))
-      }
-    Number(d, repr=None) => {
-      let cf = canon_float(d)
-      if cf == cf.trunc() {
-        if cf < MIN_SAFE_JSON_F64 || cf > MAX_SAFE_JSON_F64 {
-          raise DatalogError::make(
-            JsonPrecisionError,
-            "pre-parsed JSON number \{cf} outside safe integer range ±(2^53 - 1)",
-            hint="Use `explain_json_str` / `retract_key_json_str` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats.",
-          )
-        }
-        Int(cf.to_int64())
-      } else {
-        Float(cf)
-      }
-    }
-    Array(_) => decode_json_set_to_value_iter(j)
-    Object(m) =>
-      if m.length() == 1 && m.get("$top") is Some(True) {
-        Top
-      } else if m.length() == 1 && m.contains("$interval") {
-        decode_json_interval_to_value(j)
-      } else if m.length() == 2 &&
-        m.contains("$custom") &&
-        m.contains("payload") {
-        let (tag, payload) = decode_json_custom_parts(j)
-        Custom(tag~, payload~)
-      } else {
-        raise DatalogError::make(
-          InvalidJson,
-          "nested JSON object cannot be stored directly in `Any` column",
-          hint="Use `load_json_shred(...)` or `load_json_doc(...)` to ingest nested JSON objects.",
-        )
-      }
-  }
+  decode_json_any_scalar_to_value_with(
+    j, MAX_SET_TREE_NODES, JSON_KEY_PRECISION_HINT,
+  )
 }
 
 ///|
@@ -1332,42 +1328,20 @@ fn decode_json_key_to_values(
     }
     Object(obj) => {
       if strict_keys {
-        let allowed : Map[String, Int32] = Map([])
         let names : Array[String] = Array(capacity=klen)
         for p in sch.key_cols {
-          allowed[p.0] = 1
           names.push(p.0)
         }
-        let mut min_bad : String? = None
-        obj.each((k, _) => {
-          if !allowed.contains(k) {
-            match min_bad {
-              None => min_bad = Some(k)
-              Some(cur) =>
-                if k.lexical_compare(cur) < 0 {
-                  min_bad = Some(k)
-                }
-            }
-          }
-        })
-        if min_bad is Some(bk) {
-          let hint = match sch.lattice {
-            Some((vn, _)) if bk == vn =>
-              Some(
-                "lattice value column `\{vn}` is not a primary key; pass `strict_keys=false` (default) to ignore non-key fields",
-              )
-            _ =>
-              match suggest_closest(bk, names) {
-                Some(sug) => Some("did you mean `\{sug}`?")
-                None => None
-              }
-          }
-          raise DatalogError::make(
-            InvalidJson,
-            "unknown JSON key `\{bk}` for primary key of `\{sch.name}`",
-            hint?,
-          )
+        let lat_val_name : String? = match sch.lattice {
+          Some((vn, _)) => Some(vn)
+          None => None
         }
+        check_strict_json_keys(
+          obj,
+          names,
+          "primary key of `\{sch.name}`",
+          lat_val_name?,
+        )
       }
       let out : Array[Value] = Array(capacity=klen)
       for c = 0; c < klen; c = c + 1 {

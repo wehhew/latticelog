@@ -1,62 +1,79 @@
 ///|
-/// Returns the fixed arity of a built-in function, or `None` if not a built-in.
-fn lookup_builtin_arity(name : String) -> Int32? {
+/// Compact static signature descriptor for a built-in function, driving arity
+/// checks, monomorphic type checking (`check_types.mbt`), and return-type
+/// inference (`plan.mbt`) from one table without heap `FixedArray` overhead.
+priv enum BuiltinSig {
+  Mono0(ColType)
+  Mono1(ColType, ColType)
+  Mono2(ColType, ColType, ColType)
+  Mono3(ColType, ColType, ColType, ColType)
+  Any1(ColType)
+  Special(Int32, ColType?)
+}
+
+///|
+fn lookup_builtin_sig(name : String) -> BuiltinSig? {
   match name {
     // Interval constructors & predicates
-    "iv" => Some(2)
-    "iv_point" => Some(1)
-    "iv_empty" => Some(0)
-    "iv_top" => Some(0)
-    "iv_le" => Some(1)
-    "iv_ge" => Some(1)
-    "iv_lt" => Some(1)
-    "iv_gt" => Some(1)
-    "iv_meet" => Some(2)
-    "iv_join" => Some(2)
-    "iv_lo_le" => Some(2)
-    "iv_hi_ge" => Some(2)
-    "iv_contains" => Some(2)
-    "iv_not_empty" => Some(1)
-    "iv_is_empty" => Some(1)
-    "iv_is_bounded" => Some(1)
-    "iv_lo" => Some(1)
-    "iv_hi" => Some(1)
-    "iv_add" => Some(2)
-    "iv_sub" => Some(2)
-    "iv_mul" => Some(2)
+    "iv" => Some(Mono2(Int, Int, Interval))
+    "iv_point" | "iv_le" | "iv_ge" | "iv_lt" | "iv_gt" =>
+      Some(Mono1(Int, Interval))
+    "iv_empty" | "iv_top" => Some(Mono0(Interval))
+    "iv_meet" | "iv_join" | "iv_add" | "iv_sub" | "iv_mul" =>
+      Some(Mono2(Interval, Interval, Interval))
+    "iv_lo_le" | "iv_hi_ge" | "iv_contains" => Some(Mono2(Interval, Int, Bool))
+    "iv_not_empty" | "iv_is_empty" | "iv_is_bounded" =>
+      Some(Mono1(Interval, Bool))
+    "iv_lo" | "iv_hi" => Some(Mono1(Interval, Int))
     // Set ops
-    "union" => Some(2)
-    "intersect" => Some(2)
-    "diff" => Some(2)
-    "is_subset" => Some(2)
-    "size" => Some(1)
+    "union" | "intersect" | "diff" => Some(Mono2(Set, Set, Set))
+    "is_subset" => Some(Mono2(Set, Set, Bool))
+    "size" => Some(Mono1(Set, Int))
     // Flat constant-propagation ops
-    "is_top" => Some(1)
-    "flat" => Some(1)
-    "flat_unwrap" => Some(1)
-    "flat_add" => Some(2)
-    "flat_sub" => Some(2)
-    "flat_mul" => Some(2)
+    "is_top" => Some(Special(1, Some(Bool)))
+    "flat" | "flat_unwrap" => Some(Special(1, None))
+    "flat_add" | "flat_sub" | "flat_mul" => Some(Special(2, None))
     // Numeric, string & conversion helpers
-    "to_float" => Some(1)
-    "to_int" => Some(1)
-    "abs" => Some(1)
-    "min_val" => Some(2)
-    "max_val" => Some(2)
-    "str_len" => Some(1)
-    "str_concat" => Some(2)
-    "str_contains" => Some(2)
-    "str_starts_with" => Some(2)
-    "str_ends_with" => Some(2)
-    "str_lower" => Some(1)
-    "str_upper" => Some(1)
-    "str_trim" => Some(1)
-    "str_index_of" => Some(2)
-    "str_last_index_of" => Some(2)
-    "str_slice" => Some(3)
-    "str_split_set" => Some(2)
-    "to_str" => Some(1)
-    "parse_int" => Some(1)
+    "to_float" => Some(Mono1(Int, Float))
+    "to_int" => Some(Mono1(Float, Int))
+    "abs" => Some(Special(1, None))
+    "min_val" | "max_val" => Some(Special(2, None))
+    "str_len" | "parse_int" => Some(Mono1(Str, Int))
+    "str_concat" => Some(Mono2(Str, Str, Str))
+    "str_contains" | "str_starts_with" | "str_ends_with" =>
+      Some(Mono2(Str, Str, Bool))
+    "str_lower" | "str_upper" | "str_trim" => Some(Mono1(Str, Str))
+    "str_index_of" | "str_last_index_of" => Some(Mono2(Str, Str, Int))
+    "str_slice" => Some(Mono3(Str, Int, Int, Str))
+    "str_split_set" => Some(Mono2(Str, Str, Set))
+    "to_str" => Some(Any1(Str))
+    _ => None
+  }
+}
+
+///|
+/// Returns the fixed arity of a built-in function, or `None` if not a built-in.
+fn lookup_builtin_arity(name : String) -> Int32? {
+  match lookup_builtin_sig(name) {
+    Some(Mono0(_)) => Some(0)
+    Some(Mono1(_, _) | Any1(_)) => Some(1)
+    Some(Mono2(_, _, _)) => Some(2)
+    Some(Mono3(_, _, _, _)) => Some(3)
+    Some(Special(ar, _)) => Some(ar)
+    None => None
+  }
+}
+
+///|
+/// Returns the fixed scalar return `ColType` of a built-in function, if static.
+fn lookup_builtin_fixed_ret(name : String) -> ColType? {
+  match lookup_builtin_sig(name) {
+    Some(Mono0(r))
+    | Some(Mono1(_, r))
+    | Some(Mono2(_, _, r))
+    | Some(Mono3(_, _, _, r))
+    | Some(Any1(r))
+    | Some(Special(_, Some(r))) => Some(r)
     _ => None
   }
 }
