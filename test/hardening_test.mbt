@@ -364,3 +364,114 @@ test "hardening bb: followup ShredSpec multiplicative DAG, 0-arity/lat shred, ex
   }
   assert_eq(err_qj, Some("E017"))
 }
+
+///|
+test "Wave 2 deterministic unknown JSON keys, flat_mul type guard, and NegAtom hints" {
+  let eng = @latticelog.Engine::new()
+  eng.load_program("rel User(id: Int, name: Str).")
+
+  // 1. load_json_str_rows(strict_keys=true) deterministically picks lex-min unknown key regardless of key order
+  let err_row_1 = try {
+    ignore(
+      eng.load_json_str_rows(
+        "User",
+        "[{\"id\": 1, \"name\": \"a\", \"z_bad\": 1, \"a_bad\": 2, \"m_bad\": 3}]",
+        strict_keys=true,
+      ),
+    )
+    ""
+  } catch {
+    e => e.message()
+  }
+  let err_row_2 = try {
+    ignore(
+      eng.load_json_str_rows(
+        "User",
+        "[{\"m_bad\": 3, \"id\": 1, \"z_bad\": 1, \"name\": \"a\", \"a_bad\": 2}]",
+        strict_keys=true,
+      ),
+    )
+    ""
+  } catch {
+    e => e.message()
+  }
+  assert_true(err_row_1.contains("unknown JSON key `a_bad`"))
+  assert_eq(err_row_1, err_row_2)
+
+  // 2. query_json(col_encodings=...) deterministically picks lex-min unknown column regardless of insertion order
+  let enc1 : Map[String, @latticelog.JsonIntEncoding] = Map([])
+  enc1["z_col"] = AsNumber
+  enc1["a_col"] = AsString
+  enc1["m_col"] = AsNumber
+  let enc2 : Map[String, @latticelog.JsonIntEncoding] = Map([])
+  enc2["m_col"] = AsNumber
+  enc2["z_col"] = AsNumber
+  enc2["a_col"] = AsString
+  let err_enc_1 = try {
+    ignore(eng.query_json("User", col_encodings=enc1))
+    ""
+  } catch {
+    e => e.message()
+  }
+  let err_enc_2 = try {
+    ignore(eng.query_json("User", col_encodings=enc2))
+    ""
+  } catch {
+    e => e.message()
+  }
+  assert_true(err_enc_1.contains("unknown column `a_col`"))
+  assert_eq(err_enc_1, err_enc_2)
+
+  // 3. flat_mul validates both operands BEFORE zero absorption on Any columns
+  let eng_fm = @latticelog.Engine::new()
+  eng_fm.load_program(
+    (
+      #|rel A(x: Any, y: Any).
+      #|lat R(k: Int; v: Flat<Any>).
+      #|A("oops", 0).
+      #|R(1; flat_mul(x, y)) :- A(x, y).
+    ),
+  )
+  let fm_err = try {
+    ignore(eng_fm.run())
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(fm_err, Some(TypeMismatch))
+
+  // 4. NegAtom preserves distinct unbound-variable hints for key vs lattice columns
+  let neg_key_hint = try {
+    ignore(
+      @latticelog.validate_program(
+        (
+          #|rel A(x: Int).
+          #|lat B(x: Int; v: Min<Int>).
+          #|rel Out(x: Int).
+          #|Out(x) :- A(x), not B(y; _).
+        ),
+      ),
+    )
+    ""
+  } catch {
+    e => e.format_diagnostic()
+  }
+  assert_true(neg_key_hint.contains("bind `y` in a positive body atom or use `_`"))
+
+  let neg_lat_hint = try {
+    ignore(
+      @latticelog.validate_program(
+        (
+          #|rel A(x: Int).
+          #|lat B(x: Int; v: Min<Int>).
+          #|rel Out(x: Int).
+          #|Out(x) :- A(x), not B(x; v).
+        ),
+      ),
+    )
+    ""
+  } catch {
+    e => e.format_diagnostic()
+  }
+  assert_true(neg_lat_hint.contains("use `_` to test key absence (`not B(...; _)`)"))
+}
