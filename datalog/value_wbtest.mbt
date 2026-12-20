@@ -636,3 +636,78 @@ test "Wave 1 slim-wasm-generics whitebox: sort_valids_u32, SetSortMemo, str_spli
   assert_true(dag_str.contains("\"LatticeJoin\""))
   assert_true(dag_str.contains("\"RuleDerivation\""))
 }
+
+///|
+test "Wave 3 whitebox: ValTable rollback_to and lookup_value across all 6 pools" {
+  let vt = new_val_table()
+  let base_str = vt.intern_value(Str("base_str"))
+  let base_big = vt.intern_value(Int(1_000_000_000_001L))
+  let base_flt = vt.intern_value(Float(3.5))
+  let base_set = vt.intern_value(Set([Int(1L), Str("base_str")]))
+  let base_iv = vt.intern_value(Interval(lo=Some(10L), hi=Some(20L)))
+  let base_ext = vt.intern_value(Custom(tag=7, payload=b"\x01\x02"))
+  let snap = vt.snapshot()
+
+  // Trigger rehash across all 6 pools (> 48 entries forces 64 -> 128 growth)
+  let added_strs : Array[Value] = []
+  let added_bigs : Array[Value] = []
+  let added_flts : Array[Value] = []
+  let added_sets : Array[Value] = []
+  let added_ivs : Array[Value] = []
+  let added_exts : Array[Value] = []
+  for i = 0; i < 60; i = i + 1 {
+    let sv = Value::Str("tmp_\{i}")
+    let bv = Value::Int(2_000_000_000_000L + i.to_int64())
+    let fv = Value::Float(100.25 + i.to_double())
+    let setv = Value::Set([Int(i.to_int64()), Int(i.to_int64() + 1000L)])
+    let ivv = Value::Interval(lo=Some(i.to_int64()), hi=Some(i.to_int64() + 5L))
+    let extv = Value::Custom(tag=100 + i, payload=b"\xAA\xBB")
+    ignore(vt.intern_value(sv))
+    ignore(vt.intern_value(bv))
+    ignore(vt.intern_value(fv))
+    ignore(vt.intern_value(setv))
+    ignore(vt.intern_value(ivv))
+    ignore(vt.intern_value(extv))
+    added_strs.push(sv)
+    added_bigs.push(bv)
+    added_flts.push(fv)
+    added_sets.push(setv)
+    added_ivs.push(ivv)
+    added_exts.push(extv)
+  }
+  assert_true(vt.lookup_value(added_strs[59]) is Some(_))
+  assert_true(vt.lookup_value(added_bigs[59]) is Some(_))
+  assert_true(vt.lookup_value(added_flts[59]) is Some(_))
+  assert_true(vt.lookup_value(added_sets[59]) is Some(_))
+  assert_true(vt.lookup_value(added_ivs[59]) is Some(_))
+  assert_true(vt.lookup_value(added_exts[59]) is Some(_))
+
+  // Roll back all 6 pools and confirm exact pre-snapshot survival + post-snapshot absence
+  vt.rollback_to(snap)
+  assert_eq(vt.arena_cells, snap.arena_cells)
+  assert_eq(vt.string_bytes, snap.string_bytes)
+  assert_true(vt.lookup_value(Str("base_str")) == Some(base_str))
+  assert_true(vt.lookup_value(Int(1_000_000_000_001L)) == Some(base_big))
+  assert_true(vt.lookup_value(Float(3.5)) == Some(base_flt))
+  assert_true(
+    vt.lookup_value(Set([Int(1L), Str("base_str")])) == Some(base_set),
+  )
+  assert_true(
+    vt.lookup_value(Interval(lo=Some(10L), hi=Some(20L))) == Some(base_iv),
+  )
+  assert_true(
+    vt.lookup_value(Custom(tag=7, payload=b"\x01\x02")) == Some(base_ext),
+  )
+  assert_true(vt.lookup_value(added_strs[0]) is None)
+  assert_true(vt.lookup_value(added_bigs[0]) is None)
+  assert_true(vt.lookup_value(added_flts[0]) is None)
+  assert_true(vt.lookup_value(added_sets[0]) is None)
+  assert_true(vt.lookup_value(added_ivs[0]) is None)
+  assert_true(vt.lookup_value(added_exts[0]) is None)
+
+  // Re-interning after rollback works cleanly and hits canonical slots
+  let re_str = vt.intern_value(added_strs[0])
+  assert_true(vt.lookup_value(added_strs[0]) == Some(re_str))
+  let re_iv = vt.intern_value(added_ivs[0])
+  assert_true(vt.lookup_value(added_ivs[0]) == Some(re_iv))
+}

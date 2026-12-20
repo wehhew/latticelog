@@ -105,12 +105,13 @@ fn base_clean_facts() -> Map[String, Json] {
       #|  {"file":"error.mbt","rank":0,"total_lines":400},
       #|  {"file":"arith.mbt","rank":1,"total_lines":380},
       #|  {"file":"value.mbt","rank":2,"total_lines":1800},
-      #|  {"file":"table.mbt","rank":4,"total_lines":990},
-      #|  {"file":"index.mbt","rank":4,"total_lines":339},
-      #|  {"file":"provenance.mbt","rank":6,"total_lines":648},
-      #|  {"file":"engine.mbt","rank":7,"total_lines":3200},
-      #|  {"file":"json_bridge.mbt","rank":8,"total_lines":1998},
-      #|  {"file":"extends.mbt","rank":9,"total_lines":41}
+      #|  {"file":"json_codec.mbt","rank":3,"total_lines":900},
+      #|  {"file":"table.mbt","rank":5,"total_lines":990},
+      #|  {"file":"index.mbt","rank":5,"total_lines":339},
+      #|  {"file":"provenance.mbt","rank":7,"total_lines":648},
+      #|  {"file":"engine.mbt","rank":8,"total_lines":1200},
+      #|  {"file":"json_rows.mbt","rank":10,"total_lines":450},
+      #|  {"file":"extends.mbt","rank":11,"total_lines":41}
       #|]
     ),
   )
@@ -125,8 +126,8 @@ fn base_clean_facts() -> Map[String, Json] {
       #|  {"fn_name":"export_proof_dag_json","file":"provenance.mbt","is_pub":false,"fn_lines":80},
       #|  {"fn_name":"Engine::ensure_not_aborted","file":"engine.mbt","is_pub":false,"fn_lines":5},
       #|  {"fn_name":"Engine::run","file":"engine.mbt","is_pub":true,"fn_lines":120},
-      #|  {"fn_name":"encode_value_json","file":"json_bridge.mbt","is_pub":false,"fn_lines":60},
-      #|  {"fn_name":"Engine::load_json_rows","file":"json_bridge.mbt","is_pub":true,"fn_lines":50}
+      #|  {"fn_name":"encode_value_json","file":"json_codec.mbt","is_pub":false,"fn_lines":60},
+      #|  {"fn_name":"Engine::load_json_rows","file":"json_rows.mbt","is_pub":true,"fn_lines":50}
       #|]
     ),
   )
@@ -218,7 +219,7 @@ test "clean baseline passes with zero blocking violations and populates advisory
     Some(Object(adv)) => {
       // Verify 0-fn file extends.mbt still appears in FileStats (no empty-group Skip drop)
       match adv.get("file_stats") {
-        Some(Array(fs)) => assert_eq(fs.length(), 9)
+        Some(Array(fs)) => assert_eq(fs.length(), 10)
         _ => fail("expected file_stats array")
       }
       match adv.get("pub_can_abort") {
@@ -229,9 +230,9 @@ test "clean baseline passes with zero blocking violations and populates advisory
         Some(Array(dd)) => assert_eq(dd.length(), 6)
         _ => fail("expected doc_depth array")
       }
-      // Known 4 core mutual pairs are visible in advisory.known_cycles
+      // Whitelisted core cycle (index.mbt <-> table.mbt) is visible in advisory.known_cycles
       match adv.get("known_cycles") {
-        Some(Array(kc)) => assert_eq(kc.length(), 4)
+        Some(Array(kc)) => assert_eq(kc.length(), 1)
         _ => fail("expected known_cycles array")
       }
     }
@@ -402,4 +403,38 @@ test "negative: BilingualDrift blocks unpaired EN or ZH docs with NegatedAbsence
   let rep = parse_report(@ci_audit.run_ci_audit(Json::object(facts).stringify()))
   assert_has_violation_with_proof(rep, "BilingualDrift", require_negation=true)
   assert_eq(get_blocking_items(rep).length(), 2)
+}
+
+///|
+test "negative: removed json_bridge.mbt exemption blocks stale provenance -> json_bridge upward edge" {
+  let facts = base_clean_facts()
+  facts["ProdFile"] = parse_j(
+    (
+      #|[
+      #|  {"file":"provenance.mbt","rank":7,"total_lines":648},
+      #|  {"file":"json_bridge.mbt","rank":10,"total_lines":500}
+      #|]
+    ),
+  )
+  facts["FnDef"] = parse_j(
+    (
+      #|[
+      #|  {"fn_name":"export_proof_dag_json","file":"provenance.mbt","is_pub":false,"fn_lines":80},
+      #|  {"fn_name":"legacy_encode","file":"json_bridge.mbt","is_pub":false,"fn_lines":40}
+      #|]
+    ),
+  )
+  facts["FnCall"] = parse_j(
+    (
+      #|[
+      #|  {"caller":"export_proof_dag_json","callee":"legacy_encode"}
+      #|]
+    ),
+  )
+  let rep = parse_report(@ci_audit.run_ci_audit(Json::object(facts).stringify()))
+  assert_has_violation_with_proof(
+    rep,
+    "UnexpectedLayerViolation",
+    require_negation=true,
+  )
 }
