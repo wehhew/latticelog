@@ -17,7 +17,7 @@ Plain Datalog is great at asking "can A reach B?" over graphs, because it just c
 | **Multi-phase execution** | Automatically splits rules into safe phases (*strata*) and catches ordering bugs (`E003`/`E006`) before anything runs | Manual CTE layering; subtle ordering bugs can fail silently | Hand-rolled stage orchestration |
 | **"Why did I get this answer?" (`explain`)** | Built-in flat JSON proof graph (`enable_provenance=true`; zero overhead when turned off) | Not available | You must manually wire derivation trees through every loop |
 | **Live data updates** | `add_fact` propagates only new changes and skips untouched phases; `retract` recomputes only affected phases | Re-runs the full query | Complex custom cache invalidation |
-| **Footprint & portability** | Pure MoonBit 1.0, zero external deps, ~152 KB gzip (`wasm-gc`), identical results on 4 targets | Needs an external database engine | Small, but logic is buried in code and hard to reload at runtime |
+| **Footprint & portability** | Pure MoonBit 1.0, zero external deps, ~182 KB gzip (`wasm-gc`), identical results on 4 targets | Needs an external database engine | Small, but logic is buried in code and hard to reload at runtime |
 
 **When *not* to pick `latticelog`**: if you are running giant disk-backed analytics joins or simple one-pass CRUD queries, stick with a regular database or plain loops. Reach for `latticelog` when your logic is **recursive, has cycles, runs in multiple stages, reloads policies dynamically, or needs explainable answers**.
 

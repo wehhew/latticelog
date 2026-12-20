@@ -274,9 +274,9 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 | **B7-narrow** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=4`） | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50 变量带守卫 `Interval`（`widen_thresholds` + `narrow_iterations=4`） | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm 产物体积**（完整调用全量公开 API 的裸引擎探测程序——含 `Engine`、`validate_program[_with]`、`fork`、`query_typed_rows`、`explain[_json_str]`、`retract_key_json_str`、`load_json_str_rows`、`query_json`、`load_json_str_shred` + `Coalesce`、`load_json_str_doc`，零 `BigInt`/`quickcheck` 依赖泄漏）：
-- `wasm-gc --release --strip`：**514.6 KB raw / 190.8 KB gzip**（`514,642 B` / `190,771 B`）
-- `wasm --release --strip`：**618.9 KB raw / 261.0 KB gzip**（`618,875 B` / `261,043 B`）
+**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**473.9 KB raw**（`473,928 B`）/ **182.2 KB gzip**（Linux `zlib 1.3.1`：`182,165 B`；Windows `1.3.1.zlib-ng`：**182.5 KB**，`182,518 B`）；不含 `Int64::from_json` 路径：**467.3 KB raw**（`467,255 B`）/ **178.7 KB**（`178,736 B`，Linux `zlib 1.3.1`）或 **180.2 KB**（`180,240 B`，Windows `1.3.1.zlib-ng`）
+- `wasm --release --strip`：**555.4 KB raw**（`555,384 B`）/ **247.5 KB gzip**（Linux `zlib 1.3.1`：`247,455 B`；Windows `1.3.1.zlib-ng`：**248.3 KB**，`248,314 B`）；不含 `Int64::from_json` 路径：**547.2 KB raw**（`547,236 B`）/ **243.9 KB**（`243,870 B`，Linux `zlib 1.3.1`）或 **244.8 KB**（`244,798 B`，Windows `1.3.1.zlib-ng`）
 
 本地复现命令：
 
@@ -285,6 +285,7 @@ moon bench --release --target wasm-gc
 moon bench --release --target js
 moon bench --release --target wasm
 moon bench --release --target native
+python3 scripts/measure_wasm_size.py
 ```
 
 ---
@@ -299,9 +300,9 @@ moon bench --release --target native
 | **语言与检查能力** | 运行期 DSL + `^~~~` 源码诊断、E006 单调性分层检查、分层 `not`、无环 `let`、`agg`（`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`）、51 个内置函数 | 分层 `not`、基础算术、`count`/`sum`/`min`/`max`/`avg`、附带 `moon prove` 辅助引理 | 纯编程 API 构图（不支持 DSL、`not`、算术、聚合或动态更新规则） |
 | **增量与删除策略** | 非加宽层执行半朴素增量 `add_fact` + `Engine::fork()` 沙盒隔离；`retract` 与可加宽递归层执行受影响分层传递闭包重算 | 全量批处理重算 | 纯正 Datalog 细粒度 **DRed**（Delete-and-Rederive，先删受影响结论再尝试重推）增量删除 |
 | **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（6 类节点含 `Narrowed` + 标记-压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `Coalesce`、`load_json_doc`） | 无 | 无 |
-| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`），零第三方依赖，64 位 Soufflé 跨引擎差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
+| **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`，Linux + Windows 四端 CI），零第三方依赖，64 位 Soufflé + 纯 Python Lattice 预言机双异构差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
 
-> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.2.0` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层有意选择了“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除已规划在 `v0.3.0` 中实现。
+> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.2.x` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层有意选择了“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除已规划在 `v0.3.0` 中实现。
 
 ---
 

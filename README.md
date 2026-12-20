@@ -9,7 +9,7 @@
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
 
-See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 51-builtin tables, [`datalog/lattice/README.md`](datalog/lattice/README.md) for the standalone math lattices, and [`CHANGELOG.md`](CHANGELOG.md) for the `v0.2.0` release notes and migration guide. Full Chinese guides live in [`docs/zh/`](docs/zh/01-getting-started.md) and on the [bilingual GitHub Pages site](https://wehhew.github.io/latticelog/).
+See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 51-builtin tables, [`datalog/lattice/README.md`](datalog/lattice/README.md) for the standalone math lattices, and [`CHANGELOG.md`](CHANGELOG.md) for the `v0.2.1` release notes and `v0.2.0` migration guide. Full Chinese guides live in [`docs/zh/`](docs/zh/01-getting-started.md) and on the [bilingual GitHub Pages site](https://wehhew.github.io/latticelog/).
 
 ## Documentation Map
 
@@ -25,9 +25,11 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 
 ---
 
-## Release `v0.2.0` Highlights & Milestone Status
+## Release `v0.2.1` Highlights & Milestone Status
 
-> **Breaking Changes in `v0.2.0`** (see [`CHANGELOG.md`](CHANGELOG.md)): 5 evolving public enums — **`AggOp`**, **`ColType`**, **`LatticeKind`**, **`ShredStep`**, and **`ShredExpr`** (matching `ErrorKind`) — are now marked `#non_exhaustive` so external `match` expressions require a `_ => ...` fallback arm. **`Value` (9 variants) and `JsonIntEncoding` remain exhaustive.**
+> **`v0.2.1` is 100% backward-compatible with `v0.2.0`** (**0 breaking changes**, **0-byte `.mbti` diff**).
+>
+> **Migrating from `v0.1.x`?** (introduced in `v0.2.0`, see [`CHANGELOG.md`](CHANGELOG.md)): 5 evolving public enums — **`AggOp`**, **`ColType`**, **`LatticeKind`**, **`ShredStep`**, and **`ShredExpr`** (matching `ErrorKind`) — are marked `#non_exhaustive` so external `match` expressions require a `_ => ...` fallback arm. **`Value` (9 variants) and `JsonIntEncoding` remain exhaustive.**
 
 | Stage | Scope | Status |
 | :--- | :--- | :---: |
@@ -36,7 +38,8 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 | **Stage 8 (`v0.2.0` Optimizer)** | `PlanOp::DedupCut` (skewed Hub deduplication: **4.8×–7.8×** on `B2b`), `PlanOp::ProbeIntersectMin` (dynamic short-bucket 2-way intersection via `bucket_counts`), per-page `ZoneMap` min/max skipping on `ScanFull`, and `pk_slots` 25% shrink hysteresis | **Done** |
 | **Stage 9 (`v0.2.0` Narrowing)** | `WideningLattice::narrow`, `Interval::{meet, narrow, widen_with_thresholds, narrow_with_thresholds, le, ge, lt, gt}`, `widen_thresholds` & bounded `narrow_iterations`, 6 Interval DSL built-ins (`iv_meet`/`iv_join`/`iv_{le,ge,lt,gt}`), 6th `Narrowed` proof node | **Done** |
 | **Stage 10 (`v0.2.0` DSL/API v2)** | `ShredExpr::Coalesce` (`Found \| BranchMiss \| SkipRule`), `#non_exhaustive` SemVer hardening, 11 new built-ins (**51 total**: `is_subset` + pure-ASCII string/conversion ops), 2 new aggregates (**6 total**: `count_distinct`, `collect_set`) | **Done** |
-| **Stage 11 & Hardening (`v0.2.0`)** | 64-bit Soufflé 2.5 dual-text differential CI (`souffle-diff`), isolated `--target-dir` 15-mutant suite (`verify_mutations.py`), VS Code `.dl` TextMate grammar (`editors/vscode/`), plus full F1–F8 falsification hardening (exponential `Set` DAG cap, `safe_json_string`, `Float` JSON round-trip, mixed-SCC narrowing, `E006` `Flat<Any>` guard) | **Done** |
+| **Stage 11 & Hardening (`v0.2.0`)** | 64-bit Soufflé 2.5 dual-text differential CI (`souffle-diff`), isolated `--target-dir` mutation suite (`verify_mutations.py`), VS Code `.dl` TextMate grammar (`editors/vscode/`), plus full F1–F8 falsification hardening (exponential `Set` DAG cap, `safe_json_string`, `Float` JSON round-trip, mixed-SCC narrowing, `E006` `Flat<Any>` guard) | **Done** |
+| **Slimming & Verification v2 (`v0.2.1`)** | 3-wave generic & kernel slimming (**`-11.5%` `wasm-gc` / `-13.5%` `wasm` raw**), closure-free Pratt parser (`parse_binop_h`) fixing `--target wasm` 255-deep nesting stack safety, deterministic unknown-key JSON errors, reproducible Wasm probe (`scripts/measure_wasm_size.py`), zero-shared pure-Python arbitrary-precision Lattice Oracle + 6-node Proof DAG verifier (`lattice-diff` CI), 180-step 4-target state-machine fuzzer, and **20/20 `KILLED`** directed mutations | **Done** |
 
 ---
 
@@ -80,9 +83,9 @@ Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core
 
 > **Note on widening & incrementality**: non-widening strata perform true semi-naive incremental propagation and skip unaffected lower strata (`B3b-3`: **27×–96×** vs cold). Widenable recursive strata (`Interval` or custom `widen`) force stratum recomputation on upstream edits so `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` remains exact.
 
-**Release Wasm binary size** (bare-engine probe exercising the full public API — `Engine`, `validate_program[_with]`, `fork`, `query_typed_rows`, `explain[_json_str]`, `retract_key_json_str`, `load_json_str_rows`, `query_json`, `load_json_str_shred` + `Coalesce`, `load_json_str_doc`, 0 `BigInt`/`quickcheck` leakage):
-- `wasm-gc --release --strip`: **514.6 KB raw / 190.8 KB gzip** (`514,642 B` / `190,771 B`)
-- `wasm --release --strip`: **618.9 KB raw / 261.0 KB gzip** (`618,875 B` / `261,043 B`)
+**Release Wasm binary size** (measured on **`v0.2.1`** via `python3 scripts/measure_wasm_size.py` with `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, bare-engine probe exercising the full public API with 0 `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
+- `wasm-gc --release --strip`: **473.9 KB raw** (`473,928 B`) / **182.2 KB gzip** (`182,165 B` on Linux `zlib 1.3.1`; `182,518 B` / `182.5 KB` on Windows `1.3.1.zlib-ng`); without `Int64::from_json`: **467.3 KB raw** (`467,255 B`) / **178.7 KB** (`178,736 B`, Linux `zlib 1.3.1`) or **180.2 KB** (`180,240 B`, Windows `1.3.1.zlib-ng`)
+- `wasm --release --strip`: **555.4 KB raw** (`555,384 B`) / **247.5 KB gzip** (`247,455 B` on Linux `zlib 1.3.1`; `248,314 B` / `248.3 KB` on Windows `1.3.1.zlib-ng`); without `Int64::from_json`: **547.2 KB raw** (`547,236 B`) / **243.9 KB** (`243,870 B`, Linux `zlib 1.3.1`) or **244.8 KB** (`244,798 B`, Windows `1.3.1.zlib-ng`)
 
 ### Operational Boundaries & Best Practices
 
@@ -102,9 +105,9 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 | **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`), 51 builtins, VS Code `.dl` grammar | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
 | **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata) + `Engine::fork()` isolation; affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
 | **Provenance & data bridge** | Flat JSON Why-Provenance DAG (6 node kinds incl. `Narrowed`, Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `Coalesce`, `load_json_doc`) | None | None |
-| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps, 64-bit Soufflé differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
+| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`, Linux + Windows 4-target CI), zero third-party deps, 64-bit Soufflé + pure-Python Lattice Oracle differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
 
-> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.0` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
 
 ---
 
@@ -129,13 +132,14 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 ├── test/                             # Blackbox public-API test & benchmark suite (`wehhew/latticelog_test`)
 │   ├── lattice_test.mbt / frontend_test.mbt / engine_test.mbt / stage5_test.mbt
 │   ├── stage7b_test.mbt / stage8_test.mbt / stage9_test.mbt / stage10_test.mbt
+│   ├── hardening_test.mbt / state_machine_fuzz_test.mbt
 │   ├── scenarios_test.mbt            # T01–T15 canonical killer scenarios cookbook
 │   └── bench_test.mbt                # B2–B7 cross-target release benchmarks
 ├── tools/ci_audit/                   # Self-hosted Dogfooding CI audit (`self-audit-dogfood`)
-├── tools/souffle_diff/               # Isolated CLI bridge for 64-bit Soufflé differential CI
-├── tests/                            # Python unit tests (SQLite CTE, Soufflé IR, mutation runner, docs, CI)
-├── scripts/                          # Hygiene, self-audit, Soufflé diff, mutation runner, docs site builder
-└── .github/workflows/                # Linux/Windows 4-target CI, Soufflé diff, dogfood audit, docs Pages
+├── tools/souffle_diff/               # Isolated CLI bridge for Soufflé & Python Lattice Oracle CI
+├── tests/                            # Python unit tests (SQLite CTE, Soufflé IR, Lattice Oracle, mutations, docs, CI)
+├── scripts/                          # Hygiene, self-audit, Soufflé diff, Lattice diff, 20-mutant runner, Wasm size probe, docs builder
+└── .github/workflows/                # Linux/Windows 4-target CI, Soufflé diff, Lattice diff, dogfood audit, docs Pages
 ```
 
 ---
@@ -151,7 +155,7 @@ moon -C tools/ci_audit check --target js --deny-warn
 moon -C tools/souffle_diff check --target js --deny-warn
 moon -C datalog package --list
 
-# 4-target full test suite (175 workspace tests + tools/ci_audit 106 + tools/souffle_diff 97)
+# 4-target full test suite (183 workspace tests + tools/ci_audit 110 + tools/souffle_diff 101)
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
@@ -165,9 +169,13 @@ moon bench --release --target js
 moon bench --release --target wasm
 moon bench --release --target native
 
-# Self-audit dogfooding + Python test suite (73 tests) + repository hygiene gate
+# Self-audit dogfooding + pure-Python Lattice Oracle + 20-mutant check + Wasm probe + Python suite (83 tests) + hygiene
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
+moon -C tools/souffle_diff build --target js
+python3 scripts/lattice_diff.py --rounds 300
+python3 scripts/verify_mutations.py --dry-run
+python3 scripts/measure_wasm_size.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 python3 scripts/check_repo_hygiene.py
 ```
