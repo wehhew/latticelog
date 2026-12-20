@@ -8,7 +8,8 @@
 /// - `fork()` parent/child zero cross-contamination
 /// - `clear_derived()` (both normal recomputation and `E010` aborted-state recovery)
 /// - Custom `LatticeOps` (`join` + `leq` + `widen` + `narrow`) & `register_fn` (monotone & discrete)
-/// - Mixed SCC bounded narrowing (`Interval` + `Min<Int>` + custom `CapInt`)
+/// - Mixed SCC bounded narrowing (`Loop: Interval` <-> `LoopTag: SetUnion` in same SCC,
+///   plus custom `CapInt` SCC merge `Cap` <-> `CapEcho`)
 /// - `ShredSpec::Coalesce` JSON batch ingestion
 ///
 /// Continuously verifies:
@@ -108,13 +109,41 @@ fn sm_shred_spec() -> @latticelog.ShredSpec {
 ///|
 fn sm_all_rels(ext1 : Bool) -> Array[String] {
   let rels : Array[String] = [
-    "E", "Block", "Div", "Seed", "CapSeed", "Dist", "Safe", "Checked", "Loop", "Cap",
-    "EvenSafe",
+    "E", "Block", "Div", "Seed", "CapSeed", "Dist", "Safe", "Checked", "Loop",
+    "LoopTag", "Cap", "CapEcho", "EvenSafe",
   ]
   if ext1 {
     rels.push("ExtraReach")
   }
   rels
+}
+
+///|
+fn sm_in_same_recursive_scc(
+  eng : @latticelog.Engine,
+  rel_a : String,
+  rel_b : String,
+) -> Bool {
+  let plan = eng.explain_plan()
+  for st in plan.strata {
+    if !st.is_recursive {
+      continue
+    }
+    let mut has_a = false
+    let mut has_b = false
+    for r in st.relations {
+      if r == rel_a {
+        has_a = true
+      }
+      if r == rel_b {
+        has_b = true
+      }
+    }
+    if has_a && has_b {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -189,16 +218,20 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
     #|rel EvenSafe(n: Int).
     #|rel Checked(d: Int, q: Int).
     #|lat Loop(k: Int; r: Interval).
+    #|lat LoopTag(k: Int; s: SetUnion).
     #|lat Cap(k: Int; c: CapInt).
+    #|lat CapEcho(k: Int; c: CapInt).
     #|Dist(0; 0).
     #|Dist(v; d + w) :- Dist(u; d), E(u, v, w), d < 40.
     #|Safe(n) :- Dist(n; _), not Block(n).
     #|EvenSafe(n) :- Safe(n), is_even(n).
     #|Checked(d, 100 / d) :- Div(d).
     #|Loop(k; r) :- Seed(k; r).
-    #|Loop(k; iv_add(iv_meet(r, iv_le(9)), iv(1, 1))) :- Loop(k; r).
+    #|LoopTag(k; set[k]) :- Loop(k; _).
+    #|Loop(k; iv_add(iv_meet(r, iv_le(9)), iv(1, 1))) :- Loop(k; r), LoopTag(k; _).
     #|Cap(k; c) :- CapSeed(k; c).
     #|Cap(k; cap_step(c)) :- Cap(k; c).
+    #|CapEcho(k; c) :- Cap(k; c).
 
   let ext_dsl_1 =
     #|rel ExtraReach(n: Int).
@@ -206,6 +239,7 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
 
   let ext_dsl_2 =
     #|Dist(u; d + 4) :- Dist(v; d), E(u, v, _), d < 24.
+    #|Cap(k; cap_step(c)) :- CapEcho(k; c).
 
   let bad_syntax = "rel Broken(x: Int"
   let bad_e006 = "Dist(9; 0) :- Dist(u; d), d == 3."
@@ -216,6 +250,8 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
   let mut fork_checks = 0
   let mut shred_ops = 0
   let mut abort_recoveries = 0
+  let mut scc_merges = 0
+  let mut mixed_scc_narrowings = 0
 
   for seed_idx = 0; seed_idx < 3; seed_idx = seed_idx + 1 {
     let rng = SmRng::new(0x5A17_0001U + seed_idx.reinterpret_as_uint() * 7919U)
@@ -237,6 +273,9 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
     sm_register_customs(eng_off)
     eng_on.load_program(base_dsl)
     eng_off.load_program(base_dsl)
+    // Verify genuine mixed SCC (`Loop: Interval` <-> `LoopTag: SetUnion`) and initially unmerged `Cap`/`CapEcho`
+    assert_true(sm_in_same_recursive_scc(eng_on, "Loop", "LoopTag"))
+    assert_false(sm_in_same_recursive_scc(eng_on, "Cap", "CapEcho"))
 
     let prog_parts : Array[String] = [base_dsl]
     let mut ext1_loaded = false
@@ -381,6 +420,10 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
           eng_off.load_program(ext_dsl_2)
           prog_parts.push(ext_dsl_2)
           ext2_loaded = true
+          // Verify hot `load_program` genuinely merged `{Cap}` + `{CapEcho}` into one recursive SCC
+          assert_true(sm_in_same_recursive_scc(eng_on, "Cap", "CapEcho"))
+          assert_true(sm_in_same_recursive_scc(eng_off, "Cap", "CapEcho"))
+          scc_merges += 1
         } else {
           let bad = if choice == 2 {
             bad_syntax
@@ -481,8 +524,10 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
 
       // Periodic full checkpoint (every 20 steps + final step)
       if step % 20 == 19 {
-        ignore(eng_on.run())
-        ignore(eng_off.run())
+        let st_on = eng_on.run()
+        let st_off = eng_off.run()
+        assert_eq(st_on.narrowing_applied(), st_off.narrowing_applied())
+        mixed_scc_narrowings += st_on.narrowing_applied()
         let rels = sm_all_rels(ext1_loaded)
         // 1. Provenance true vs false bit-identical
         sm_assert_engines_equal(eng_on, eng_off, rels)
@@ -491,8 +536,8 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
           cfg_on, prog_parts, e_facts, blk_facts, seed_facts, cap_facts, div_facts,
         )
         sm_assert_engines_equal(eng_on, fresh, rels)
-        // 3. Spot-check explain_json presence on derived lattice rows
-        for rname in ["Dist", "Loop", "Cap"] {
+        // 3. Spot-check explain_json presence on derived lattice rows (incl. mixed SCC & merged SCC)
+        for rname in ["Dist", "Loop", "LoopTag", "Cap", "CapEcho"] {
           let rows = eng_on.query(rname)
           if rows.length() > 0 {
             let k0 = match rows[0][0] {
@@ -518,4 +563,6 @@ test "state machine fuzz: 180-step multi-feature engine vs fresh, prov parity, f
   assert_true(fork_checks > 0)
   assert_true(shred_ops > 0)
   assert_true(abort_recoveries > 0)
+  assert_true(scc_merges > 0)
+  assert_true(mixed_scc_narrowings > 0)
 }

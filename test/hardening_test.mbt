@@ -759,4 +759,53 @@ test "Pratt parser bb: depth 255/256/270 nesting across set/abs/parens and prece
     }
     assert_eq(err, Some("E001"))
   }
+
+  // 4. Adversarial worst-case 5-precedence-level horizontal Pratt climbing at depth 255
+  //    MUST fail cleanly with E001 (never stack-overflow --target wasm!)
+  let climb_cases : Array[String] = [
+    "rel C(x: Bool). C(" +
+    bb_repeat_str("true || true && 1 == 1 + 1 * (", 255) +
+    "1" +
+    bb_repeat_str(")", 255) +
+    ").",
+    "rel C(x: Bool). C(" +
+    bb_repeat_str("true || true && 1 == 1 + 1 * set[", 255) +
+    "1" +
+    bb_repeat_str("]", 255) +
+    ").",
+  ]
+  for prog in climb_cases {
+    let err = try {
+      ignore(@latticelog.validate_program(prog))
+      None
+    } catch {
+      e => Some(e.code())
+    }
+    assert_eq(err, Some("E001"))
+  }
+
+  // 5. End-to-end evaluation at depth 255 across all 4 targets
+  let e2e_255 = @latticelog.Engine::new()
+  e2e_255.load_program(
+    "rel P(x: Int). rel A(x: Int). rel B(x: Int).\n" +
+    "P(" +
+    bb_repeat_str("(", 255) +
+    "42" +
+    bb_repeat_str(")", 255) +
+    ").\n" +
+    "A(" +
+    bb_repeat_str("abs(", 255) +
+    "7" +
+    bb_repeat_str(")", 255) +
+    ").\n" +
+    "B(" +
+    bb_repeat_str("1+(", 255) +
+    "0" +
+    bb_repeat_str(")", 255) +
+    ").\n",
+  )
+  ignore(e2e_255.run())
+  assert_eq(e2e_255.query("P"), [[Int(42L)]])
+  assert_eq(e2e_255.query("A"), [[Int(7L)]])
+  assert_eq(e2e_255.query("B"), [[Int(255L)]])
 }

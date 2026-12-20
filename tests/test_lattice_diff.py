@@ -323,9 +323,10 @@ class TestProofDagVerifierCatchesMutations(unittest.TestCase):
         # Violate NegatedAbsence (claim "x" is absent from Blk when Blk("x") exists!)
         bad_neg = {
             "version": 1,
-            "root": 1,
+            "root": 2,
             "nodes": {
-                "0": {
+                "0": {"type": "EdbFact", "rel": "Score", "key": ["a"], "value": "4", "epoch": 1},
+                "1": {
                     "type": "NegatedAbsence",
                     "rel": "Blk",
                     "key_pattern": ["x"],
@@ -333,19 +334,226 @@ class TestProofDagVerifierCatchesMutations(unittest.TestCase):
                     "epoch": 1,
                     "reason": "absent_in_stratum",
                 },
-                "1": {
+                "2": {
                     "type": "RuleDerivation",
                     "rule_id": 1,
                     "rule_name": "r",
                     "head": {"rel": "Safe", "key": ["a"]},
-                    "premises": [],
-                    "negations": [0],
+                    "premises": [0],
+                    "negations": [1],
                     "aggregates": [],
                 },
             },
         }
         _, errs_neg = ld.verify_proof_dag(bad_neg, "Safe", (("Str", "a"),), None, prog, oracle)
         self.assertTrue(any("absent_in_stratum" in e for e in errs_neg), errs_neg)
+
+    def test_rule_derivation_head_agg_and_structural_forgeries_caught(self) -> None:
+        prog, oracle = self._sample_prog_and_oracle()
+        kt_i = (("Str", "i"),)
+        valid_rd = {
+            "version": 1,
+            "root": 1,
+            "nodes": {
+                "0": {
+                    "type": "EdbFact",
+                    "rel": "Loop",
+                    "key": ["i"],
+                    "value": {"$interval": {"lo": "0", "hi": "0"}},
+                    "epoch": 1,
+                },
+                "1": {
+                    "type": "RuleDerivation",
+                    "rule_id": 0,
+                    "rule_name": "r",
+                    "head": {
+                        "rel": "Loop",
+                        "key": ["i"],
+                        "value": {"$interval": {"lo": "1", "hi": "1"}},
+                    },
+                    "premises": [0],
+                    "negations": [],
+                    "aggregates": [],
+                },
+            },
+        }
+        _, errs_base = ld.verify_proof_dag(
+            valid_rd, "Loop", kt_i, ld.PyInterval.make(1, 1), prog, oracle
+        )
+        self.assertEqual(errs_base, [])
+
+        # Forgery 1: tamper RuleDerivation head value ([1,1] -> [2,2])
+        bad_head = copy.deepcopy(valid_rd)
+        bad_head["nodes"]["1"]["head"]["value"] = {"$interval": {"lo": "2", "hi": "2"}}
+        _, errs_h = ld.verify_proof_dag(
+            bad_head, "Loop", kt_i, ld.PyInterval.make(2, 2), prog, oracle
+        )
+        self.assertTrue(any("head value mismatch" in e for e in errs_h), errs_h)
+
+        # Forgery 2: out-of-range rule_id
+        bad_rid = copy.deepcopy(valid_rd)
+        bad_rid["nodes"]["1"]["rule_id"] = 99
+        _, errs_rid = ld.verify_proof_dag(
+            bad_rid, "Loop", kt_i, ld.PyInterval.make(1, 1), prog, oracle
+        )
+        self.assertTrue(any("rule_id out of range" in e for e in errs_rid), errs_rid)
+
+        # Forgery 3: Widened prev_node points to a different (rel, key) tuple
+        bad_w_key = {
+            "version": 1,
+            "root": 2,
+            "nodes": {
+                "0": {
+                    "type": "EdbFact",
+                    "rel": "Loop",
+                    "key": ["other"],
+                    "value": {"$interval": {"lo": "0", "hi": "0"}},
+                    "epoch": 1,
+                },
+                "1": {
+                    "type": "RuleDerivation",
+                    "rule_id": 0,
+                    "rule_name": "r",
+                    "head": {
+                        "rel": "Loop",
+                        "key": ["i"],
+                        "value": {"$interval": {"lo": "1", "hi": "1"}},
+                    },
+                    "premises": [0],
+                    "negations": [],
+                    "aggregates": [],
+                },
+                "2": {
+                    "type": "Widened",
+                    "rel": "Loop",
+                    "key": ["i"],
+                    "prev_node": 0,
+                    "trigger_node": 1,
+                    "prev_value": {"$interval": {"lo": "0", "hi": "0"}},
+                    "trigger_value": {"$interval": {"lo": "1", "hi": "1"}},
+                    "joined_value": {"$interval": {"lo": "0", "hi": "1"}},
+                    "widened_value": {"$interval": {"lo": "0", "hi": "10"}},
+                    "upgrades_count": 2,
+                    "threshold_k": 1,
+                },
+            },
+        }
+        _, errs_wk = ld.verify_proof_dag(
+            bad_w_key, "Loop", kt_i, ld.PyInterval.make(0, 10), prog, oracle
+        )
+        self.assertTrue(any("Widened prev_node #0 tuple" in e for e in errs_wk), errs_wk)
+
+        # Forgery 4: AggSummary tampered matched_count & result caught by independent recomputation
+        agg_prog = ld.LatticeProgramIR(
+            name="agg_proof_unit",
+            decls=(
+                ld.Decl("Grp", (("g", "Str"),), is_output=False),
+                ld.Decl("Item", (("g", "Str"), ("k", "Int"), ("v", "Int")), is_output=False),
+                ld.Decl("Out", (("g", "Str"), ("s", "Int")), is_output=True),
+            ),
+            facts=(
+                ld.Fact("Grp", ("g1",)),
+                ld.Fact("Item", ("g1", 1, 10)),
+                ld.Fact("Item", ("g1", 2, 15)),
+            ),
+            rules=(
+                ld.Rule(
+                    "Out",
+                    (ld.VarExpr("g"), ld.VarExpr("s")),
+                    None,
+                    (
+                        ld.PosAtom("Grp", (ld.VarTerm("g"),)),
+                        ld.AggBind(
+                            "s",
+                            "sum",
+                            "v0",
+                            "Item",
+                            (ld.VarTerm("g"), ld.VarTerm("k0"), ld.VarTerm("v0")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        agg_oracle = ld.eval_program_python(agg_prog)
+        valid_agg_dag = {
+            "version": 1,
+            "root": 1,
+            "nodes": {
+                "0": {"type": "EdbFact", "rel": "Grp", "key": ["g1"], "epoch": 1},
+                "1": {
+                    "type": "RuleDerivation",
+                    "rule_id": 0,
+                    "rule_name": "r",
+                    "head": {"rel": "Out", "key": ["g1", "25"]},
+                    "premises": [0],
+                    "negations": [],
+                    "aggregates": [
+                        {
+                            "op": "sum",
+                            "rel": "Item",
+                            "group_key": ["g1"],
+                            "matched_count": 2,
+                            "result": "25",
+                        }
+                    ],
+                },
+            },
+        }
+        kt_out = (("Str", "g1"), ("Int", 25))
+        _, errs_agg_ok = ld.verify_proof_dag(
+            valid_agg_dag, "Out", kt_out, None, agg_prog, agg_oracle
+        )
+        self.assertEqual(errs_agg_ok, [])
+
+        bad_agg_cnt = copy.deepcopy(valid_agg_dag)
+        bad_agg_cnt["nodes"]["1"]["aggregates"][0]["matched_count"] = 99
+        _, errs_ac = ld.verify_proof_dag(
+            bad_agg_cnt, "Out", kt_out, None, agg_prog, agg_oracle
+        )
+        self.assertTrue(any("matched_count=99 != recomputed=2" in e for e in errs_ac), errs_ac)
+
+        bad_agg_res = copy.deepcopy(valid_agg_dag)
+        bad_agg_res["nodes"]["1"]["aggregates"][0]["result"] = "999"
+        _, errs_ar = ld.verify_proof_dag(
+            bad_agg_res, "Out", kt_out, None, agg_prog, agg_oracle
+        )
+        self.assertTrue(any("agg result=999 != recomputed=25" in e for e in errs_ar), errs_ar)
+
+        # Forgery 5: NegatedAbsence wrong key_pattern arity & malformed JSON fail cleanly without crashing
+        bad_kpat = {
+            "version": 1,
+            "root": 0,
+            "nodes": {
+                "0": {
+                    "type": "NegatedAbsence",
+                    "rel": "Blk",
+                    "key_pattern": [],
+                    "stratum": 0,
+                    "epoch": 1,
+                    "reason": "bottom_value",
+                },
+            },
+        }
+        _, errs_kp = ld.verify_proof_dag(bad_kpat, "Safe", (("Str", "a"),), None, prog, oracle)
+        self.assertTrue(any("arity mismatch" in e for e in errs_kp), errs_kp)
+
+        bad_json_val = {
+            "version": 1,
+            "root": 0,
+            "nodes": {
+                "0": {
+                    "type": "EdbFact",
+                    "rel": "Loop",
+                    "key": ["i"],
+                    "value": {"$interval": 12345},
+                    "epoch": 1,
+                },
+            },
+        }
+        _, errs_mal = ld.verify_proof_dag(
+            bad_json_val, "Loop", kt_i, ld.PyInterval.make(0, 0), prog, oracle
+        )
+        self.assertTrue(any("failed to decode tuple" in e for e in errs_mal), errs_mal)
 
 
 if __name__ == "__main__":
