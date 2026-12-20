@@ -5,6 +5,40 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ---
 
+## [0.2.1] - 2026-12-20
+
+> **100% Backward-Compatible Patch Release** — **0 Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.
+
+### Changed & Optimized (3-Wave Code & Wasm Binary Slimming, PR #44–#46)
+
+- **Generic monomorphization & Wasm size reduction** (net `-319` production lines across 22 files in `datalog/`):
+  - Converged production stdlib `Map[K, V]` instantiations from 20 down to **3** (`Map[String, Json]`, `Map[String, JsonIntEncoding]`, `Map[String, Int32]`) via compact open-addressed registries (`CustomLatticeRegistry`, `CustomFnRegistry`, `CheckEnv`, `ExprTypeEnv`, `ValToneEnv`).
+  - Converged stdlib sorting from 6 instantiations down to **1** (`Array[Int32]::sort_by`) plus zero-allocation in-place unsigned `sort_valids_u32` / `sort_dedup_valids_inplace`, `sort_strings_lex`, lazily initialized `SetSortMemo`, and amortized doubling compaction in `str_split_set`.
+  - Refactored `datalog/builtins.mbt` into a compact table-driven `BuiltinSig` dispatch (preserving `all_builtin_fn_names()` for VS Code grammar drift checks), deduplicated frontend/eval/JSON decoding & kernel storage helpers (`rebuild_*_slots`, `exec_intersect_ordered`, `alloc_join_proof_unchecked`, zero-temp-array `for_each_proof_child`), and removed stale `"json_bridge.mbt"` audit exemptions from `tools/ci_audit/audit.mbt`.
+  - **Measured pure-library Wasm size** (`--release --strip`, `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, same probe vs `v0.2.0`):
+    - Full public API probe (`with_typed`, incl. `query_typed` `Int32`/`Int64`):
+      - `wasm-gc`: **473.9 KB raw / 182.5 KB gzip** (`473,928 B` / `182,518 B`; **`-11.51%` raw / `-8.40%` gzip** vs `535,550 B` / `199,260 B`)
+      - `wasm`: **555.4 KB raw / 248.3 KB gzip** (`555,384 B` / `248,314 B`; **`-13.45%` raw / `-8.43%` gzip** vs `641,681 B` / `271,171 B`)
+    - Without `Int64::from_json` (`RowView`/`FromRow` path):
+      - `wasm-gc`: **467.3 KB raw / 180.2 KB gzip** (`467,255 B` / `180,240 B`; **`-11.52%` raw / `-8.20%` gzip**)
+      - `wasm`: **547.2 KB raw / 244.8 KB gzip** (`547,236 B` / `244,798 B`; **`-13.62%` raw / `-8.51%` gzip**)
+  - Idle `wasm-gc` `B1–B7` throughput improved on 11/17 benchmarks (e.g. `B3b-3` `-17.5%`, `B5-query-typed` `-14.5%`) with zero regressions.
+
+### Fixed (Correctness & Determinism Hardening, PR #45 & PR #47)
+
+- **`--target wasm` shallow linear-stack overflow at 255-deep nesting** (`datalog/parser.mbt`): replaced `Parser::parse_left_binop` and its 4 closure wrappers with a single closure-free Pratt precedence-climbing loop `parse_binop_h(min_prec)`, cutting per-nesting stack frames from ~16–17 down to ~4–5 while preserving precedence, associativity, non-associative comparison chains (`E001`), and `MAX_PARSE_DEPTH = 256` across all 4 targets (`set[...]`, `abs(...)`, `(...)`, 5-precedence climbing).
+- **Deterministic unknown-key error reporting** (`datalog/json_codec.mbt`, `datalog/json_rows.mbt`): fixed 2 hash-order-dependent unknown-key scans in `load_json_rows(strict_keys=true)` and `query_json(col_encodings=...)` via lexicographically minimum unknown-key selection (`check_strict_json_keys`).
+- **Pool rollback regression**: added 0-element `ValTable::rollback_to` coverage across all 6 hash-consing pools (`datalog/value_wbtest.mbt`).
+
+### Verification & Tooling (Verification v2, PR #48 & PR #49)
+
+- **Zero-shared pure-Python Lattice Oracle & full Proof DAG verifier** (`scripts/lattice_diff.py` + permanent CI job `lattice-diff`): arbitrary-precision independent reference solver covering all 9 built-in lattices, exact `INT64_MIN`/`INT64_MAX` outer-saturating arithmetic, `Int128Acc`-equivalent canceling `agg sum`, and mathematical back-calculation of all 6 `explain()` Proof DAG node kinds (`25` extreme + `300` random programs, `4,258` rows, `419` Proof DAGs / `1,813` nodes, `0` mismatches per CI run).
+- **4-target blackbox state-machine fuzzer** (`test/state_machine_fuzz_test.mbt`): permanent 150+-step randomized stateful fuzzing covering `add_fact`, `retract`, `fork()`, `clear_derived()`, `reset()`, genuine mixed-SCC narrowing, and hot `load_program` SCC merge verified via `explain_plan()`.
+- **Directed mutation suite expanded to 20/20 `KILLED`** (`scripts/verify_mutations.py`): added `M16`–`M20` targeting `Interval` `0 * ±inf`, Pratt `+`/`*` precedence, `set_tree_nodes` DAG cap, `check_strict_json_keys` lex-min ordering, and `ZoneMap` page skip guard.
+- **Cross-OS & Cross-Engine Bit-Identity Certification**: verified **3 OS × 4 targets = 12/12 bit-identical SHA-256 digests** across Windows 11 (`x86_64`), Ubuntu 24.04 (`x86_64`), and macOS 26.6.2 (Apple M4 Pro `arm64`), alongside 64-bit Soufflé 2.5 (**510 programs / 9,943 rows / 0 mismatches**).
+
+---
+
 ## [0.2.0] - 2026-12-18
 
 ### Breaking Changes

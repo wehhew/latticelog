@@ -271,9 +271,9 @@ Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core
 | **B7-narrow** | 50-var guarded `Interval` analysis (`narrow_iterations=4`) | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50-var guarded `Interval` (`widen_thresholds` + `narrow_iterations=4`) | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm binary size** (full executable probe exercising `Engine`, `validate_program[_with]`, `fork`, `query_typed_rows`, `explain[_json_str]`, `retract_key_json_str`, `load_json_str_rows`, `query_json`, `load_json_str_shred` + `Coalesce`, `load_json_str_doc`, zero `BigInt`/`quickcheck` leakage):
-- `wasm-gc --release --strip`: **514.6 KB raw / 190.8 KB gzip** (`514,642 B` / `190,771 B`)
-- `wasm --release --strip`: **618.9 KB raw / 261.0 KB gzip** (`618,875 B` / `261,043 B`)
+**Release Wasm binary size** (measured on **`v0.2.1`** with `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, full-API probe exercising `Engine`, `validate_program[_with]`, `fork`, `query_typed_rows`, `query_typed`, `explain[_json_str]`, `retract_key_json_str`, `load_json_str_rows`, `query_json`, `load_json_str_shred` + `Coalesce`, `load_json_str_doc`, zero `BigInt`/`quickcheck` leakage):
+- `wasm-gc --release --strip`: **473.9 KB raw / 182.5 KB gzip** (`473,928 B` / `182,518 B`; without `Int64::from_json`: **467.3 KB / 180.2 KB gzip**, `467,255 B` / `180,240 B`)
+- `wasm --release --strip`: **555.4 KB raw / 248.3 KB gzip** (`555,384 B` / `248,314 B`; without `Int64::from_json`: **547.2 KB / 244.8 KB gzip**, `547,236 B` / `244,798 B`)
 
 Reproduce locally:
 
@@ -296,9 +296,9 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 | **Language & checking** | Runtime DSL + `^~~~` diagnostics, E006 monotonicity stratification, stratified `not`, acyclic `let`, `agg` (`count`/`count_distinct`/`sum`/`min`/`max`/`collect_set`), 51 builtins | Stratified `not`, basic arithmetic, `count`/`sum`/`min`/`max`/`avg`, `moon prove` helpers | Programmatic API (no DSL, `not`, arithmetic, `agg`, or dynamic rule updates) |
 | **Incremental & deletion** | Semi-naive incremental `add_fact` (non-widening strata) + `Engine::fork()` isolation; affected-stratum transitive recomputation on `retract` and widening strata | Full batch recomputation | Fine-grained **DRed** (Delete-and-Rederive) for positive Datalog deletions |
 | **Provenance & data bridge** | Flat JSON Why-Provenance DAG (6 node kinds incl. `Narrowed`, Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `Coalesce`, `load_json_doc`) | None | None |
-| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`), zero third-party deps, 64-bit Soufflé differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
+| **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`, 3 OS × 4 targets bit-identical), zero third-party deps, 64-bit Soufflé + pure-Python Lattice Oracle differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
 
-> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.0` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
 
 ---
 

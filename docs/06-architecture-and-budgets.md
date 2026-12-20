@@ -8,7 +8,7 @@ This guide opens the hood of `wehhew/latticelog`. You will see how rules flow fr
 
 ```mermaid
 flowchart TD
-  A["DSL Source (StringView)"] --> B["Lexer & Depth-Guarded Parser (MAX_PARSE_DEPTH = 256)"]
+  A["DSL Source (StringView)"] --> B["Lexer & Pratt Depth-Guarded Parser (MAX_PARSE_DEPTH = 256)"]
   B --> C["Two-Pass Type & E006 Checker (Unification + Tarjan SCC + ValTone)"]
   C --> D["Linear PlanOp Compiler (IndexRegistry + Delta-First + Two-Tier Guards)"]
   D --> E["EpochWindow Semi-Naive Kernel (Round-Barrier StagedTable + LazyGroupCache)"]
@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena (Append-Only Int32 DAG + Mark-and-Compact GC)"]
 ```
 
-- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`wasm-gc --release --strip`: **514.6 KB raw / 190.8 KB gzip**; `wasm --release --strip`: **618.9 KB raw / 261.0 KB gzip**).
+- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.2.1`, `moonc v1.0.0-rc2`, decimal KB where `1 KB = 1,000 B` — `wasm-gc --release --strip`: **473.9 KB raw / 182.5 KB gzip**, `473,928 B` / `182,518 B`; `wasm --release --strip`: **555.4 KB raw / 248.3 KB gzip**, `555,384 B` / `248,314 B`).
 - **Zero reference-counting memory cycles (zero Perceus RC cycles)**: every internal graph (`ValTable`, `Table`, `FlatHashIndex`, `ProofArena`) connects records using plain integer array indices (`UInt32` / `Int32`), never cyclic heap object pointers — so reference-counted targets (`wasm` / `native`) never leak memory.
 
 ---

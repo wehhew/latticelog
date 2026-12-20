@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart TD
-  A["DSL 源码 (StringView)"] --> B["词法与深度受限解析器 (MAX_PARSE_DEPTH = 256)"]
+  A["DSL 源码 (StringView)"] --> B["词法与无闭包 Pratt 深度受限解析器 (MAX_PARSE_DEPTH = 256)"]
   B --> C["两遍类型与 E006 检查器 (类型统一 + Tarjan SCC + ValTone)"]
   C --> D["线性 PlanOp 编译器 (IndexRegistry + Delta 优先 + 两级守卫)"]
   D --> E["EpochWindow 半朴素执行核 (轮次屏障 StagedTable + LazyGroupCache)"]
@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena 证据池 (只追加 Int32 图 + 标记压缩回收 GC)"]
 ```
 
-- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`wasm-gc --release --strip`：**514.6 KB 原始 / 190.8 KB gzip**；`wasm --release --strip`：**618.9 KB 原始 / 261.0 KB gzip**）。
+- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`v0.2.1`，`moonc v1.0.0-rc2`，十进制 `1 KB = 1,000 B`：`wasm-gc --release --strip`：**473.9 KB raw / 182.5 KB gzip**，`473,928 B` / `182,518 B`；`wasm --release --strip`：**555.4 KB raw / 248.3 KB gzip**，`555,384 B` / `248,314 B`）。
 - **零引用计数循环（Zero Perceus RC Cycles）**：所有内部图结构（`ValTable`、`Table`、`FlatHashIndex`、`ProofArena`）全部用紧凑的 `UInt32` / `Int32` 数组下标互指，绝不构造循环堆指针，在引用计数目标（`wasm` / `native`）上天然零内存泄漏。
 
 ---
