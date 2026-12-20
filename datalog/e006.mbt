@@ -265,34 +265,6 @@ fn eval_expr_tone(
             Mono(Interval) => Mono(Interval)
             _ => NonMono
           }
-        // Discrete-only interval / flat / scalar / string functions
-        "iv"
-        | "iv_point"
-        | "iv_le"
-        | "iv_ge"
-        | "iv_lt"
-        | "iv_gt"
-        | "iv_lo"
-        | "iv_hi"
-        | "iv_is_empty"
-        | "iv_is_bounded"
-        | "flat"
-        | "flat_unwrap"
-        | "abs"
-        | "str_len"
-        | "str_concat"
-        | "str_contains"
-        | "str_starts_with"
-        | "str_ends_with"
-        | "str_lower"
-        | "str_upper"
-        | "str_trim"
-        | "str_index_of"
-        | "str_last_index_of"
-        | "str_slice"
-        | "str_split_set"
-        | "to_str"
-        | "parse_int" => NonMono
         // Set ops
         "union" | "intersect" =>
           match combine_same_mono(tones[0], tones[1]) {
@@ -353,15 +325,19 @@ fn eval_expr_tone(
             _ => NonMono
           }
         _ =>
-          match env.get_fn(name) {
-            Some((_, true)) => {
-              let mut acc = Discrete
-              for t in tones {
-                acc = combine_same_mono(acc, t)
+          if lookup_builtin_arity(name) is Some(_) {
+            NonMono
+          } else {
+            match env.get_fn(name) {
+              Some((_, true)) => {
+                let mut acc = Discrete
+                for t in tones {
+                  acc = combine_same_mono(acc, t)
+                }
+                acc
               }
-              acc
+              _ => NonMono
             }
-            _ => NonMono
           }
       }
     }

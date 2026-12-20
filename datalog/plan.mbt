@@ -516,71 +516,37 @@ fn compiled_expr_type(
     Binary(Mod, _, _) => Scalar(Int)
     Binary(_, l, _) => compiled_expr_type(l, reg_types, const_vals, var_count)
     Call(name, args) =>
-      match name {
-        "iv_empty"
-        | "iv_top"
-        | "iv"
-        | "iv_point"
-        | "iv_le"
-        | "iv_ge"
-        | "iv_lt"
-        | "iv_gt"
-        | "iv_meet"
-        | "iv_join"
-        | "iv_add"
-        | "iv_sub"
-        | "iv_mul" => Scalar(Interval)
-        "is_top"
-        | "is_subset"
-        | "iv_is_empty"
-        | "iv_not_empty"
-        | "iv_is_bounded"
-        | "iv_lo_le"
-        | "iv_hi_ge"
-        | "iv_contains"
-        | "str_contains"
-        | "str_starts_with"
-        | "str_ends_with" => Scalar(Bool)
-        "size"
-        | "str_len"
-        | "str_index_of"
-        | "str_last_index_of"
-        | "to_int"
-        | "parse_int"
-        | "iv_lo"
-        | "iv_hi" => Scalar(Int)
-        "to_float" => Scalar(Float)
-        "str_concat"
-        | "str_lower"
-        | "str_upper"
-        | "str_trim"
-        | "str_slice"
-        | "to_str" => Scalar(Str)
-        "union" | "intersect" | "diff" | "str_split_set" => Scalar(Set)
-        "flat" if args.length() == 1 =>
-          match compiled_expr_type(args[0], reg_types, const_vals, var_count) {
-            Scalar(c) | Flat(c) => Flat(c)
-            TopLit => Flat(Any)
-            Custom(n) => Custom(n)
-          }
-        "flat_unwrap" if args.length() == 1 =>
-          match compiled_expr_type(args[0], reg_types, const_vals, var_count) {
-            Flat(c) => Scalar(c)
-            other => other
-          }
-        "abs" if args.length() == 1 =>
-          compiled_expr_type(args[0], reg_types, const_vals, var_count)
-        "min_val" | "max_val" if args.length() == 2 =>
-          match
-            (
-              compiled_expr_type(args[0], reg_types, const_vals, var_count),
-              compiled_expr_type(args[1], reg_types, const_vals, var_count),
-            ) {
-            (Scalar(Int), Scalar(Int)) => Scalar(Int)
-            (Scalar(Float), Scalar(Float)) => Scalar(Float)
+      match lookup_builtin_fixed_ret(name) {
+        Some(c) => Scalar(c)
+        None =>
+          match name {
+            "flat" if args.length() == 1 =>
+              match
+                compiled_expr_type(args[0], reg_types, const_vals, var_count) {
+                Scalar(c) | Flat(c) => Flat(c)
+                TopLit => Flat(Any)
+                Custom(n) => Custom(n)
+              }
+            "flat_unwrap" if args.length() == 1 =>
+              match
+                compiled_expr_type(args[0], reg_types, const_vals, var_count) {
+                Flat(c) => Scalar(c)
+                other => other
+              }
+            "abs" if args.length() == 1 =>
+              compiled_expr_type(args[0], reg_types, const_vals, var_count)
+            "min_val" | "max_val" if args.length() == 2 =>
+              match
+                (
+                  compiled_expr_type(args[0], reg_types, const_vals, var_count),
+                  compiled_expr_type(args[1], reg_types, const_vals, var_count),
+                ) {
+                (Scalar(Int), Scalar(Int)) => Scalar(Int)
+                (Scalar(Float), Scalar(Float)) => Scalar(Float)
+                _ => Scalar(Any)
+              }
             _ => Scalar(Any)
           }
-        _ => Scalar(Any)
       }
   }
 }

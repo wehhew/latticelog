@@ -115,15 +115,21 @@ fn Engine::resolve_col_encodings(
     for i = 0; i < names.length(); i = i + 1 {
       name_to_idx[names[i]] = i
     }
-    let bad : Array[String] = []
+    let mut min_bad : String? = None
     cmap.each((k, enc) => {
       match name_to_idx.get(k) {
         Some(ci) => encs.unsafe_set(ci, enc)
-        None => bad.push(k)
+        None =>
+          match min_bad {
+            None => min_bad = Some(k)
+            Some(cur) =>
+              if k.lexical_compare(cur) < 0 {
+                min_bad = Some(k)
+              }
+          }
       }
     })
-    if bad.length() > 0 {
-      let bk = bad[0]
+    if min_bad is Some(bk) {
       let hint = match suggest_closest(bk, names) {
         Some(sug) => Some("did you mean `\{sug}`?")
         None => None
