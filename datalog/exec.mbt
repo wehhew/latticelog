@@ -118,21 +118,9 @@ fn Engine::stage_merge(
           let deriv_pid = self.alloc_rule_derivation_unchecked(
             head_rel_id, row, regs, ctx,
           )
-          if merged == cand {
-            self.proofs.dead_hint += 1
-            staged.proofs[sidx] = deriv_pid
-          } else {
-            let join_pid = self.proofs.alloc_unchecked(
-              LatticeJoin(
-                rel_id=head_rel_id,
-                key=snap_key_fixed(row, klen),
-                val=merged,
-                prev_id=prev_pid,
-                contrib_id=deriv_pid,
-              ),
-            )
-            staged.proofs[sidx] = join_pid
-          }
+          staged.proofs[sidx] = self.alloc_join_proof_unchecked(
+            head_rel_id, row, klen, merged, cand, prev_pid, deriv_pid,
+          )
         }
         staged.set_val(sidx, klen, merged)
       } else {
@@ -210,6 +198,54 @@ fn Engine::exec_intersect_dir(
       }
     }
     tid_out = fidx_out.next_tid.get(tid_out)
+  }
+}
+
+///|
+fn Engine::exec_intersect_ordered(
+  self : Engine,
+  first : IntersectSide,
+  second : IntersectSide,
+  tbl_first : Table,
+  tbl_second : Table,
+  fidx_first : FlatHashIndex,
+  fidx_second : FlatHashIndex,
+  first_ready : Bool,
+  ops : FixedArray[PlanOp],
+  next_idx : Int32,
+  regs : FixedArray[ValId],
+  ctx : EvalCtx,
+) -> Unit raise DatalogError {
+  if !first_ready {
+    fidx_first.ensure_ready(tbl_first, self.idx_budget)
+  }
+  let (head_first, len_first) = fidx_first.probe_bucket(regs, first.probe_regs)
+  if len_first == 0 {
+    return
+  }
+  if !fidx_second.is_fresh_for(tbl_second) {
+    if len_first <= 8 ||
+      len_first.to_int64() * 64L < tbl_second.len.to_int64() {
+      self.exec_intersect_dir(
+        first, second, head_first, ops, next_idx, regs, ctx,
+      )
+      return
+    }
+    fidx_second.ensure_ready(tbl_second, self.idx_budget)
+  }
+  let (head_second, len_second) = fidx_second.probe_bucket(
+    regs,
+    second.probe_regs,
+  )
+  if len_second == 0 {
+    return
+  }
+  if len_first <= len_second {
+    self.exec_intersect_dir(first, second, head_first, ops, next_idx, regs, ctx)
+  } else {
+    self.exec_intersect_dir(
+      second, first, head_second, ops, next_idx, regs, ctx,
+    )
   }
 }
 
@@ -594,101 +630,33 @@ fn Engine::exec_ops(
           tbl_a.len <= tbl_b.len
         }
         if first_a {
-          if !a_ready {
-            fidx_a.ensure_ready(tbl_a, self.idx_budget)
-          }
-          let (head_a, len_a) = fidx_a.probe_bucket(regs, side_a.probe_regs)
-          if len_a == 0 {
-            return
-          }
-          if !fidx_b.is_fresh_for(tbl_b) {
-            if len_a <= 8 || len_a.to_int64() * 64L < tbl_b.len.to_int64() {
-              self.exec_intersect_dir(
-                side_a,
-                side_b,
-                head_a,
-                ops,
-                idx + 1,
-                regs,
-                ctx,
-              )
-              return
-            }
-            fidx_b.ensure_ready(tbl_b, self.idx_budget)
-          }
-          let (head_b, len_b) = fidx_b.probe_bucket(regs, side_b.probe_regs)
-          if len_b == 0 {
-            return
-          }
-          if len_a <= len_b {
-            self.exec_intersect_dir(
-              side_a,
-              side_b,
-              head_a,
-              ops,
-              idx + 1,
-              regs,
-              ctx,
-            )
-          } else {
-            self.exec_intersect_dir(
-              side_b,
-              side_a,
-              head_b,
-              ops,
-              idx + 1,
-              regs,
-              ctx,
-            )
-          }
+          self.exec_intersect_ordered(
+            side_a,
+            side_b,
+            tbl_a,
+            tbl_b,
+            fidx_a,
+            fidx_b,
+            a_ready,
+            ops,
+            idx + 1,
+            regs,
+            ctx,
+          )
         } else {
-          if !b_ready {
-            fidx_b.ensure_ready(tbl_b, self.idx_budget)
-          }
-          let (head_b, len_b) = fidx_b.probe_bucket(regs, side_b.probe_regs)
-          if len_b == 0 {
-            return
-          }
-          if !fidx_a.is_fresh_for(tbl_a) {
-            if len_b <= 8 || len_b.to_int64() * 64L < tbl_a.len.to_int64() {
-              self.exec_intersect_dir(
-                side_b,
-                side_a,
-                head_b,
-                ops,
-                idx + 1,
-                regs,
-                ctx,
-              )
-              return
-            }
-            fidx_a.ensure_ready(tbl_a, self.idx_budget)
-          }
-          let (head_a, len_a) = fidx_a.probe_bucket(regs, side_a.probe_regs)
-          if len_a == 0 {
-            return
-          }
-          if len_b <= len_a {
-            self.exec_intersect_dir(
-              side_b,
-              side_a,
-              head_b,
-              ops,
-              idx + 1,
-              regs,
-              ctx,
-            )
-          } else {
-            self.exec_intersect_dir(
-              side_a,
-              side_b,
-              head_a,
-              ops,
-              idx + 1,
-              regs,
-              ctx,
-            )
-          }
+          self.exec_intersect_ordered(
+            side_b,
+            side_a,
+            tbl_b,
+            tbl_a,
+            fidx_b,
+            fidx_a,
+            b_ready,
+            ops,
+            idx + 1,
+            regs,
+            ctx,
+          )
         }
         return
       }
@@ -883,88 +851,7 @@ fn Engine::clear_and_reseed_stratum(
         seeded_any = true
       }
       for row in edb.entries {
-        match tbl.lat_kind {
-          None =>
-            if tbl.pk_lookup_vals(row) < 0 {
-              if self.total_facts + 1 > self.config.max_facts {
-                raise DatalogError::resource_limit(
-                  "max_facts",
-                  self.config.max_facts,
-                )
-              }
-              let pid = if tbl.has_proofs {
-                self.ensure_proof_capacity(1, None)
-                self.alloc_edb_proof_unchecked(
-                  rid,
-                  row,
-                  tbl.key_arity,
-                  false,
-                  ep,
-                )
-              } else {
-                -1
-              }
-              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
-              self.total_facts += 1
-            }
-          Some(lk) => {
-            let klen = tbl.key_arity
-            let existing_tid = tbl.pk_lookup_vals(row)
-            if existing_tid < 0 {
-              if self.total_facts + 1 > self.config.max_facts {
-                raise DatalogError::resource_limit(
-                  "max_facts",
-                  self.config.max_facts,
-                )
-              }
-              let pid = if tbl.has_proofs {
-                self.ensure_proof_capacity(1, None)
-                self.alloc_edb_proof_unchecked(rid, row, klen, true, ep)
-              } else {
-                -1
-              }
-              ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
-              self.total_facts += 1
-            } else {
-              let old_v = tbl.cols.unsafe_get(klen).get(existing_tid)
-              let cand = row.unsafe_get(klen)
-              let merged = lattice_join_vid(
-                lk,
-                old_v,
-                cand,
-                self.vt,
-                self.custom_lattices,
-              )
-              if merged != old_v {
-                let new_pid = if tbl.has_proofs {
-                  let need = if merged == cand { 1 } else { 2 }
-                  self.ensure_proof_capacity(need, None)
-                  let old_pid = tbl.proofs.get(existing_tid)
-                  let edb_pid = self.alloc_edb_proof_unchecked(
-                    rid, row, klen, true, ep,
-                  )
-                  if merged == cand {
-                    self.proofs.dead_hint += 1
-                    edb_pid
-                  } else {
-                    self.proofs.alloc_unchecked(
-                      LatticeJoin(
-                        rel_id=rid,
-                        key=snap_key_fixed(row, klen),
-                        val=merged,
-                        prev_id=old_pid,
-                        contrib_id=edb_pid,
-                      ),
-                    )
-                  }
-                } else {
-                  -1
-                }
-                tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
-              }
-            }
-          }
-        }
+        ignore(self.insert_or_join_live_edb_row(rid, row, ep))
       }
     }
   }
@@ -1115,18 +1002,15 @@ fn Engine::commit_staged_round(
                       threshold_k=self.config.widen_delay,
                     ),
                   )
-                } else if joined == cand {
-                  self.proofs.dead_hint += 1
-                  cand_pid
                 } else {
-                  self.proofs.alloc_unchecked(
-                    LatticeJoin(
-                      rel_id=tbl.id,
-                      key=snap_key_slice(row, klen),
-                      val=joined,
-                      prev_id=old_pid,
-                      contrib_id=cand_pid,
-                    ),
+                  self.alloc_join_proof_unchecked(
+                    tbl.id,
+                    row,
+                    klen,
+                    joined,
+                    cand,
+                    old_pid,
+                    cand_pid,
                   )
                 }
               } else {
@@ -1139,8 +1023,7 @@ fn Engine::commit_staged_round(
               tbl.delta_epoch = round_ep
               changed = true
             } else if tbl.has_proofs {
-              st.proofs[ri] = -1
-              self.proofs.dead_hint += 1
+              self.mark_staged_dead_proof(st, ri)
             }
           }
         }
@@ -1154,6 +1037,35 @@ fn Engine::commit_staged_round(
     self.compact_proofs(None)
   }
   (changed, round_ep, round_widened)
+}
+
+///|
+fn Engine::setup_eval_ctx(
+  self : Engine,
+  windows : BranchWindows,
+  rule : CompiledRule,
+  agg_caches : Array[LazyGroupCache],
+  staged_by_rel : Array[StagedTable?],
+  staged_list : Array[StagedTable],
+  dedup_sets : Array[DedupSet],
+  isolated_rhs : Bool,
+  staged_novel : Int32,
+) -> EvalCtx {
+  let head_width = self.tables[rule.head_rel_id].cols.length()
+  {
+    windows,
+    rule,
+    agg_caches,
+    staged_by_rel,
+    staged_list,
+    matched_tids: FixedArray::make(rule.pos_count, -1),
+    agg_counts: FixedArray::make(rule.agg_count, 0),
+    row_buf: FixedArray::make(head_width, val_bottom),
+    enable_provenance: self.config.enable_provenance,
+    isolated_rhs,
+    dedup_sets,
+    staged_novel,
+  }
 }
 
 ///|
@@ -1283,21 +1195,16 @@ fn Engine::run_stratum(
     for ri = 0; ri < rule_ids.length(); ri = ri + 1 {
       let rule = cp.rules[rule_ids[ri]]
       let regs = rule_frames[ri]
-      let head_width = self.tables[rule.head_rel_id].cols.length()
-      let ctx : EvalCtx = {
+      let ctx = self.setup_eval_ctx(
         windows,
         rule,
         agg_caches,
         staged_by_rel,
         staged_list,
-        matched_tids: FixedArray::make(rule.pos_count, -1),
-        agg_counts: FixedArray::make(rule.agg_count, 0),
-        row_buf: FixedArray::make(head_width, val_bottom),
-        enable_provenance: self.config.enable_provenance,
-        isolated_rhs: false,
-        dedup_sets: empty_dedups,
-        staged_novel: staged_novel_round,
-      }
+        empty_dedups,
+        false,
+        staged_novel_round,
+      )
       if rule.pos_count == 0 {
         if round_no == 1 && !self.strata[s].initialized {
           self.exec_ops(rule.branches.unsafe_get(0).ops, 0, regs, ctx)
@@ -1378,21 +1285,16 @@ fn Engine::run_stratum(
             continue
           }
           let regs = rule_frames[ri]
-          let head_width = self.tables[rule.head_rel_id].cols.length()
-          let ctx : EvalCtx = {
-            windows: narrow_windows,
+          let ctx = self.setup_eval_ctx(
+            narrow_windows,
             rule,
             agg_caches,
-            staged_by_rel: rhs_by_rel,
-            staged_list: rhs_list,
-            matched_tids: FixedArray::make(rule.pos_count, -1),
-            agg_counts: FixedArray::make(rule.agg_count, 0),
-            row_buf: FixedArray::make(head_width, val_bottom),
-            enable_provenance: self.config.enable_provenance,
-            isolated_rhs: true,
-            dedup_sets: empty_dedups,
-            staged_novel: 0,
-          }
+            rhs_by_rel,
+            rhs_list,
+            empty_dedups,
+            true,
+            0,
+          )
           let br0 = rule.branches.unsafe_get(0)
           if rule.pos_count == 0 {
             self.exec_ops(br0.ops, 0, regs, ctx)

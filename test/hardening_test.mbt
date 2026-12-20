@@ -475,3 +475,167 @@ test "Wave 2 deterministic unknown JSON keys, flat_mul type guard, and NegAtom h
   }
   assert_true(neg_lat_hint.contains("use `_` to test key absence (`not B(...; _)`)"))
 }
+
+///|
+test "Wave 3 hardening: 20-round incremental provenance GC zero-leak" {
+  // Tight max_proof_nodes forces repeated Mark-and-Compact GC cycles across 20 rounds.
+  let cfg = @latticelog.EngineConfig::new(
+    enable_provenance=true,
+    max_proof_nodes=120,
+    widen_delay=2,
+    narrow_iterations=3,
+  )
+  let eng = @latticelog.Engine::new(config=cfg)
+  eng.load_program(
+    (
+      #|rel Edge(u: Int, v: Int, w: Int).
+      #|lat Dist(u: Int, v: Int; c: Min<Int>).
+      #|lat Tags(k: Int; s: SetUnion).
+      #|lat Bound(k: Int; iv: Interval).
+      #|Dist(u, v; w) :- Edge(u, v, w).
+      #|Dist(u, z; d + w) :- Dist(u, v; d), Edge(v, z, w).
+      #|Tags(u; set[v]) :- Edge(u, v, _).
+      #|Tags(u; s) :- Edge(u, v, _), Tags(v; s).
+      #|Bound(0; iv(0, 0)) :- Edge(0, _, _).
+      #|Bound(0; iv_add(iv_meet(iv, iv_le(10)), iv(1, 1))) :- Bound(0; iv).
+    ),
+  )
+  ignore(eng.add_fact("Edge", [Int(0L), Int(1L), Int(10L)]))
+  ignore(eng.add_fact("Edge", [Int(1L), Int(2L), Int(10L)]))
+  ignore(eng.add_fact("Edge", [Int(2L), Int(3L), Int(10L)]))
+  ignore(eng.run())
+  let mut max_proof_seen = 0
+  let mut first_facts = -1
+  for round = 0; round < 20; round = round + 1 {
+    let w = 25L - round.to_int64()
+    ignore(eng.add_fact("Edge", [Int(0L), Int(3L), Int(w)]))
+    ignore(eng.add_fact("Tags", [Int(0L), Set([Int(100L + round.to_int64())])]))
+    ignore(eng.run())
+    let dag_dist = eng.explain("Dist", [Int(0L), Int(3L)])
+    assert_true(dag_dist is Some(_))
+    let dag_tags = eng.explain("Tags", [Int(0L)])
+    assert_true(dag_tags is Some(_))
+    let dag_bound = eng.explain("Bound", [Int(0L)])
+    assert_true(dag_bound is Some(_))
+    assert_true(
+      eng.retract("Edge", [Int(0L), Int(3L), Int(w)]),
+    )
+    assert_true(
+      eng.retract("Tags", [Int(0L), Set([Int(100L + round.to_int64())])]),
+    )
+    let st = eng.run()
+    let pn = st.proof_nodes()
+    assert_true(pn <= 120)
+    if first_facts < 0 {
+      first_facts = st.total_facts()
+    } else {
+      assert_eq(st.total_facts(), first_facts)
+    }
+    if pn > max_proof_seen {
+      max_proof_seen = pn
+    }
+    let after_dist = eng.explain("Dist", [Int(0L), Int(3L)])
+    assert_true(after_dist is Some(_))
+    assert_eq(
+      eng.query("Dist"),
+      [
+        [Int(0L), Int(1L), Int(10L)],
+        [Int(0L), Int(2L), Int(20L)],
+        [Int(0L), Int(3L), Int(30L)],
+        [Int(1L), Int(2L), Int(10L)],
+        [Int(1L), Int(3L), Int(20L)],
+        [Int(2L), Int(3L), Int(10L)],
+      ],
+    )
+  }
+  assert_true(max_proof_seen <= 120)
+}
+
+///|
+test "Wave 3 hardening: enable_provenance true vs false equivalence across intersect, joins, widen, narrow, and reseed" {
+  let prog =
+    #|rel Hub(x: Int).
+    #|rel A(x: Int, y: Int).
+    #|rel B(y: Int, z: Int).
+    #|rel C(x: Int, z: Int).
+    #|rel Tri(x: Int, y: Int, z: Int).
+    #|lat Bag(k: Str; s: SetUnion).
+    #|lat Loop(k: Int; iv: Interval).
+    #|Hub(1). Hub(2).
+    #|A(1, 10). A(1, 20). A(1, 30). A(2, 20). A(2, 40).
+    #|B(10, 100). B(20, 100). B(20, 200). B(40, 200).
+    #|C(1, 100). C(2, 200).
+    #|Tri(x, y, z) :- Hub(x), A(x, y), B(y, z), C(x, z).
+    #|Bag("k"; set[1]). Bag("k"; set[2]).
+    #|Bag("out"; s) :- Bag("k"; s).
+    #|Bag("out"; set[x]) :- Tri(x, _, _).
+    #|Loop(0; iv(0, 0)).
+    #|Loop(0; iv_add(iv_meet(iv, iv_le(10)), iv(1, 1))) :- Loop(0; iv).
+  let eng_on = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=true,
+      widen_delay=2,
+      narrow_iterations=4,
+    ),
+  )
+  let eng_off = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=false,
+      widen_delay=2,
+      narrow_iterations=4,
+    ),
+  )
+  eng_on.load_program(prog)
+  eng_off.load_program(prog)
+  ignore(eng_on.run())
+  ignore(eng_off.run())
+  for rel in ["Tri", "Bag", "Loop"] {
+    assert_eq(eng_on.query(rel), eng_off.query(rel))
+  }
+  let off_err = try {
+    ignore(eng_off.explain("Bag", [Str("out")]))
+    None
+  } catch {
+    e => Some(e.kind())
+  }
+  assert_eq(off_err, Some(ProvenanceDisabled))
+  let bag_dag = eng_on.explain("Bag", [Str("out")]).unwrap().stringify()
+  assert_true(bag_dag.contains("\"LatticeJoin\""))
+  let loop_dag = eng_on.explain("Loop", [Int(0L)]).unwrap().stringify()
+  assert_true(loop_dag.contains("\"Widened\""))
+  assert_true(loop_dag.contains("\"Narrowed\""))
+
+  // Phase 2: incremental add_fact + JSON batch ingest (`FactBatchStager`)
+  let bag_json =
+    #|[{"k":"k","s":[3,4]},{"k":"k","s":[4,5]}]
+  let a_json =
+    #|[{"x":2,"y":30}]
+  let b_json =
+    #|[{"y":30,"z":200}]
+  ignore(eng_on.add_fact("Bag", [Str("k"), Set([Int(6L)])]))
+  ignore(eng_off.add_fact("Bag", [Str("k"), Set([Int(6L)])]))
+  ignore(eng_on.load_json_str_rows("Bag", bag_json))
+  ignore(eng_off.load_json_str_rows("Bag", bag_json))
+  ignore(eng_on.load_json_str_rows("A", a_json))
+  ignore(eng_off.load_json_str_rows("A", a_json))
+  ignore(eng_on.load_json_str_rows("B", b_json))
+  ignore(eng_off.load_json_str_rows("B", b_json))
+  ignore(eng_on.run())
+  ignore(eng_off.run())
+  for rel in ["Tri", "Bag", "Loop"] {
+    assert_eq(eng_on.query(rel), eng_off.query(rel))
+  }
+
+  // Phase 3: retract + clear_and_reseed_stratum
+  assert_true(eng_on.retract("Bag", [Str("k"), Set([Int(6L)])]))
+  assert_true(eng_off.retract("Bag", [Str("k"), Set([Int(6L)])]))
+  assert_true(eng_on.retract("A", [Int(2L), Int(30L)]))
+  assert_true(eng_off.retract("A", [Int(2L), Int(30L)]))
+  ignore(eng_on.run())
+  ignore(eng_off.run())
+  for rel in ["Tri", "Bag", "Loop"] {
+    assert_eq(eng_on.query(rel), eng_off.query(rel))
+  }
+  assert_true(eng_on.explain("Bag", [Str("out")]) is Some(_))
+  assert_true(eng_on.explain("Tri", [Int(1L), Int(10L), Int(100L)]) is Some(_))
+}
