@@ -555,6 +555,91 @@ class TestProofDagVerifierCatchesMutations(unittest.TestCase):
         )
         self.assertTrue(any("failed to decode tuple" in e for e in errs_mal), errs_mal)
 
+    def test_int128_agg_sum_intermediate_overflow_cancel_oracle_and_proof_dag(
+        self,
+    ) -> None:
+        prog = ld.LatticeProgramIR(
+            name="int128_agg_sum_cancel",
+            decls=(
+                ld.Decl("Grp", (("g", "Str"),), is_output=False),
+                ld.Decl("Big", (("g", "Str"), ("k", "Int"), ("v", "Int")), is_output=False),
+                ld.Decl("ExactSum", (("g", "Str"), ("s", "Int")), is_output=True),
+            ),
+            facts=(
+                ld.Fact("Grp", ("minmax4",)),
+                ld.Fact("Grp", ("max_cancel",)),
+                ld.Fact("Big", ("minmax4", 1, ld.INT64_MIN)),
+                ld.Fact("Big", ("minmax4", 2, ld.INT64_MIN)),
+                ld.Fact("Big", ("minmax4", 3, ld.INT64_MAX)),
+                ld.Fact("Big", ("minmax4", 4, ld.INT64_MAX)),
+                ld.Fact("Big", ("max_cancel", 1, ld.INT64_MAX)),
+                ld.Fact("Big", ("max_cancel", 2, 1)),
+                ld.Fact("Big", ("max_cancel", 3, -1)),
+            ),
+            rules=(
+                ld.Rule(
+                    "ExactSum",
+                    (ld.VarExpr("g"), ld.VarExpr("s")),
+                    None,
+                    (
+                        ld.PosAtom("Grp", (ld.VarTerm("g"),)),
+                        ld.AggBind(
+                            "s",
+                            "sum",
+                            "v0",
+                            "Big",
+                            (ld.VarTerm("g"), ld.VarTerm("k0"), ld.VarTerm("v0")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        oracle = ld.eval_program_python(prog)
+        self.assertEqual(
+            set(oracle.tables["ExactSum"].keys()),
+            {
+                (("Str", "minmax4"), ("Int", -2)),
+                (("Str", "max_cancel"), ("Int", ld.INT64_MAX)),
+            },
+        )
+        for grp_name, expected_cnt, expected_sum in (
+            ("minmax4", 4, -2),
+            ("max_cancel", 3, ld.INT64_MAX),
+        ):
+            dag = {
+                "version": 1,
+                "root": 1,
+                "nodes": {
+                    "0": {"type": "EdbFact", "rel": "Grp", "key": [grp_name], "epoch": 1},
+                    "1": {
+                        "type": "RuleDerivation",
+                        "rule_id": 0,
+                        "rule_name": "r",
+                        "head": {"rel": "ExactSum", "key": [grp_name, str(expected_sum)]},
+                        "premises": [0],
+                        "negations": [],
+                        "aggregates": [
+                            {
+                                "op": "sum",
+                                "rel": "Big",
+                                "group_key": [grp_name],
+                                "matched_count": expected_cnt,
+                                "result": str(expected_sum),
+                            }
+                        ],
+                    },
+                },
+            }
+            _, errs = ld.verify_proof_dag(
+                dag,
+                "ExactSum",
+                (("Str", grp_name), ("Int", expected_sum)),
+                None,
+                prog,
+                oracle,
+            )
+            self.assertEqual(errs, [], f"unexpected errors for {grp_name}: {errs}")
+
 
 if __name__ == "__main__":
     unittest.main()
