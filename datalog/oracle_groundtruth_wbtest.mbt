@@ -823,9 +823,9 @@ test "Layer 5 golden snapshots: 8 canonical semantic showcases" {
     #|T("x"; thresh_iv(0, 4)).
     #|T("x"; thresh_add(v, 4)) :- T("x"; v).
   let g8_env = empty_check_env()
-  g8_env.custom_lattices["ThreshIv"] = true
-  g8_env.custom_fns["thresh_iv"] = (2, false)
-  g8_env.custom_fns["thresh_add"] = (2, true)
+  g8_env.add_lattice("ThreshIv")
+  g8_env.add_fn("thresh_iv", 2, false)
+  g8_env.add_fn("thresh_add", 2, true)
   ignore(check_program(parse_program(g8_src), [], [], g8_env))
   g8.load_program(g8_src)
   ignore(g8.run())

@@ -139,8 +139,8 @@ test "semantic_compare uses lexical string order (not shortlex)" {
   let vt = new_val_table()
   let z = vt.intern_str("z")
   let aa = vt.intern_str("aa")
-  assert_true(vt.semantic_compare_memo(aa, z, Map([])) < 0)
-  assert_true(vt.semantic_compare_memo(z, aa, Map([])) > 0)
+  assert_true(vt.semantic_compare_memo(aa, z, SetSortMemo::new()) < 0)
+  assert_true(vt.semantic_compare_memo(z, aa, SetSortMemo::new()) > 0)
 }
 
 ///|
@@ -186,7 +186,7 @@ test "DatalogError format_diagnostic renders line, caret, and hint" {
 test "Audit P1 #3 & P2 whitebox: custom bool filter disambiguation and \\u surrogate pair" {
   // Custom registered boolean function works directly as a filter in rule body
   let env = empty_check_env()
-  env.custom_fns["is_valid"] = (1, false)
+  env.add_fn("is_valid", 1, false)
   let ast = parse_program(
     "rel Input(x: Str). rel Good(x: Str). Good(x) :- Input(x), is_valid(x).",
   )
@@ -285,7 +285,7 @@ test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64,
   let s_b = vt.intern_set([vt.intern_str("c")])
   let outer1 = vt.intern_set([s_b, s_a])
   let outer2 = vt.intern_set([s_a, s_b])
-  assert_eq(vt.semantic_compare_memo(outer1, outer2, Map([])), 0)
+  assert_eq(vt.semantic_compare_memo(outer1, outer2, SetSortMemo::new()), 0)
 
   // 6. format_diagnostic tab/non-BMP/multiline alignment & EngineAborted wording
   let src = "\t😀 bad\nline2"
@@ -305,7 +305,7 @@ test "Phase A whitebox: val_interval_top, Interval ops, checked_double_to_int64,
     "rel N(x: Int). rel E(a: Int, b: Int). rel O(x: Int, n: Int). O(x, n) :- N(x), let y = x + 1, let n = agg count() over E(y, _).",
   )
   let checked = check_program(ast, [], [], empty_check_env())
-  assert_eq(checked.agg_group_by[(0, 2)], ["y"])
+  assert_eq(checked.get_agg_meta(0, 2).1, ["y"])
 }
 
 ///|
@@ -322,14 +322,14 @@ test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_sam
     ),
   )
   let chain_checked = check_program(chain_ast, [], [], empty_check_env())
-  assert_eq(chain_checked.agg_group_by[(0, 1)], ["x"])
-  assert_eq(chain_checked.agg_group_by[(0, 2)], ["n"])
-  assert_eq(chain_checked.agg_group_by[(1, 1)], ["x"])
-  assert_eq(chain_checked.agg_group_by[(1, 3)], ["y"])
+  assert_eq(chain_checked.get_agg_meta(0, 1).1, ["x"])
+  assert_eq(chain_checked.get_agg_meta(0, 2).1, ["n"])
+  assert_eq(chain_checked.get_agg_meta(1, 1).1, ["x"])
+  assert_eq(chain_checked.get_agg_meta(1, 3).1, ["y"])
 
   // 2. P2 #1: relation/lattice name colliding with custom registered fn -> DuplicateDeclaration
   let env = empty_check_env()
-  env.custom_fns["my_fn"] = (1, false)
+  env.add_fn("my_fn", 1, false)
   let err_rel_fn = try {
     ignore(check_program(parse_program("rel my_fn(x: Int)."), [], [], env))
     None
@@ -457,4 +457,182 @@ test "Contract audit whitebox: concat_str zero-alloc cache hit, IntervalEmpty fo
   let s_out = checked.rel_stratum[checked.name_to_id["Out"]]
   assert_true(s_f != s_out)
   assert_eq(checked.stratum_edges[s_f], [(s_out, true)])
+}
+
+///|
+test "Wave 1 slim-wasm-generics whitebox: sort_valids_u32, SetSortMemo, str_split_set compaction, registries, and sort_strings_lex" {
+  // 1. sort_valids_u32 & sort_dedup_valids_inplace: unsigned UInt32 ordering (high bit set!) across insertion & heap paths
+  let empty_ids : Array[ValId] = []
+  sort_dedup_valids_inplace(empty_ids)
+  assert_eq(empty_ids.length(), 0)
+
+  let single_ids : Array[ValId] = [ValId(0x8000_0000U)]
+  sort_dedup_valids_inplace(single_ids)
+  assert_true(single_ids == [ValId(0x8000_0000U)])
+
+  // Boundary <= 16 (insertion sort) with high-bit UInt32 values & duplicates
+  let small_ids : Array[ValId] = [
+    ValId(0xFFFF_FFFFU),
+    ValId(0x0000_0000U),
+    ValId(0x8000_0000U),
+    ValId(0x7FFF_FFFFU),
+    ValId(0x8000_0001U),
+    ValId(0x8000_0000U),
+    ValId(0x0000_0001U),
+    ValId(0xFFFF_FFFFU),
+  ]
+  sort_dedup_valids_inplace(small_ids)
+  assert_true(
+    small_ids ==
+    [
+      ValId(0x0000_0000U),
+      ValId(0x0000_0001U),
+      ValId(0x7FFF_FFFFU),
+      ValId(0x8000_0000U),
+      ValId(0x8000_0001U),
+      ValId(0xFFFF_FFFFU),
+    ],
+  )
+
+  // Boundary > 16 (heapsort) with 100 scrambled values spanning low & high UInt32 halves + dups
+  let large_ids : Array[ValId] = []
+  for i = 0; i < 64; i = i + 1 {
+    let lo_v = (63 - i).reinterpret_as_uint()
+    let hi_v = 0x8000_0000U + ((i * 37) % 64).reinterpret_as_uint()
+    large_ids.push(ValId(hi_v))
+    large_ids.push(ValId(lo_v))
+    if i % 5 == 0 {
+      large_ids.push(ValId(hi_v))
+      large_ids.push(ValId(lo_v))
+    }
+  }
+  sort_dedup_valids_inplace(large_ids)
+  assert_eq(large_ids.length(), 128)
+  for i = 0; i < 64; i = i + 1 {
+    assert_eq(large_ids[i].0, i.reinterpret_as_uint())
+    assert_eq(large_ids[64 + i].0, 0x8000_0000U + i.reinterpret_as_uint())
+  }
+
+  // 2. SetSortMemo: empty get, multi-resize growth (>50% load), and in-place overwrite
+  let memo = SetSortMemo::new()
+  assert_true(memo.get(0) is None)
+  assert_eq(memo.slots.length(), 0)
+  for k = 0; k < 40; k = k + 1 {
+    memo.set(k * 7 + 3, [ValId(k.reinterpret_as_uint())])
+  }
+  assert_eq(memo.keys.length(), 40)
+  assert_true(memo.slots.length() >= 128)
+  for k = 0; k < 40; k = k + 1 {
+    assert_true(memo.get(k * 7 + 3) == Some([ValId(k.reinterpret_as_uint())]))
+  }
+  assert_true(memo.get(99999) is None)
+  // In-place overwrite must not grow keys array
+  memo.set(10, [ValId(777U), ValId(888U)])
+  assert_eq(memo.keys.length(), 40)
+  assert_true(memo.get(10) == Some([ValId(777U), ValId(888U)]))
+
+  // 3. str_split_set amortized compaction (> 256 parts, heavy duplicates + unique growth + empty sep)
+  let vt = new_val_table()
+  let dup_buf = StringBuilder()
+  for i = 0; i < 600; i = i + 1 {
+    if i > 0 {
+      dup_buf.write_char(',')
+    }
+    dup_buf.write_string(if i % 2 == 0 { "a" } else { "b" })
+  }
+  let dup_set = vt.str_split_set(
+    vt.intern_str(dup_buf.to_string()),
+    vt.intern_str(","),
+  )
+  assert_eq(vt.materialize(dup_set), Set([Str("a"), Str("b")]))
+
+  let uniq_buf = StringBuilder()
+  for i = 0; i < 320; i = i + 1 {
+    if i > 0 {
+      uniq_buf.write_char(',')
+    }
+    uniq_buf.write_string("k")
+    uniq_buf.write_string(i.to_string())
+  }
+  let uniq_set = vt.str_split_set(
+    vt.intern_str(uniq_buf.to_string()),
+    vt.intern_str(","),
+  )
+  match vt.materialize(uniq_set) {
+    Set(xs) => assert_eq(xs.length(), 320)
+    _ => fail("expected Set of 320 unique parts")
+  }
+
+  let char_buf = StringBuilder()
+  for _i = 0; _i < 200; _i = _i + 1 {
+    char_buf.write_string("ab")
+  }
+  let char_set = vt.str_split_set(
+    vt.intern_str(char_buf.to_string()),
+    vt.intern_str(""),
+  )
+  assert_eq(vt.materialize(char_set), Set([Str("a"), Str("b")]))
+
+  // 4. sort_strings_lex lexical ordering
+  assert_eq(sort_strings_lex([]), [])
+  assert_eq(sort_strings_lex(["only"]), ["only"])
+  assert_eq(
+    sort_strings_lex(["z", "aa", "", "ab", "a", "aa"]),
+    ["", "a", "aa", "aa", "ab", "z"],
+  )
+
+  // 5. CustomLatticeRegistry / CustomFnRegistry overwrite & clone deep-copy isolation
+  let lreg = CustomLatticeRegistry::new()
+  lreg.set("L1", LatticeOps::new(join=(a, _) => a))
+  lreg.set("L1", LatticeOps::new(join=(_, b) => b))
+  assert_eq(lreg.ops.length(), 1)
+  let lreg2 = lreg.clone()
+  lreg2.set("L2", LatticeOps::new(join=(a, _) => a))
+  assert_false(lreg.contains("L2"))
+  assert_true(lreg2.contains("L2"))
+
+  let freg = CustomFnRegistry::new()
+  freg.set("f1", 1, false, _ => Int(1L))
+  freg.set("f1", 2, true, _ => Int(2L))
+  assert_eq(freg.entries.length(), 1)
+  assert_eq(freg.get("f1").unwrap().arity, 2)
+  assert_true(freg.get("f1").unwrap().is_monotone)
+  let freg2 = freg.clone()
+  freg2.set("f2", 0, true, _ => Int(0L))
+  assert_false(freg.contains("f2"))
+  assert_true(freg2.contains("f2"))
+
+  // 6. IndexRegistry linear dedup & track_counts upgrade
+  let sch : RelSchema = {
+    name: "R",
+    id: 0,
+    key_cols: [("a", Int), ("b", Int), ("c", Int)],
+    lattice: None,
+  }
+  let ireg = new_index_registry(1)
+  let i0 = ireg.register(sch, [2, 0, 2], false, track_counts=false)
+  let i1 = ireg.register(sch, [0, 2], false, track_counts=true)
+  let i2 = ireg.register(sch, [1], false, track_counts=false)
+  assert_eq(i0, 0)
+  assert_eq(i1, 0)
+  assert_eq(i2, 1)
+  assert_true(ireg.per_rel[0][0].track_counts)
+  assert_false(ireg.per_rel[0][1].track_counts)
+
+  // 7. Provenance bitmap reuse across multiple LatticeJoin nodes + binary search lookup_local
+  let eng = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  eng.load_program(
+    (
+      #|lat A(k: Str; v: SetUnion).
+      #|lat B(k: Str; v: SetUnion).
+      #|A("x"; set[1]). A("x"; set[2]). A("x"; set[3]).
+      #|B("y"; set[10]). B("y"; set[20]).
+      #|B("y"; v) :- A("x"; v).
+    ),
+  )
+  ignore(eng.run())
+  let dag = eng.explain("B", [Str("y")])
+  let dag_str = dag.unwrap().stringify()
+  assert_true(dag_str.contains("\"LatticeJoin\""))
+  assert_true(dag_str.contains("\"RuleDerivation\""))
 }
