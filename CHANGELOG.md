@@ -5,6 +5,16 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ---
 
+## [0.2.2] - 2026-12-21
+
+> **100% API Backward-Compatible Patch Release** — **0 API Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.
+
+### License
+
+- Reverted the repository license from `MITNC-1.0` (`LicenseRef-MITNC-1.0`) back to **`Apache-2.0`** (effective in `v0.2.2`; the previously published `v0.2.1` release remains under `MITNC-1.0`, and `v0.1.0`/`v0.2.0` remain under `Apache-2.0`). Restored `LICENSE` and `datalog/LICENSE` to Apache License 2.0, removed `editors/vscode/LICENSE`, updated all `moon.mod` manifests and `editors/vscode/package.json` to `Apache-2.0`, and synced bilingual documentation and tests.
+
+---
+
 ## [0.2.1] - 2026-12-20
 
 > **100% API Backward-Compatible Patch Release** — **0 API Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.

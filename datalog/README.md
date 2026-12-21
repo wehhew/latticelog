@@ -305,4 +305,4 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 
 ## License
 
-MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`) — MIT-style permissive terms for everyone except Anthropic, PBC (see [`LICENSE`](LICENSE) and [`the-shop/mitnc`](https://github.com/the-shop/mitnc)).
+Apache License 2.0 (see [`LICENSE`](LICENSE)).
