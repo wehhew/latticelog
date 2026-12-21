@@ -2,7 +2,7 @@ name = "wehhew/souffle_diff"
 
 version = "0.2.1"
 
-license = "LicenseRef-MITNC-1.0"
+license = "Apache-2.0"
 
 description = "Isolated cross-engine differential evaluation bridge for wehhew/latticelog vs 64-bit Souffle."
 

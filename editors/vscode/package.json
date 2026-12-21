@@ -4,7 +4,7 @@
   "description": "Zero-dependency TextMate syntax highlighting for wehhew/latticelog (.llog, .latticelog, .dl) Lattice Datalog programs.",
   "version": "0.2.1",
   "publisher": "wehhew",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/wehhew/latticelog"

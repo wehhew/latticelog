@@ -2,7 +2,7 @@ name = "wehhew/ci_audit"
 
 version = "0.2.1"
 
-license = "LicenseRef-MITNC-1.0"
+license = "Apache-2.0"
 
 description = "Zero-dependency Dogfooding CI self-audit gate powered by wehhew/latticelog."
 

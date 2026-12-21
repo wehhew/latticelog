@@ -49,6 +49,6 @@ python3 scripts/check_repo_hygiene.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-## 4. 授权协议
+## 4. 开源协议
 
-参与贡献即表示你同意所提交的内容按照 **MIT + NO CLAUDE License（`MITNC-1.0` / `LicenseRef-MITNC-1.0`）** 协议授权（详见 [`LICENSE`](https://github.com/wehhew/latticelog/blob/main/LICENSE)）。
+参与贡献即表示你同意所提交的内容按照 **Apache License 2.0** 协议授权开源（详见 [`LICENSE`](https://github.com/wehhew/latticelog/blob/main/LICENSE)）。
