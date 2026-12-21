@@ -14,5 +14,5 @@ Zero-dependency static TextMate grammar for [`wehhew/latticelog`](https://github
 
 Copy or symlink `editors/vscode/` into your VS Code extensions folder and reload VS Code:
 
-- **Linux / macOS**: `~/.vscode/extensions/wehhew.latticelog-vscode-0.2.1`
-- **Windows (PowerShell)**: `%USERPROFILE%\.vscode\extensions\wehhew.latticelog-vscode-0.2.1`
+- **Linux / macOS**: `~/.vscode/extensions/wehhew.latticelog-vscode-0.2.2`
+- **Windows (PowerShell)**: `%USERPROFILE%\.vscode\extensions\wehhew.latticelog-vscode-0.2.2`
