@@ -9,7 +9,7 @@
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
 
-See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 51-builtin tables, [`datalog/lattice/README.md`](datalog/lattice/README.md) for the standalone math lattices, and [`CHANGELOG.md`](CHANGELOG.md) for the `v0.2.1` release notes and `v0.2.0` migration guide. Full Chinese guides live in [`docs/zh/`](docs/zh/01-getting-started.md) and on the [bilingual GitHub Pages site](https://wehhew.github.io/latticelog/).
+See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 51-builtin tables, [`datalog/lattice/README.md`](datalog/lattice/README.md) for the standalone math lattices, and [`CHANGELOG.md`](CHANGELOG.md) for the `v0.2.2` release notes and `v0.2.0` migration guide. Full Chinese guides live in [`docs/zh/`](docs/zh/01-getting-started.md) and on the [bilingual GitHub Pages site](https://wehhew.github.io/latticelog/).
 
 ## Documentation Map
 
@@ -25,9 +25,9 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 
 ---
 
-## Release `v0.2.1` Highlights & Milestone Status
+## Release `v0.2.2` Highlights & Milestone Status
 
-> **`v0.2.1` is 100% backward-compatible with `v0.2.0`** (**0 breaking changes**, **0-byte `.mbti` diff**).
+> **`v0.2.2` is 100% API backward-compatible with `v0.2.0` and `v0.2.1`** (**0 API breaking changes**, **0-byte `.mbti` diff**), restoring the repository and package license to **`Apache-2.0`**.
 >
 > **Migrating from `v0.1.x`?** (introduced in `v0.2.0`, see [`CHANGELOG.md`](CHANGELOG.md)): 5 evolving public enums — **`AggOp`**, **`ColType`**, **`LatticeKind`**, **`ShredStep`**, and **`ShredExpr`** (matching `ErrorKind`) — are marked `#non_exhaustive` so external `match` expressions require a `_ => ...` fallback arm. **`Value` (9 variants) and `JsonIntEncoding` remain exhaustive.**
 
@@ -40,6 +40,7 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 | **Stage 10 (`v0.2.0` DSL/API v2)** | `ShredExpr::Coalesce` (`Found \| BranchMiss \| SkipRule`), `#non_exhaustive` SemVer hardening, 11 new built-ins (**51 total**: `is_subset` + pure-ASCII string/conversion ops), 2 new aggregates (**6 total**: `count_distinct`, `collect_set`) | **Done** |
 | **Stage 11 & Hardening (`v0.2.0`)** | 64-bit Soufflé 2.5 dual-text differential CI (`souffle-diff`), isolated `--target-dir` mutation suite (`verify_mutations.py`), VS Code `.dl` TextMate grammar (`editors/vscode/`), plus full F1–F8 falsification hardening (exponential `Set` DAG cap, `safe_json_string`, `Float` JSON round-trip, mixed-SCC narrowing, `E006` `Flat<Any>` guard) | **Done** |
 | **Slimming & Verification v2 (`v0.2.1`)** | 3-wave generic & kernel slimming (**`-11.5%` `wasm-gc` / `-13.5%` `wasm` raw**), closure-free Pratt parser (`parse_binop_h`) fixing `--target wasm` 255-deep nesting stack safety, deterministic unknown-key JSON errors, reproducible Wasm probe (`scripts/measure_wasm_size.py`), zero-shared pure-Python arbitrary-precision Lattice Oracle + 6-node Proof DAG verifier (`lattice-diff` CI), 180-step 4-target state-machine fuzzer, and **20/20 `KILLED`** directed mutations | **Done** |
+| **Apache-2.0 Patch Release (`v0.2.2`)** | Restored repository, `mooncakes.io` manifests, and VS Code extension license back to **`Apache-2.0`** (**0 API breaking changes**, **0-byte `.mbti` diff**) | **Done** |
 
 ---
 
