@@ -6,7 +6,7 @@ readme = "README.md"
 
 repository = "https://github.com/wehhew/latticelog"
 
-license = "LicenseRef-MITNC-1.0"
+license = "Apache-2.0"
 
 keywords = [
   "datalog",
