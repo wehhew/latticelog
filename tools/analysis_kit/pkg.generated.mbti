@@ -1,0 +1,43 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "wehhew/latticelog_analysis_kit"
+
+import {
+  "wehhew/latticelog",
+}
+
+// Values
+pub fn const_prop_program() -> String
+
+pub fn interval_bounds_config() -> @latticelog.EngineConfig
+
+pub fn interval_bounds_program() -> String
+
+pub fn provenance_config() -> @latticelog.EngineConfig
+
+pub fn resource_lifecycle_program() -> String
+
+pub fn run_const_prop(String) -> @latticelog.Engine raise @latticelog.DatalogError
+
+pub fn run_interval_bounds(String) -> @latticelog.Engine raise @latticelog.DatalogError
+
+pub fn run_resource_lifecycle(String) -> @latticelog.Engine raise @latticelog.DatalogError
+
+pub fn run_taint_analysis(String) -> @latticelog.Engine raise @latticelog.DatalogError
+
+pub fn taint_analysis_program() -> String
+
+pub fn validate_const_prop() -> @latticelog.PlanSummary raise @latticelog.DatalogError
+
+pub fn validate_interval_bounds() -> @latticelog.PlanSummary raise @latticelog.DatalogError
+
+pub fn validate_resource_lifecycle() -> @latticelog.PlanSummary raise @latticelog.DatalogError
+
+pub fn validate_taint_analysis() -> @latticelog.PlanSummary raise @latticelog.DatalogError
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
