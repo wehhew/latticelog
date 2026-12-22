@@ -136,7 +136,6 @@ const INTERVAL_BOUNDS_DSL : String =
 /// - `FuncExit(node: Str)` — function-exit CFG node
 ///
 /// Derived:
-/// - `rel Reach(src: Str, dst: Str)` — CFG reachability
 /// - `rel Held(node: Str, res: Str)` — may-be-live after `node`
 /// - `rel Released(node: Str, res: Str)` — may-be-released and not re-acquired
 /// - `rel UseAfterRelease(node: Str, res: Str)`
@@ -153,15 +152,11 @@ const RESOURCE_LIFECYCLE_DSL : String =
   #|rel Release(node: Str, res: Str).
   #|rel FuncExit(node: Str).
   #|
-  #|rel Reach(src: Str, dst: Str).
   #|rel Held(node: Str, res: Str).
   #|rel Released(node: Str, res: Str).
   #|rel UseAfterRelease(node: Str, res: Str).
   #|rel DoubleRelease(node: Str, res: Str).
   #|rel MayLeak(exit_node: Str, res: Str).
-  #|
-  #|Reach(a, b) :- CfgEdge(a, b).
-  #|Reach(a, c) :- Reach(a, b), CfgEdge(b, c).
   #|
   #|// May-liveness: acquire seeds Held; flow continues unless this node releases.
   #|Held(n, r) :- Acquire(n, r).
@@ -175,10 +170,9 @@ const RESOURCE_LIFECYCLE_DSL : String =
   #|DoubleRelease(n, r) :-
   #|  Release(n, r), CfgEdge(prev, n), Released(prev, r), not Acquire(n, r).
   #|
-  #|// Leak: resource still Held at a reachable FuncExit (Acquire reaches exit).
-  #|MayLeak(exit, r) :-
-  #|  FuncExit(exit), Held(exit, r), Acquire(acq, r), Reach(acq, exit).
-  #|MayLeak(exit, r) :- FuncExit(exit), Held(exit, r), Acquire(exit, r).
+  #|// Leak: resource still Held at a FuncExit (Held already encodes an unkilled
+  #|// path from Acquire to exit, avoiding O(|V|^2) Reach and stale Acquire attribution).
+  #|MayLeak(exit, r) :- FuncExit(exit), Held(exit, r).
 
 ///|
 /// Returns the taint-propagation Lattice Datalog template.
@@ -272,10 +266,22 @@ fn load_ir_tables(
   tables : Map[String, Json],
   rels : Array[String],
 ) -> Unit raise @latticelog.DatalogError {
+  let unknown : Array[String] = []
+  tables.each(fn(k, _v) {
+    if !rels.contains(k) {
+      unknown.push(k)
+    }
+  })
+  if unknown.length() > 0 {
+    unknown.sort()
+    raise @latticelog.DatalogError::make(
+      InvalidJson,
+      "unknown analysis IR table '\{unknown[0]}'",
+    )
+  }
   for rel in rels {
     match tables.get(rel) {
-      Some(rows) =>
-        ignore(eng.load_json_str_rows(rel, rows.stringify(), strict_keys=true))
+      Some(rows) => ignore(eng.load_json_rows(rel, rows, strict_keys=true))
       None => ()
     }
   }

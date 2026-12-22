@@ -337,3 +337,63 @@ test "resource: acquire-use-release-exit produces 0 false lifecycle alerts" {
   assert_eq(eng.query("DoubleRelease"), [])
   assert_eq(eng.query("MayLeak"), [])
 }
+
+///|
+test "ir loader rejects unknown table keys instead of silently reporting 0 alerts" {
+  let typo_json =
+    #|{
+    #|  "Soruce": [{"var":"user","label":"untrusted"}],
+    #|  "Sink": [{"sink":"exec","var":"user"}]
+    #|}
+  let code = try {
+    ignore(run_taint_analysis(typo_json))
+    "UNEXPECTED_OK"
+  } catch {
+    e => e.code()
+  }
+  assert_eq(code, "E013")
+}
+
+///|
+test "resource: release then re-acquire produces 0 false alerts and attributes leak only to live acquire" {
+  let reacquire_ok =
+    #|{
+    #|  "CfgEdge": [
+    #|    {"from":"acq1","to":"rel1"},
+    #|    {"from":"rel1","to":"acq2"},
+    #|    {"from":"acq2","to":"use"},
+    #|    {"from":"use","to":"rel2"},
+    #|    {"from":"rel2","to":"exit"}
+    #|  ],
+    #|  "Acquire": [{"node":"acq1","res":"fd"},{"node":"acq2","res":"fd"}],
+    #|  "Release": [{"node":"rel1","res":"fd"},{"node":"rel2","res":"fd"}],
+    #|  "Use": [{"node":"use","res":"fd"}],
+    #|  "FuncExit": [{"node":"exit"}]
+    #|}
+  let ok_eng = run_resource_lifecycle(reacquire_ok)
+  assert_eq(ok_eng.query("UseAfterRelease"), [])
+  assert_eq(ok_eng.query("DoubleRelease"), [])
+  assert_eq(ok_eng.query("MayLeak"), [])
+
+  let reacquire_leak =
+    #|{
+    #|  "CfgEdge": [
+    #|    {"from":"acq1","to":"rel1"},
+    #|    {"from":"rel1","to":"acq2"},
+    #|    {"from":"acq2","to":"exit"}
+    #|  ],
+    #|  "Acquire": [{"node":"acq1","res":"fd"},{"node":"acq2","res":"fd"}],
+    #|  "Release": [{"node":"rel1","res":"fd"}],
+    #|  "FuncExit": [{"node":"exit"}]
+    #|}
+  let leak_eng = run_resource_lifecycle(reacquire_leak)
+  assert_eq(leak_eng.query("MayLeak"), [[Str("exit"), Str("fd")]])
+  match leak_eng.explain("MayLeak", [Str("exit"), Str("fd")]) {
+    Some(dag) => {
+      let text = dag.stringify()
+      assert_true(text.contains("\"acq2\""))
+      assert_false(text.contains("\"acq1\""))
+    }
+    None => fail("MayLeak proof missing for re-acquired leak")
+  }
+}
