@@ -117,19 +117,22 @@ fn v030_assert_no_edb_fact(
   guard nodes_j is Object(nodes) else {
     fail("explain DAG nodes must be an object")
   }
-  let n = nodes.length()
-  for id = 0; id < n; id = id + 1 {
-    match nodes.get(id.to_string()) {
-      Some(Object(nobj)) =>
+  let mut found = false
+  nodes.each(fn(_id, node) {
+    match node {
+      Object(nobj) =>
         match (nobj.get("type"), nobj.get("rel"), nobj.get("key")) {
           (Some(String("EdbFact")), Some(String(r)), Some(Array(k))) =>
             if r == rel && k == key {
-              fail("dangling EdbFact \{rel} still present in explain() DAG")
+              found = true
             }
           _ => ()
         }
       _ => ()
     }
+  })
+  if found {
+    fail("dangling EdbFact \{rel} still present in explain() DAG")
   }
 }
 
@@ -463,7 +466,8 @@ test "v0.3.0 prep: Interval widen+narrow retract matches a fresh Engine" {
       match inc.explain("Bound", [Int(2L)]) {
         Some(dag) => {
           let s = dag.stringify()
-          assert_true(s.contains("\"type\":\"Widened\"") || s.contains("Widened"))
+          assert_true(s.contains("\"type\":\"Widened\""))
+          assert_true(s.contains("\"type\":\"Narrowed\""))
           v030_assert_no_edb_fact(dag, "Edge", [
             Json::string("0"),
             Json::string("2"),

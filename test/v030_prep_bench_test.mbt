@@ -4,7 +4,7 @@
 /// - B8a_retract_single_edge_reach: ~120-node cyclic Reach; retract 1 edge +
 ///   `run()` + re-add the same edge + `run()` (full-stratum recompute baseline).
 /// - B8b_set_union_fanin_chain: ~100-node DAG/cycle propagating SetUnion taint
-///   tags; retract 1 fan-in edge + `run()` + re-add + `run()`.
+///   tags; retract 1 fan-in Seed contributor + `run()` + re-add + `run()`.
 ///
 /// Keep each body small so `moon bench` stays cheap across targets.
 
@@ -76,9 +76,9 @@ test "B8b_set_union_fanin_chain" (b : @bench.T) {
   }
   b.bench(() => {
     try {
-      ignore(eng.retract("Edge", [Int(0L), Int(3L)]))
+      ignore(eng.retract("Seed", [Int(0L), Int(0L)]))
       ignore(eng.run())
-      ignore(eng.add_fact("Edge", [Int(0L), Int(3L)]))
+      ignore(eng.add_fact("Seed", [Int(0L), Int(0L)]))
       b.keep(eng.run().total_facts())
     } catch {
       e => abort(e.format_diagnostic())
