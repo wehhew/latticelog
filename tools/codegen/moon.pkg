@@ -1,0 +1,7 @@
+import {
+  "wehhew/latticelog",
+}
+
+import {
+  "moonbitlang/core/debug",
+} for "wbtest"
