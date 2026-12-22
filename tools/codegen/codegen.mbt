@@ -100,6 +100,47 @@ fn sanitize_ident(name : String) -> String {
 }
 
 ///|
+/// Sanitizes a Datalog column name into a valid MoonBit field / parameter name.
+///
+/// MoonBit field and parameter names must start with a lowercase ASCII letter
+/// or `_`. Uppercase-leading names (e.g. `From`, `NodeName`) are converted to
+/// `snake_case`, while already lowercase-leading names (e.g. `nodeName`) stay
+/// intact before keyword escaping.
+fn sanitize_field_ident(name : String) -> String {
+  if name.length() == 0 {
+    return "col_"
+  }
+  let first = name.unsafe_get(0)
+  let base = if is_ascii_upper(first) {
+    to_snake_case(name)
+  } else if is_ascii_lower(first) || first == '_' {
+    name
+  } else {
+    "col_\{name}"
+  }
+  sanitize_ident(base)
+}
+
+///|
+/// Deduplicates sanitized field names deterministically within one relation.
+fn dedup_field_ident(base : String, used : Array[String]) -> String {
+  if !used.contains(base) {
+    used.push(base)
+    return base
+  }
+  let mut idx = 2
+  while true {
+    let cand = "\{base}_\{idx}"
+    if !used.contains(cand) {
+      used.push(cand)
+      return cand
+    }
+    idx = idx + 1
+  }
+  base
+}
+
+///|
 /// Converts PascalCase / camelCase / snake_case identifiers to `snake_case`.
 fn to_snake_case(name : String) -> String {
   let n = name.length()
@@ -223,10 +264,10 @@ fn getter_for_moonbit_type(mb_ty : String) -> String {
 ///|
 fn wrap_value_expr(mb_ty : String, param : String) -> String {
   match mb_ty {
-    "Int64" => "@latticelog.Int(\{param})"
-    "Double" => "@latticelog.Float(\{param})"
-    "Bool" => "@latticelog.Bool(\{param})"
-    "String" => "@latticelog.Str(\{param})"
+    "Int64" => "Int(\{param})"
+    "Double" => "Float(\{param})"
+    "Bool" => "Bool(\{param})"
+    "String" => "Str(\{param})"
     _ => param
   }
 }
@@ -240,15 +281,16 @@ priv struct GenField {
 ///|
 fn collect_fields(rel : @latticelog.RelSchema) -> Array[GenField] {
   let fields : Array[GenField] = Array(capacity=rel.key_cols.length() + 1)
+  let used : Array[String] = Array(capacity=rel.key_cols.length() + 1)
   for col in rel.key_cols {
-    fields.push({ name: sanitize_ident(col.0), mb_ty: col_type_moonbit(col.1) })
+    let fname = dedup_field_ident(sanitize_field_ident(col.0), used)
+    fields.push({ name: fname, mb_ty: col_type_moonbit(col.1) })
   }
   match rel.lattice {
-    Some((lat_col, lat_kind)) =>
-      fields.push({
-        name: sanitize_ident(lat_col),
-        mb_ty: lattice_kind_moonbit(lat_kind),
-      })
+    Some((lat_col, lat_kind)) => {
+      let fname = dedup_field_ident(sanitize_field_ident(lat_col), used)
+      fields.push({ name: fname, mb_ty: lattice_kind_moonbit(lat_kind) })
+    }
     None => ()
   }
   fields
@@ -298,28 +340,60 @@ fn write_from_row(
 }
 
 ///|
+fn pick_engine_param(fields : Array[GenField]) -> String {
+  let mut has_engine = false
+  for f in fields {
+    if f.name == "engine" {
+      has_engine = true
+      break
+    }
+  }
+  if !has_engine {
+    return "engine"
+  }
+  let mut cand = "eng_"
+  let mut idx = 2
+  while true {
+    let mut clash = false
+    for f in fields {
+      if f.name == cand {
+        clash = true
+        break
+      }
+    }
+    if !clash {
+      return cand
+    }
+    cand = "eng_\{idx}"
+    idx = idx + 1
+  }
+  "eng_"
+}
+
+///|
 fn write_add_fn(
   buf : StringBuilder,
   rel_name : String,
   fields : Array[GenField],
 ) -> Unit {
   let suffix = helper_suffix(rel_name)
+  let eng_param = pick_engine_param(fields)
   buf.write_string("///|\n")
   buf.write_string(
     "/// Inserts one `\{rel_name}` fact through `@latticelog.Engine::add_fact`.\n",
   )
   buf.write_string("pub fn add_\{suffix}(\n")
-  buf.write_string("  engine : @latticelog.Engine,\n")
+  buf.write_string("  \{eng_param} : @latticelog.Engine,\n")
   for field in fields {
     buf.write_string("  \{field.name} : \{field.mb_ty},\n")
   }
   buf.write_string(") -> Bool raise @latticelog.DatalogError {\n")
   if fields.length() == 0 {
     buf.write_string(
-      "  engine.add_fact(\"\{rel_name}\", ([] : Array[@latticelog.Value]))\n",
+      "  \{eng_param}.add_fact(\"\{rel_name}\", ([] : Array[@latticelog.Value]))\n",
     )
   } else {
-    buf.write_string("  engine.add_fact(\"\{rel_name}\", [\n")
+    buf.write_string("  \{eng_param}.add_fact(\"\{rel_name}\", [\n")
     for field in fields {
       buf.write_string("    \{wrap_value_expr(field.mb_ty, field.name)},\n")
     }

@@ -307,3 +307,24 @@ test "compiled FromRow sample round-trips against a real Engine" {
   let flags = query_has_cycle(eng)
   assert_eq(flags, [HasCycleRow::{  }])
 }
+
+///|
+test "generated add_* avoids unnecessary @latticelog prefix, engine param clash, uppercase cols, and sanitized collisions" {
+  let dsl =
+    #|rel Job(engine: Str, status: Int).
+    #|rel EdgeCap(From: Str, To: Str).
+    #|rel DupCol(type: Str, type_: Int).
+  let src = generate_moonbit_bindings(dsl)
+  assert_false(src.contains("@latticelog.Int("))
+  assert_false(src.contains("@latticelog.Str("))
+  assert_false(src.contains("@latticelog.Float("))
+  assert_false(src.contains("@latticelog.Bool("))
+  assert_true(src.contains("  eng_ : @latticelog.Engine,"))
+  assert_true(src.contains("  eng_.add_fact(\"Job\", ["))
+  assert_true(src.contains("    Str(engine),"))
+  assert_true(src.contains("    Int(status),"))
+  assert_true(src.contains("  from : String"))
+  assert_true(src.contains("  to : String"))
+  assert_true(src.contains("  type_ : String"))
+  assert_true(src.contains("  type__2 : Int64"))
+}
