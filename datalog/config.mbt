@@ -2,17 +2,17 @@
 /// Configuration and hard resource budgets for a `latticelog` `Engine`.
 ///
 /// All fields are private to keep the `.mbti` ABI forward-compatible across stages.
-pub struct EngineConfig {
-  priv max_iterations : Int32
-  priv max_facts : Int32
-  priv max_arena_cells : Int32
-  priv max_index_entries : Int32
-  priv max_string_bytes : Int32
-  priv max_proof_nodes : Int32
-  priv widen_delay : Int32
-  priv narrow_iterations : Int32
-  priv widen_thresholds : FixedArray[Int64]
-  priv enable_provenance : Bool
+struct EngineConfig {
+  max_iterations : Int32
+  max_facts : Int32
+  max_arena_cells : Int32
+  max_index_entries : Int32
+  max_string_bytes : Int32
+  max_proof_nodes : Int32
+  widen_delay : Int32
+  narrow_iterations : Int32
+  widen_thresholds : FixedArray[Int64]
+  enable_provenance : Bool
 }
 
 ///|
@@ -144,16 +144,16 @@ pub fn EngineConfig::enable_provenance(self : EngineConfig) -> Bool {
 
 ///|
 /// Execution telemetry and live resource usage snapshot returned by `run()` and `stats()`.
-pub struct RunStats {
-  priv iterations : Int32
-  priv total_facts : Int32
-  priv widening_applied : Int32
-  priv narrowing_applied : Int32
-  priv strata_evaluated : Int32
-  priv index_entries : Int32
-  priv arena_cells : Int32
-  priv string_bytes : Int32
-  priv proof_nodes : Int32
+struct RunStats {
+  iterations : Int32
+  total_facts : Int32
+  widening_applied : Int32
+  narrowing_applied : Int32
+  strata_evaluated : Int32
+  index_entries : Int32
+  arena_cells : Int32
+  string_bytes : Int32
+  proof_nodes : Int32
 }
 
 ///|
@@ -212,11 +212,11 @@ pub fn RunStats::proof_nodes(self : RunStats) -> Int32 {
 
 ///|
 /// Callbacks defining a user-registered custom lattice (framework lifts `Bottom` automatically).
-pub struct LatticeOps {
-  priv join : (Value, Value) -> Value raise DatalogError
-  priv leq : ((Value, Value) -> Bool raise DatalogError)?
-  priv widen : ((Value, Value) -> Value raise DatalogError)?
-  priv narrow : ((Value, Value) -> Value raise DatalogError)?
+struct LatticeOps {
+  join : (Value, Value) -> Value raise DatalogError
+  leq : ((Value, Value) -> Bool raise DatalogError)?
+  widen : ((Value, Value) -> Value raise DatalogError)?
+  narrow : ((Value, Value) -> Value raise DatalogError)?
 }
 
 ///|

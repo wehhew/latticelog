@@ -62,9 +62,7 @@ pub(all) enum ColType {
 }
 pub fn ColType::equal(Self, Self) -> Bool
 
-pub struct Engine {
-  // private fields
-}
+type Engine
 pub fn Engine::add_fact(Self, String, ArrayView[Value]) -> Bool raise DatalogError
 pub fn Engine::clear_derived(Self) -> Unit
 pub fn Engine::explain(Self, String, ArrayView[Value]) -> @json.Json? raise DatalogError
@@ -96,9 +94,7 @@ pub fn Engine::retract_key_json_str(Self, String, StringView, strict_keys? : Boo
 pub fn Engine::run(Self) -> RunStats raise DatalogError
 pub fn Engine::stats(Self) -> RunStats
 
-pub struct EngineConfig {
-  // private fields
-}
+type EngineConfig
 pub fn EngineConfig::default() -> Self
 pub fn EngineConfig::enable_provenance(Self) -> Bool
 pub fn EngineConfig::max_arena_cells(Self) -> Int32
@@ -160,9 +156,7 @@ pub(all) enum LatticeKind {
 }
 pub fn LatticeKind::equal(Self, Self) -> Bool
 
-pub struct LatticeOps {
-  // private fields
-}
+type LatticeOps
 pub fn LatticeOps::new(join~ : (Value, Value) -> Value raise DatalogError, leq? : (Value, Value) -> Bool raise DatalogError, widen? : (Value, Value) -> Value raise DatalogError, narrow? : (Value, Value) -> Value raise DatalogError) -> Self
 
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -184,9 +178,7 @@ pub(all) struct RelSchema {
 }
 pub fn RelSchema::equal(Self, Self) -> Bool
 
-pub struct RowView {
-  // private fields
-}
+type RowView
 pub fn RowView::col_index(Self, String) -> Int32?
 pub fn RowView::get_bool(Self, Int32) -> Bool raise DatalogError
 pub fn RowView::get_float(Self, Int32) -> Double raise DatalogError
@@ -198,9 +190,7 @@ pub fn RowView::is_top(Self, Int32) -> Bool raise DatalogError
 pub fn RowView::len(Self) -> Int32
 pub fn RowView::to_values(Self) -> Array[Value]
 
-pub struct RunStats {
-  // private fields
-}
+type RunStats
 pub fn RunStats::arena_cells(Self) -> Int32
 pub fn RunStats::index_entries(Self) -> Int32
 pub fn RunStats::iterations(Self) -> Int32
@@ -223,14 +213,10 @@ pub(all) enum ShredExpr {
 }
 pub fn ShredExpr::equal(Self, Self) -> Bool
 
-pub struct ShredRule {
-  // private fields
-}
+type ShredRule
 pub fn ShredRule::new(path? : ArrayView[ShredStep], rel? : String, cols? : ArrayView[ShredExpr], bind? : ArrayView[(String, ShredExpr)], children? : ArrayView[Self], optional? : Bool) -> Self
 
-pub struct ShredSpec {
-  // private fields
-}
+type ShredSpec
 pub fn ShredSpec::new(ArrayView[ShredRule], max_depth? : Int32) -> Self
 
 #non_exhaustive

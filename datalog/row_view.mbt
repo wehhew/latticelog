@@ -3,10 +3,10 @@
 ///
 /// Holds an immutable `FixedArray[ValId]` snapshot and its owning `ValTable`,
 /// so escaped `RowView` instances stay valid even after `clear_derived()` or `reset()`.
-pub struct RowView {
-  priv vt : ValTable
-  priv vals : FixedArray[ValId]
-  priv col_names : Array[String]
+struct RowView {
+  vt : ValTable
+  vals : FixedArray[ValId]
+  col_names : Array[String]
 }
 
 ///|

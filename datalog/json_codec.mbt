@@ -58,13 +58,13 @@ pub(all) enum ShredExpr {
 ///|
 /// Immutable schema-guided shredding rule projecting nested JSON nodes into a Datalog relation
 /// and/or binding parent context variables for child rules.
-pub struct ShredRule {
-  priv path : Array[ShredStep]
-  priv rel : String?
-  priv cols : Array[ShredExpr]
-  priv bind : Array[(String, ShredExpr)]
-  priv children : Array[ShredRule]
-  priv optional : Bool
+struct ShredRule {
+  path : Array[ShredStep]
+  rel : String?
+  cols : Array[ShredExpr]
+  bind : Array[(String, ShredExpr)]
+  children : Array[ShredRule]
+  optional : Bool
 }
 
 ///|
@@ -93,9 +93,9 @@ pub fn ShredRule::new(
 
 ///|
 /// Immutable top-level selective shredding specification passed to `Engine::load_json_shred`.
-pub struct ShredSpec {
-  priv rules : Array[ShredRule]
-  priv max_depth : Int32
+struct ShredSpec {
+  rules : Array[ShredRule]
+  max_depth : Int32
 }
 
 ///|
