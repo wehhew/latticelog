@@ -1,0 +1,33 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "wehhew/latticelog_playground"
+
+// Values
+pub fn audit_add_cve(String, String, String, String) -> String
+
+pub fn audit_explain(String, String) -> String
+
+pub fn audit_load(String, String) -> String
+
+pub fn audit_rules_dsl() -> String
+
+pub fn audit_toggle_edge(String, String, Bool) -> String
+
+pub fn audit_toggle_vex(String, String, Bool) -> String
+
+pub fn engine_version() -> String
+
+pub fn playground_explain(String, String) -> String
+
+pub fn playground_query_rel(String) -> String
+
+pub fn playground_run(String, Bool) -> String
+
+pub fn playground_run_opts(String, Bool, Int32, String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

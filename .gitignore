@@ -28,3 +28,7 @@ Thumbs.db
 .vscode/
 .idea/
 *.vsix
+
+# Playground compiled artifacts
+playground/web/dist/
+
