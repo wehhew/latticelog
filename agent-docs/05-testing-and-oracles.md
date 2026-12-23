@@ -27,7 +27,7 @@ Covers blackbox public-API suites (`test/`), internal whitebox & clean-room orac
 | `datalog/stage5_wbtest.mbt`, `datalog/stage7b_wbtest.mbt`, `datalog/stage8_wbtest.mbt`, `datalog/stage9_wbtest.mbt`, `datalog/stage10_wbtest.mbt` | Internal whitebox invariant suites: reserve-before-read GC, `fork()` zero-aliasing, `PlanOp` optimizer, narrowing parity, Stage 10 P0s. |
 | `tests/test_oracle_sqlite.py` | Heterogeneous SQLite recursive-CTE ground-truth calibration mirroring `oracle_groundtruth_wbtest.mbt`. |
 | `tests/test_lattice_diff.py`, `tests/test_souffle_diff.py`, `tests/test_verify_mutations.py` | Offline pure-Python unit tests for differential and mutation scripts. |
-| `tests/test_ci_self_audit.py`, `tests/test_prepare_docs_site.py`, `tests/test_vscode_grammar.py`, `tests/test_cursor_grok_runner.py` | Unit and fault-injection tests for CI self-audit, MkDocs staging, VS Code grammar parity, and runner script. |
+| `tests/test_ci_self_audit.py`, `tests/test_prepare_docs_site.py`, `tests/test_vscode_grammar.py`, `tests/test_agent_docs.py`, `tests/test_cursor_grok_runner.py` | Unit and drift-guard tests for CI self-audit, MkDocs staging, VS Code grammar, agent docs, and runner script. |
 
 ## 2. Core Testing Architecture & Multi-Layer Verification Stack
 
