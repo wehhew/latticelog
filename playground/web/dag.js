@@ -114,7 +114,7 @@ function getNodeSummaryLines(id, node) {
     let line2 = h.value !== undefined ? `= ${formatProofValue(h.value)}` : `rule #${node.rule_id}`;
     if (node.aggregates && node.aggregates.length > 0) {
       const a = node.aggregates[0];
-      line2 = `${a.op}(${a.rel})=${a.result} (n=${a.matched_count})`;
+      line2 = `${a.op}(${a.rel})=${formatProofValue(a.result)} (n=${a.matched_count})`;
     }
     return { title: line1, sub: line2 };
   }
@@ -198,13 +198,15 @@ export class ProofDagViewer {
   setLang(lang) {
     this.lang = lang === 'zh' ? 'zh' : 'en';
     if (!this.dag) {
+      const insEl = document.createElement('div');
+      insEl.className = 'inspector-empty';
+      insEl.textContent = this.getDict().inspectorNone;
+      this.inspector.replaceChildren(insEl);
       if (this.lastPlaceholder === null) {
-        this.clear(this.getDict().dagEmptyDefault);
-      } else {
-        const insEl = document.createElement('div');
-        insEl.className = 'inspector-empty';
-        insEl.textContent = this.getDict().inspectorNone;
-        this.inspector.replaceChildren(insEl);
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'dag-empty';
+        emptyEl.textContent = this.getDict().dagEmptyDefault;
+        this.container.replaceChildren(emptyEl);
       }
       return;
     }

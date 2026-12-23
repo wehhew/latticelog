@@ -28,6 +28,10 @@ const state = {
   guideHidden: false,
   mode: 'audit', // 'audit' | 'playground'
   // Audit state
+  auditInitialized: false,
+  auditBackend: null,
+  auditElapsedMs: null,
+  lastAuditErrCode: null,
   auditRawDoc: null,
   auditSourceKind: 'npm', // 'npm' | 'cdx' | '520' | 'custom'
   auditCustomName: '',
@@ -39,6 +43,11 @@ const state = {
   edgeFilter: '',
   lastWhatIfAction: null,
   // Playground state
+  pgInitialized: false,
+  pgBackend: null,
+  pgElapsedMs: null,
+  pgProvEnabled: true,
+  lastQueryNeedRun: false,
   pgData: null,
   pgActiveRel: null,
   pgPreset: 'sbom',
@@ -129,11 +138,10 @@ function updateTopStats(stats, elapsedMs) {
   state.lastElapsedMs = elapsedMs;
   const d = dict();
   $('stat-time').textContent = d.statEval(elapsedMs === null || elapsedMs === undefined ? '—' : fmtMs(elapsedMs));
-  if (!stats) return;
-  $('stat-facts').textContent = d.statFacts(stats.total_facts);
-  $('stat-iters').textContent = d.statIters(stats.iterations);
-  $('stat-strata').textContent = d.statStrata(stats.strata_evaluated);
-  $('stat-proofs').textContent = d.statProofs(stats.proof_nodes);
+  $('stat-facts').textContent = d.statFacts(stats ? stats.total_facts : '—');
+  $('stat-iters').textContent = d.statIters(stats ? stats.iterations : '—');
+  $('stat-strata').textContent = d.statStrata(stats ? stats.strata_evaluated : '—');
+  $('stat-proofs').textContent = d.statProofs(stats ? stats.proof_nodes : '—');
 }
 
 function renderScenarioCard() {
@@ -347,26 +355,34 @@ function applyLanguage(lang, { persist = false } = {}) {
   renderDagHeaderText();
 
   if (state.auditData) {
-    renderAuditAll(state.lastElapsedMs ?? 0, state.lastWhatIfAction, { autoExplain: false });
+    renderAuditAll(state.auditElapsedMs ?? 0, state.lastWhatIfAction, { autoExplain: false });
   } else {
     $('kpi-prod-sub').textContent = d.kpiProdSubInit;
     $('kpi-vuln-sub').textContent = d.kpiVulnSubInit;
     $('kpi-lic-sub').textContent = d.kpiLicSubInit;
     $('kpi-time-sub').textContent = d.kpiTimeSubInit;
+    $('edge-count-pill').textContent = d.edgeCount(0, false);
   }
 
   if (state.pgData) {
     renderPlaygroundTabs();
     renderPlaygroundTable({ autoExplainFirst: false });
+  } else if (state.lastQueryNeedRun && $('pg-query-diag').classList.contains('visible')) {
+    $('pg-query-diag-pre').textContent = d.pgQueryNeedRun;
   }
 
   if (state.dagViewer) {
     state.dagViewer.setLang(state.lang);
     if (!state.lastDag) {
-      if (state.lastDagMeta?.kind === 'diag_error') {
+      const kind = state.lastDagMeta?.kind;
+      if (kind === 'diag_error') {
         state.dagViewer.clear(d.dagEmptyDiagError(state.lastDagMeta.code));
-      } else if (state.lastDagMeta?.kind === 'empty_rows') {
+      } else if (kind === 'empty_rows') {
         state.dagViewer.clear(d.dagEmptyNoRows);
+      } else if (kind === 'prov_disabled' || kind === 'not_found') {
+        state.dagViewer.clear(d.dagEmptyAbsent);
+      } else if (kind === 'idle' || !kind) {
+        state.dagViewer.clear(d.dagEmptyDefault);
       }
     }
   }
@@ -380,17 +396,34 @@ function setMode(mode) {
   $('playground-view').classList.toggle('hidden', mode !== 'playground');
   renderScenarioCard();
   if (mode === 'playground') {
-    if (!state.pgData) {
+    if (!state.pgInitialized) {
       loadPlaygroundPreset(state.pgPreset, true);
-    } else {
+    } else if (state.pgData && state.pgBackend !== state.rt?.backend) {
+      runPlayground(state.pgActiveRel);
+    } else if (state.pgData) {
+      updateTopStats(state.pgData.stats, state.pgElapsedMs);
       renderPlaygroundTabs();
-      renderPlaygroundTable({ autoExplainFirst: true });
+      renderPlaygroundTable({ autoExplainFirst: state.pgProvEnabled });
+      if (!state.pgProvEnabled) {
+        clearProofDag(dict().dagEmptyAbsent, { kind: 'prov_disabled' });
+      }
+    } else {
+      updateTopStats(null, state.pgElapsedMs);
+      const code = state.lastDiagCode || 'ERR';
+      clearProofDag(dict().dagEmptyDiagError(code), { kind: 'diag_error', code });
     }
   } else if (mode === 'audit') {
-    if (!state.auditData) {
+    if (!state.auditInitialized) {
       loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'npm');
-    } else {
+    } else if (state.auditData && state.auditBackend !== state.rt?.backend) {
+      loadAuditDocument(state.auditRawDoc, state.auditSourceKind, state.auditCustomName);
+    } else if (state.auditData) {
+      updateTopStats(state.auditData.stats, state.auditElapsedMs);
       renderAuditTable({ autoExplainFirst: true });
+    } else {
+      updateTopStats(null, state.auditElapsedMs);
+      const code = state.lastAuditErrCode || 'AUDIT';
+      clearProofDag(dict().dagEmptyDiagError(code), { kind: 'diag_error', code });
     }
   }
 }
@@ -401,6 +434,11 @@ function setMode(mode) {
 function clearProofDag(placeholderText, meta = { kind: 'idle' }) {
   state.lastDag = null;
   state.lastDagMeta = meta;
+  if (state.dagJsonMode) {
+    state.dagJsonMode = false;
+    $('dag-svg-container').classList.remove('hidden');
+    $('dag-json-wrap').classList.remove('visible');
+  }
   renderDagHeaderText();
   $('dag-json-pre').textContent = '';
   if (state.dagViewer) {
@@ -455,12 +493,47 @@ function setActiveAuditTab(tab) {
     .forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
 }
 
+function clearAuditDisplay() {
+  const t = dict();
+  state.auditData = null;
+  state.auditBaseline = null;
+  state.auditSelectedKey = null;
+  state.lastWhatIfAction = null;
+  $('kpi-prod').textContent = '—';
+  $('kpi-prod-sub').textContent = t.kpiProdSubInit;
+  $('kpi-vuln').textContent = '—';
+  $('kpi-vuln').className = 'kpi-val danger';
+  $('kpi-vuln-sub').textContent = t.kpiVulnSubInit;
+  $('kpi-lic').textContent = '—';
+  $('kpi-lic').className = 'kpi-val warn';
+  $('kpi-lic-sub').textContent = t.kpiLicSubInit;
+  $('kpi-time').textContent = '—';
+  $('kpi-time-sub').textContent = t.kpiTimeSubInit;
+  $('cnt-vuln').textContent = '0';
+  $('cnt-lic').textContent = '0';
+  $('cnt-hops').textContent = '0';
+  $('cnt-translic').textContent = '0';
+  $('audit-thead').replaceChildren();
+  $('audit-tbody').replaceChildren();
+  $('edge-list').replaceChildren();
+  $('vex-list').replaceChildren();
+  $('edge-count-pill').textContent = t.edgeCount(0, false);
+  $('whatif-banner').classList.remove('visible');
+  renderLoadedSourceLabel();
+}
+
 function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
+  state.auditInitialized = true;
   state.auditRawDoc = jsonStr;
   state.auditSourceKind = sourceKind;
   state.auditCustomName = customName;
   state.lastWhatIfAction = null;
   state.auditSelectedKey = null;
+  state.lastAuditErrCode = null;
+  state.auditSearch = '';
+  state.edgeFilter = '';
+  if ($('audit-search')) $('audit-search').value = '';
+  if ($('edge-filter')) $('edge-filter').value = '';
   clearAuditError();
   $('whatif-banner').classList.remove('visible');
 
@@ -468,17 +541,24 @@ function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
   const raw = state.rt.api.audit_load(jsonStr, '[]');
   const elapsed = performance.now() - t0;
   const data = JSON.parse(raw);
+  state.auditElapsedMs = elapsed;
 
   if (!data.ok) {
+    const code = data.code || 'AUDIT';
+    clearAuditDisplay();
+    state.auditBackend = null;
+    state.lastAuditErrCode = code;
+    renderScenarioCard();
     showAuditError(data.diagnostic || data.message);
-    clearProofDag(dict().dagEmptyDiagError(data.code || 'AUDIT'), {
-      kind: 'diag_error',
-      code: data.code || 'AUDIT',
-    });
+    if (state.mode === 'audit') {
+      updateTopStats(null, elapsed);
+      clearProofDag(dict().dagEmptyDiagError(code), { kind: 'diag_error', code });
+    }
     return;
   }
 
   state.auditData = data;
+  state.auditBackend = state.rt.backend;
   state.auditBaseline = {
     prod: data.prod_dist.length,
     vuln: data.vuln_impacts.length,
@@ -506,8 +586,11 @@ function renderAuditAll(elapsedMs, whatIfAction, { autoExplain = false } = {}) {
   const d = state.auditData;
   if (!d) return;
   const t = dict();
+  state.auditElapsedMs = elapsedMs;
   state.lastWhatIfAction = whatIfAction;
-  updateTopStats(d.stats, elapsedMs);
+  if (state.mode === 'audit') {
+    updateTopStats(d.stats, elapsedMs);
+  }
 
   const totalPkgs = d.all_pkgs.length;
   const devFiltered = Math.max(0, totalPkgs - d.prod_dist.length);
@@ -585,7 +668,7 @@ function buildEmptyRow(colSpan, text) {
   return tr;
 }
 
-function renderAuditTable({ autoExplainFirst = false } = {}) {
+function renderAuditTable({ autoExplainFirst = false, syncSelection = false } = {}) {
   const d = state.auditData;
   if (!d) return;
   const t = dict();
@@ -717,9 +800,11 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
 
   const frag = document.createDocumentFragment();
   let selectedEntry = rowEntries.find((e) => e.sig === state.auditSelectedKey) || null;
-  if (!selectedEntry && autoExplainFirst) {
+  let selectionChanged = false;
+  if (!selectedEntry && (autoExplainFirst || syncSelection)) {
     selectedEntry = rowEntries[0];
     state.auditSelectedKey = selectedEntry.sig;
+    selectionChanged = true;
   }
 
   for (const entry of rowEntries) {
@@ -736,7 +821,7 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
   }
   tbody.replaceChildren(frag);
 
-  if (autoExplainFirst && selectedEntry) {
+  if (selectedEntry && (autoExplainFirst || (syncSelection && selectionChanged))) {
     explainAuditRow(selectedEntry.rel, selectedEntry.key);
   }
 }
@@ -866,6 +951,7 @@ function renderWhatIfVex() {
 function loadPlaygroundPreset(key, autoRun = true) {
   const preset = PLAYGROUND_PRESETS[key];
   if (!preset) return;
+  state.pgInitialized = true;
   state.pgPreset = key;
   state.pgScenario = key;
   document.querySelectorAll('[data-preset]').forEach((b) => {
@@ -873,11 +959,13 @@ function loadPlaygroundPreset(key, autoRun = true) {
   });
   $('dsl-editor').value = preset.dsl;
   $('pg-query-diag').classList.remove('visible');
+  state.lastQueryNeedRun = false;
   renderScenarioCard();
   if (autoRun) runPlayground(preset.defaultRel);
 }
 
 function runPlayground(preferredRel = null) {
+  state.pgInitialized = true;
   const src = $('dsl-editor').value;
   const prov = $('pg-prov-toggle').checked;
   const narrowIters = Number($('pg-narrow-iters')?.value ?? 4) || 0;
@@ -885,29 +973,39 @@ function runPlayground(preferredRel = null) {
   $('pg-diag-box').classList.remove('visible');
   $('pg-query-diag').classList.remove('visible');
   state.lastDiagCode = null;
+  state.lastQueryNeedRun = false;
 
   const t0 = performance.now();
   const raw = state.rt.api.playground_run_opts(src, prov, narrowIters, thresholdsCsv);
   const elapsed = performance.now() - t0;
   const data = JSON.parse(raw);
+  state.pgElapsedMs = elapsed;
 
   if (!data.ok) {
     state.lastDiagCode = data.code;
     state.pgData = null;
+    state.pgBackend = null;
     state.pgActiveRel = null;
     state.pgSelectedRowIdx = -1;
+    state.pgProvEnabled = prov;
     $('pg-diag-box').classList.add('visible');
     $('pg-diag-title').textContent = dict().pgDiagTitle(data.code);
     $('pg-diag-pre').textContent = data.diagnostic || data.message;
     renderPlaygroundTabs();
     renderPlaygroundTable({ autoExplainFirst: false });
-    clearProofDag(dict().dagEmptyDiagError(data.code), { kind: 'diag_error', code: data.code });
-    updateTopStats(null, elapsed);
+    if (state.mode === 'playground') {
+      clearProofDag(dict().dagEmptyDiagError(data.code), { kind: 'diag_error', code: data.code });
+      updateTopStats(null, elapsed);
+    }
     return;
   }
 
   state.pgData = data;
-  updateTopStats(data.stats, elapsed);
+  state.pgBackend = state.rt.backend;
+  state.pgProvEnabled = prov;
+  if (state.mode === 'playground') {
+    updateTopStats(data.stats, elapsed);
+  }
 
   const rels = data.relations || [];
   const active =
@@ -918,8 +1016,8 @@ function runPlayground(preferredRel = null) {
   state.pgSelectedRowIdx = 0;
   renderPlaygroundTabs();
   renderPlaygroundTable({ autoExplainFirst: prov });
-  if (!prov) {
-    clearProofDag(dict().dagEmptyAbsent, { kind: 'idle' });
+  if (!prov && state.mode === 'playground') {
+    clearProofDag(dict().dagEmptyAbsent, { kind: 'prov_disabled' });
   }
 }
 
@@ -936,7 +1034,10 @@ function renderPlaygroundTabs() {
       state.pgActiveRel = r.name;
       state.pgSelectedRowIdx = 0;
       renderPlaygroundTabs();
-      renderPlaygroundTable({ autoExplainFirst: $('pg-prov-toggle').checked });
+      renderPlaygroundTable({ autoExplainFirst: state.pgProvEnabled });
+      if (!state.pgProvEnabled && state.mode === 'playground') {
+        clearProofDag(dict().dagEmptyAbsent, { kind: 'prov_disabled' });
+      }
     });
     frag.appendChild(btn);
   }
@@ -1093,6 +1194,7 @@ async function main() {
     }
   });
   $('btn-open-audit-rules').addEventListener('click', () => {
+    state.pgInitialized = true;
     state.pgScenario = 'audit-rules';
     document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active-preset'));
     state.mode = 'playground';
@@ -1138,7 +1240,7 @@ async function main() {
   });
   $('audit-search').addEventListener('input', (e) => {
     state.auditSearch = e.target.value;
-    renderAuditTable({ autoExplainFirst: !state.lastDag });
+    renderAuditTable({ syncSelection: true });
   });
 
   // What-If tabs, filter, reset, custom CVE
@@ -1163,6 +1265,10 @@ async function main() {
   });
   $('custom-cve-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (!state.auditData) {
+      showAuditError(dict().auditNeedDoc);
+      return;
+    }
     const pkg = $('cve-pkg').value.trim();
     const cve = $('cve-id').value.trim();
     const sev = $('cve-sev').value;
@@ -1175,6 +1281,7 @@ async function main() {
     if (next.ok) {
       clearAuditError();
       state.auditData = next;
+      state.auditBackend = state.rt.backend;
       renderAuditAll(elapsed, `add_fact Cve(${pkg}, ${cve})`, { autoExplain: true });
       $('cve-pkg').value = '';
       $('cve-id').value = '';
@@ -1204,10 +1311,16 @@ async function main() {
   $('btn-pg-query-rel').addEventListener('click', () => {
     const rel = $('pg-rel-input').value.trim();
     if (!rel) return;
-    const res = JSON.parse(state.rt.api.playground_query_rel(rel));
     const box = $('pg-query-diag');
     const pre = $('pg-query-diag-pre');
     box.classList.add('visible');
+    if (!state.pgData) {
+      state.lastQueryNeedRun = true;
+      pre.textContent = dict().pgQueryNeedRun;
+      return;
+    }
+    state.lastQueryNeedRun = false;
+    const res = JSON.parse(state.rt.api.playground_query_rel(rel));
     if (!res.ok) {
       pre.textContent = res.diagnostic || res.message;
     } else {
