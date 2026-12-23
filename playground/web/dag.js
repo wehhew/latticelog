@@ -1,47 +1,44 @@
 // Zero-dependency pure-SVG layered topological Proof DAG viewer.
 // Handles all 6 latticelog ProofNode types:
 //   EdbFact | RuleDerivation (+aggregates) | LatticeJoin | Widened | Narrowed | NegatedAbsence
+// Strictly zero innerHTML: every DOM node is constructed via createElement + textContent.
+
+import { I18N, NODE_TYPE_META } from './i18n.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const NODE_STYLES = {
   EdbFact: {
-    label: 'EDB Fact',
     fill: '#13243b',
     stroke: '#38bdf8',
     badgeBg: '#0c4a6e',
     badgeText: '#7dd3fc',
   },
   RuleDerivation: {
-    label: 'Rule',
     fill: '#102a29',
     stroke: '#2dd4bf',
     badgeBg: '#134e4a',
     badgeText: '#99f6e4',
   },
   LatticeJoin: {
-    label: 'Lattice Join',
     fill: '#23193b',
     stroke: '#a78bfa',
     badgeBg: '#4c1d95',
     badgeText: '#ddd6fe',
   },
   Widened: {
-    label: 'Widened',
     fill: '#362111',
     stroke: '#fb923c',
     badgeBg: '#7c2d12',
     badgeText: '#fed7aa',
   },
   Narrowed: {
-    label: 'Narrowed',
     fill: '#0f2d24',
     stroke: '#34d399',
     badgeBg: '#065f46',
     badgeText: '#a7f3d0',
   },
   NegatedAbsence: {
-    label: 'Negated Absence',
     fill: '#381523',
     stroke: '#fb7185',
     badgeBg: '#881337',
@@ -160,10 +157,18 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
+function makeCode(text, className = '') {
+  const code = document.createElement('code');
+  if (className) code.className = className;
+  code.textContent = String(text ?? '');
+  return code;
+}
+
 export class ProofDagViewer {
-  constructor(svgContainerEl, inspectorEl) {
+  constructor(svgContainerEl, inspectorEl, lang = 'en') {
     this.container = svgContainerEl;
     this.inspector = inspectorEl;
+    this.lang = lang === 'zh' ? 'zh' : 'en';
     this.dag = null;
     this.selectedId = null;
     this.scale = 1;
@@ -176,27 +181,75 @@ export class ProofDagViewer {
     this.dragging = false;
     this.dragStart = { x: 0, y: 0, tx: 0, ty: 0 };
     this.nodeElements = new Map();
+    this.nodeBadgeElements = new Map();
     this.edgeElements = [];
+    this.lastPlaceholder = null;
   }
 
-  clear(placeholderText = 'Click any table row to inspect its causal Proof DAG.') {
+  getDict() {
+    return I18N[this.lang] || I18N.en;
+  }
+
+  getTypeMeta(type) {
+    const map = NODE_TYPE_META[this.lang] || NODE_TYPE_META.en;
+    return map[type] || map.EdbFact;
+  }
+
+  setLang(lang) {
+    this.lang = lang === 'zh' ? 'zh' : 'en';
+    if (!this.dag) {
+      if (this.lastPlaceholder === null) {
+        this.clear(this.getDict().dagEmptyDefault);
+      } else {
+        const insEl = document.createElement('div');
+        insEl.className = 'inspector-empty';
+        insEl.textContent = this.getDict().inspectorNone;
+        this.inspector.replaceChildren(insEl);
+      }
+      return;
+    }
+
+    const rootId = Number(this.dag.root);
+    const dict = this.getDict();
+    for (const [id, badgeEl] of this.nodeBadgeElements.entries()) {
+      const node = this.dag.nodes?.[String(id)];
+      if (!node) continue;
+      const meta = this.getTypeMeta(node.type);
+      badgeEl.textContent =
+        id === rootId ? `#${id} ${meta.short} · ${dict.svgRootSuffix}` : `#${id} ${meta.short}`;
+    }
+    if (this.selectedId !== null) {
+      this.renderInspector(this.selectedId);
+    }
+  }
+
+  clear(placeholderText) {
+    const dict = this.getDict();
+    const resolved = placeholderText === undefined ? dict.dagEmptyDefault : String(placeholderText ?? '');
+    this.lastPlaceholder = placeholderText === undefined ? null : resolved;
     this.dag = null;
     this.selectedId = null;
+    this.nodeElements.clear();
+    this.nodeBadgeElements.clear();
+    this.edgeElements = [];
+
     const emptyEl = document.createElement('div');
     emptyEl.className = 'dag-empty';
-    emptyEl.textContent = String(placeholderText ?? '');
+    emptyEl.textContent = resolved;
     this.container.replaceChildren(emptyEl);
 
     const insEl = document.createElement('div');
     insEl.className = 'inspector-empty';
-    insEl.textContent = 'No node selected.';
+    insEl.textContent = dict.inspectorNone;
     this.inspector.replaceChildren(insEl);
   }
 
   render(dag) {
+    const dict = this.getDict();
     this.dag = dag;
+    this.lastPlaceholder = null;
     if (!dag || !dag.nodes || Object.keys(dag.nodes).length === 0) {
-      this.clear('No proof nodes available (was provenance enabled?).');
+      this.clear(dict.dagEmptyNoNodes);
       return;
     }
 
@@ -313,6 +366,7 @@ export class ProofDagViewer {
     vp.appendChild(nodesG);
 
     this.nodeElements.clear();
+    this.nodeBadgeElements.clear();
     this.edgeElements = [];
 
     // Draw edges (from premise/child bottom -> derived/parent top)
@@ -365,6 +419,7 @@ export class ProofDagViewer {
       const node = nodesMap[String(id)];
       const p = pos.get(id);
       const st = NODE_STYLES[node.type] || NODE_STYLES.EdbFact;
+      const meta = this.getTypeMeta(node.type);
       const isRoot = id === rootId;
       const summary = getNodeSummaryLines(id, node);
 
@@ -376,7 +431,6 @@ export class ProofDagViewer {
         tabindex: '0',
       });
 
-      // Root glow halo
       if (isRoot) {
         g.appendChild(
           svgEl('rect', {
@@ -408,8 +462,9 @@ export class ProofDagViewer {
         }),
       );
 
-      // Top badge pill
-      const badgeLabel = isRoot ? `#${id} ${st.label} · ROOT` : `#${id} ${st.label}`;
+      const badgeLabel = isRoot
+        ? `#${id} ${meta.short} · ${dict.svgRootSuffix}`
+        : `#${id} ${meta.short}`;
       const badgeText = svgEl('text', {
         x: 10,
         y: 16,
@@ -420,8 +475,8 @@ export class ProofDagViewer {
       });
       badgeText.textContent = badgeLabel;
       g.appendChild(badgeText);
+      this.nodeBadgeElements.set(id, badgeText);
 
-      // Main tuple title
       const titleEl = svgEl('text', {
         x: 10,
         y: compact ? 33 : 36,
@@ -433,7 +488,6 @@ export class ProofDagViewer {
       titleEl.textContent = truncate(summary.title, compact ? 25 : 28);
       g.appendChild(titleEl);
 
-      // Subtitle (value / rule / reason)
       const subEl = svgEl('text', {
         x: 10,
         y: compact ? 48 : 53,
@@ -538,86 +592,227 @@ export class ProofDagViewer {
     this.renderInspector(id);
   }
 
+  makeJumpButton(targetId, isNeg = false) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = isNeg ? 'node-jump neg' : 'node-jump';
+    btn.textContent = `#${targetId}`;
+    btn.addEventListener('click', () => {
+      this.selectNode(Number(targetId));
+    });
+    return btn;
+  }
+
+  buildNaturalSummary(node) {
+    const d = this.getDict().summarizeNode;
+    if (node.type === 'EdbFact') {
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      const valStr = node.value !== undefined ? formatProofValue(node.value) : undefined;
+      return d.EdbFact(node.rel, keyStr, valStr, node.epoch);
+    }
+    if (node.type === 'RuleDerivation') {
+      const h = node.head || {};
+      const keyStr = (h.key || []).map(formatProofValue).join(', ');
+      return d.RuleDerivation(
+        h.rel || '?',
+        keyStr,
+        node.rule_id,
+        (node.premises || []).length,
+        (node.negations || []).length,
+        (node.aggregates || []).length,
+      );
+    }
+    if (node.type === 'LatticeJoin') {
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      return d.LatticeJoin(node.rel, keyStr, (node.inputs || []).length, formatProofValue(node.value));
+    }
+    if (node.type === 'Widened') {
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      return d.Widened(
+        node.rel,
+        keyStr,
+        node.upgrades_count,
+        node.threshold_k,
+        formatProofValue(node.joined_value),
+        formatProofValue(node.widened_value),
+      );
+    }
+    if (node.type === 'Narrowed') {
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      return d.Narrowed(
+        node.rel,
+        keyStr,
+        node.step,
+        formatProofValue(node.prior_value),
+        formatProofValue(node.narrowed_value),
+      );
+    }
+    if (node.type === 'NegatedAbsence') {
+      const patStr = (node.key_pattern || []).map(formatProofValue).join(', ');
+      return d.NegatedAbsence(node.rel, patStr, node.stratum, node.reason);
+    }
+    return '';
+  }
+
   renderInspector(id) {
+    const dict = this.getDict();
     const node = this.dag?.nodes?.[String(id)];
     if (!node) {
       const el = document.createElement('div');
       el.className = 'inspector-empty';
-      el.textContent = `Node #${id} not found.`;
+      el.textContent = dict.inspectorNotFound(id);
       this.inspector.replaceChildren(el);
       return;
     }
-    const st = NODE_STYLES[node.type] || NODE_STYLES.EdbFact;
-    const esc = (s) =>
-      String(s ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
 
-    const rows = [];
+    const st = NODE_STYLES[node.type] || NODE_STYLES.EdbFact;
+    const meta = this.getTypeMeta(node.type);
+    const frag = document.createDocumentFragment();
+
+    // Header pill + root tag
+    const head = document.createElement('div');
+    head.className = 'inspector-head';
+
+    const pill = document.createElement('span');
+    pill.className = 'node-pill';
+    pill.style.background = st.badgeBg;
+    pill.style.color = st.badgeText;
+    pill.style.borderColor = st.stroke;
+    pill.textContent = `#${id} · ${meta.legend}`;
+    head.appendChild(pill);
+
+    if (id === Number(this.dag.root)) {
+      const rootTag = document.createElement('span');
+      rootTag.className = 'root-tag';
+      rootTag.textContent = dict.rootTag;
+      head.appendChild(rootTag);
+    }
+    frag.appendChild(head);
+
+    // Plain-language natural summary
+    const summaryText = this.buildNaturalSummary(node);
+    if (summaryText) {
+      const sumEl = document.createElement('p');
+      sumEl.className = 'inspector-summary';
+      sumEl.textContent = summaryText;
+      frag.appendChild(sumEl);
+    }
+
+    // Detail grid (pure createElement + textContent)
+    const grid = document.createElement('div');
+    grid.className = 'inspector-grid';
+
+    const addRow = (label, buildVal) => {
+      const kEl = document.createElement('div');
+      kEl.className = 'ins-k';
+      kEl.textContent = label;
+      const vEl = document.createElement('div');
+      vEl.className = 'ins-v';
+      buildVal(vEl);
+      grid.appendChild(kEl);
+      grid.appendChild(vEl);
+    };
+
     if (node.type === 'EdbFact') {
-      rows.push(['Relation', `<code>${esc(node.rel)}</code>`]);
-      rows.push(['Key', `<code>[${esc((node.key || []).map(formatProofValue).join(', '))}]</code>`]);
-      if (node.value !== undefined) rows.push(['Value', `<code>${esc(formatProofValue(node.value))}</code>`]);
-      rows.push(['Epoch', `<code>${esc(node.epoch)}</code>`]);
+      addRow(dict.insRelation, (v) => v.appendChild(makeCode(node.rel)));
+      addRow(dict.insKey, (v) => v.appendChild(makeCode(`[${(node.key || []).map(formatProofValue).join(', ')}]`)));
+      if (node.value !== undefined) {
+        addRow(dict.insValue, (v) => v.appendChild(makeCode(formatProofValue(node.value))));
+      }
+      addRow(dict.insEpoch, (v) => v.appendChild(makeCode(node.epoch)));
     } else if (node.type === 'RuleDerivation') {
       const h = node.head || {};
-      rows.push(['Derived', `<code>${esc(h.rel)}(${esc((h.key || []).map(formatProofValue).join(', '))})${h.value !== undefined ? ` ; ${esc(formatProofValue(h.value))}` : ''}</code>`]);
-      rows.push([`Rule #${esc(node.rule_id)}`, `<code class="rule-code">${esc(node.rule_name)}</code>`]);
-      if (node.premises?.length) rows.push(['Premises', node.premises.map((p) => `<button class="node-jump" data-jump="${esc(p)}">#${esc(p)}</button>`).join(' ')]);
-      if (node.negations?.length) rows.push(['Negations', node.negations.map((n) => `<button class="node-jump neg" data-jump="${esc(n)}">#${esc(n)}</button>`).join(' ')]);
+      const keyStr = (h.key || []).map(formatProofValue).join(', ');
+      const derivedStr = `${h.rel}(${keyStr})${h.value !== undefined ? ` ; ${formatProofValue(h.value)}` : ''}`;
+      addRow(dict.insDerived, (v) => v.appendChild(makeCode(derivedStr)));
+      addRow(dict.insRule(node.rule_id), (v) => v.appendChild(makeCode(node.rule_name, 'rule-code')));
+      if (node.premises?.length) {
+        addRow(dict.insPremises, (v) => {
+          for (const p of node.premises) v.appendChild(this.makeJumpButton(p, false));
+        });
+      }
+      if (node.negations?.length) {
+        addRow(dict.insNegations, (v) => {
+          for (const n of node.negations) v.appendChild(this.makeJumpButton(n, true));
+        });
+      }
       if (node.aggregates?.length) {
-        const aggHtml = node.aggregates
-          .map(
-            (a) =>
-              `<code>${esc(a.op)} over ${esc(a.rel)}[group=${esc((a.group_key || []).map(formatProofValue).join(','))}] → ${esc(formatProofValue(a.result))} (${esc(a.matched_count)} rows)</code>`,
-          )
-          .join('<br>');
-        rows.push(['Aggregates', aggHtml]);
+        addRow(dict.insAggregates, (v) => {
+          node.aggregates.forEach((a, idx) => {
+            if (idx > 0) v.appendChild(document.createElement('br'));
+            const grp = (a.group_key || []).map(formatProofValue).join(',');
+            v.appendChild(
+              makeCode(dict.insAggDetail(a.op, a.rel, grp, formatProofValue(a.result), a.matched_count)),
+            );
+          });
+        });
       }
     } else if (node.type === 'LatticeJoin') {
-      rows.push(['Relation', `<code>${esc(node.rel)}(${esc((node.key || []).map(formatProofValue).join(', '))})</code>`]);
-      rows.push(['Joined Value', `<code>${esc(formatProofValue(node.value))}</code>`]);
-      rows.push(['Inputs', (node.inputs || []).map((i) => `<button class="node-jump" data-jump="${esc(i)}">#${esc(i)}</button>`).join(' ')]);
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      addRow(dict.insRelation, (v) => v.appendChild(makeCode(`${node.rel}(${keyStr})`)));
+      addRow(dict.insJoinedVal, (v) => v.appendChild(makeCode(formatProofValue(node.value))));
+      addRow(dict.insInputs, (v) => {
+        for (const i of node.inputs || []) v.appendChild(this.makeJumpButton(i, false));
+      });
     } else if (node.type === 'Widened') {
-      rows.push(['Relation', `<code>${esc(node.rel)}(${esc((node.key || []).map(formatProofValue).join(', '))})</code>`]);
-      rows.push(['Previous', `<button class="node-jump" data-jump="${esc(node.prev_node)}">#${esc(node.prev_node)}</button> <code>${esc(formatProofValue(node.prev_value))}</code>`]);
-      rows.push(['Trigger', `<button class="node-jump" data-jump="${esc(node.trigger_node)}">#${esc(node.trigger_node)}</button> <code>${esc(formatProofValue(node.trigger_value))}</code>`]);
-      rows.push(['Joined → Widened', `<code>${esc(formatProofValue(node.joined_value))}</code> → <code class="warn-code">${esc(formatProofValue(node.widened_value))}</code>`]);
-      rows.push(['Upgrades / Delay k', `<code>${esc(node.upgrades_count)} / ${esc(node.threshold_k)}</code>`]);
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      addRow(dict.insRelation, (v) => v.appendChild(makeCode(`${node.rel}(${keyStr})`)));
+      addRow(dict.insPrevious, (v) => {
+        v.appendChild(this.makeJumpButton(node.prev_node, false));
+        v.appendChild(document.createTextNode(' '));
+        v.appendChild(makeCode(formatProofValue(node.prev_value)));
+      });
+      addRow(dict.insTrigger, (v) => {
+        v.appendChild(this.makeJumpButton(node.trigger_node, false));
+        v.appendChild(document.createTextNode(' '));
+        v.appendChild(makeCode(formatProofValue(node.trigger_value)));
+      });
+      addRow(dict.insJoinedToWidened, (v) => {
+        v.appendChild(makeCode(formatProofValue(node.joined_value)));
+        v.appendChild(document.createTextNode(' → '));
+        v.appendChild(makeCode(formatProofValue(node.widened_value), 'warn-code'));
+      });
+      addRow(dict.insUpgradesDelay, (v) =>
+        v.appendChild(makeCode(`${node.upgrades_count} / ${node.threshold_k}`)),
+      );
     } else if (node.type === 'Narrowed') {
-      rows.push(['Relation', `<code>${esc(node.rel)}(${esc((node.key || []).map(formatProofValue).join(', '))})</code>`]);
-      rows.push(['Prior (Widened)', `<button class="node-jump" data-jump="${esc(node.prior_node)}">#${esc(node.prior_node)}</button> <code>${esc(formatProofValue(node.prior_value))}</code>`]);
-      rows.push(['RHS Bound', `<button class="node-jump" data-jump="${esc(node.rhs_node)}">#${esc(node.rhs_node)}</button> <code>${esc(formatProofValue(node.rhs_value))}</code>`]);
-      rows.push(['Prior → Narrowed', `<code>${esc(formatProofValue(node.prior_value))}</code> → <code style="color:#6ee7b7;font-weight:700;">${esc(formatProofValue(node.narrowed_value))}</code>`]);
-      rows.push(['Narrowing Step', `<code>step #${esc(node.step)}</code>`]);
+      const keyStr = (node.key || []).map(formatProofValue).join(', ');
+      addRow(dict.insRelation, (v) => v.appendChild(makeCode(`${node.rel}(${keyStr})`)));
+      addRow(dict.insPriorWidened, (v) => {
+        v.appendChild(this.makeJumpButton(node.prior_node, false));
+        v.appendChild(document.createTextNode(' '));
+        v.appendChild(makeCode(formatProofValue(node.prior_value)));
+      });
+      addRow(dict.insRhsBound, (v) => {
+        v.appendChild(this.makeJumpButton(node.rhs_node, false));
+        v.appendChild(document.createTextNode(' '));
+        v.appendChild(makeCode(formatProofValue(node.rhs_value)));
+      });
+      addRow(dict.insPriorToNarrowed, (v) => {
+        v.appendChild(makeCode(formatProofValue(node.prior_value)));
+        v.appendChild(document.createTextNode(' → '));
+        v.appendChild(makeCode(formatProofValue(node.narrowed_value), 'narrow-code'));
+      });
+      addRow(dict.insNarrowStep, (v) => v.appendChild(makeCode(dict.insStepText(node.step))));
     } else if (node.type === 'NegatedAbsence') {
-      rows.push(['Negated Atom', `<code>not ${esc(node.rel)}(${esc((node.key_pattern || []).map(formatProofValue).join(', '))})</code>`]);
-      rows.push(['Reason', `<code class="neg-code">${esc(node.reason)}</code>`]);
-      rows.push(['Stratum / Epoch', `<code>stratum ${esc(node.stratum)} · epoch ${esc(node.epoch)}</code>`]);
+      const patStr = (node.key_pattern || []).map(formatProofValue).join(', ');
+      addRow(dict.insNegAtom, (v) => v.appendChild(makeCode(`not ${node.rel}(${patStr})`)));
+      addRow(dict.insReason, (v) => v.appendChild(makeCode(node.reason, 'neg-code')));
+      addRow(dict.insStratumEpoch, (v) =>
+        v.appendChild(makeCode(dict.insStratumEpochText(node.stratum, node.epoch))),
+      );
       const expVal = node.expected !== undefined ? node.expected : node.expected_value;
       const actVal = node.actual !== undefined ? node.actual : node.actual_value;
       if (expVal !== undefined) {
-        rows.push(['Expected vs Actual', `<code>${esc(formatProofValue(expVal))}</code> vs <code>${esc(formatProofValue(actVal))}</code>`]);
+        addRow(dict.insExpectedActual, (v) => {
+          v.appendChild(makeCode(formatProofValue(expVal)));
+          v.appendChild(document.createTextNode(' vs '));
+          v.appendChild(makeCode(formatProofValue(actVal)));
+        });
       }
     }
 
-    this.inspector.innerHTML = `
-      <div class="inspector-head">
-        <span class="node-pill" style="background:${st.badgeBg};color:${st.badgeText};border-color:${st.stroke}">#${esc(id)} · ${esc(st.label)}</span>
-        ${id === Number(this.dag.root) ? '<span class="root-tag">ROOT CONCLUSION</span>' : ''}
-      </div>
-      <div class="inspector-grid">
-        ${rows.map(([k, v]) => `<div class="ins-k">${k}</div><div class="ins-v">${v}</div>`).join('')}
-      </div>
-    `;
-
-    this.inspector.querySelectorAll('.node-jump').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const targetId = Number(btn.getAttribute('data-jump'));
-        this.selectNode(targetId);
-      });
-    });
+    frag.appendChild(grid);
+    this.inspector.replaceChildren(frag);
   }
 }

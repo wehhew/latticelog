@@ -6,6 +6,17 @@ import {
   E006_ERROR_SNIPPET,
 } from './samples.js';
 import { ProofDagViewer, formatProofValue } from './dag.js';
+import {
+  DOCS_URL,
+  DSL_CHEATSHEET,
+  I18N,
+  NODE_TYPE_META,
+  SCENARIO_CARDS,
+  loadGuideHidden,
+  persistGuideHidden,
+  persistLang,
+  resolveInitialLang,
+} from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -13,41 +24,90 @@ const SAMPLE_520_URL = new URL('./samples/npm-lock-520pkgs.json', import.meta.ur
 
 const state = {
   rt: null,
+  lang: 'en',
+  guideHidden: false,
   mode: 'audit', // 'audit' | 'playground'
   // Audit state
   auditRawDoc: null,
-  auditSourceName: '',
+  auditSourceKind: 'npm', // 'npm' | 'cdx' | '520' | 'custom'
+  auditCustomName: '',
   auditData: null,
   auditBaseline: null,
   auditTab: 'vuln', // 'vuln' | 'lic' | 'hops' | 'translic'
   auditSearch: '',
+  auditSelectedKey: null,
   edgeFilter: '',
+  lastWhatIfAction: null,
   // Playground state
   pgData: null,
   pgActiveRel: null,
   pgPreset: 'sbom',
+  pgScenario: 'sbom', // 'sbom' | 'guard' | 'rbac' | 'mesh' | 'ssa' | 'e006' | 'audit-rules'
+  pgSelectedRowIdx: 0,
+  lastDiagCode: null,
+  // Top stats cache for live language switch
+  lastStats: null,
+  lastElapsedMs: null,
   // DAG state
   dagJsonMode: false,
   lastDag: null,
+  lastDagMeta: { kind: 'idle' },
   dagViewer: null,
 };
+
+function dict() {
+  return I18N[state.lang] || I18N.en;
+}
 
 function fmtMs(ms) {
   if (ms < 1) return `${(ms * 1000).toFixed(0)} µs`;
   return `${ms.toFixed(2)} ms`;
 }
 
-function escHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = String(text);
+  return el;
+}
+
+function makeCode(text) {
+  const el = document.createElement('code');
+  el.textContent = String(text ?? '');
+  return el;
+}
+
+function getAuditSourceDisplayName() {
+  const d = dict();
+  if (state.auditSourceKind === 'npm') return d.sampleNpmName;
+  if (state.auditSourceKind === 'cdx') return d.sampleCdxName;
+  if (state.auditSourceKind === '520') return d.sample520Name;
+  return state.auditCustomName || 'custom.json';
+}
+
+function renderLoadedSourceLabel() {
+  const el = $('loaded-source-label');
+  const d = dict();
+  if (!state.auditData) {
+    el.textContent = d.dropzoneDefaultHint;
+    return;
+  }
+  const parts = d.loadedSource(getAuditSourceDisplayName(), state.auditData.format, state.auditData.root);
+  const frag = document.createDocumentFragment();
+  frag.appendChild(document.createTextNode(parts.prefix));
+  const strong = document.createElement('strong');
+  strong.textContent = parts.name;
+  frag.appendChild(strong);
+  frag.appendChild(document.createTextNode(parts.mid1));
+  frag.appendChild(makeCode(parts.fmt));
+  frag.appendChild(document.createTextNode(parts.mid2));
+  frag.appendChild(makeCode(parts.root));
+  el.replaceChildren(frag);
 }
 
 function showAuditError(msg) {
   $('audit-error').classList.add('visible');
-  $('audit-error-pre').textContent = String(msg || 'Unknown audit engine error');
+  $('audit-error-pre').textContent = String(msg || dict().auditUnknownError);
 }
 
 function clearAuditError() {
@@ -65,12 +125,238 @@ function showBootError(err) {
 }
 
 function updateTopStats(stats, elapsedMs) {
-  $('stat-time').textContent = `eval: ${fmtMs(elapsedMs)}`;
+  state.lastStats = stats;
+  state.lastElapsedMs = elapsedMs;
+  const d = dict();
+  $('stat-time').textContent = d.statEval(elapsedMs === null || elapsedMs === undefined ? '—' : fmtMs(elapsedMs));
   if (!stats) return;
-  $('stat-facts').textContent = `facts: ${stats.total_facts}`;
-  $('stat-iters').textContent = `iters: ${stats.iterations}`;
-  $('stat-strata').textContent = `strata: ${stats.strata_evaluated}`;
-  $('stat-proofs').textContent = `proofs: ${stats.proof_nodes}`;
+  $('stat-facts').textContent = d.statFacts(stats.total_facts);
+  $('stat-iters').textContent = d.statIters(stats.iterations);
+  $('stat-strata').textContent = d.statStrata(stats.strata_evaluated);
+  $('stat-proofs').textContent = d.statProofs(stats.proof_nodes);
+}
+
+function renderScenarioCard() {
+  const cards = SCENARIO_CARDS[state.lang] || SCENARIO_CARDS.en;
+  let key;
+  if (state.mode === 'audit') {
+    key = `audit-${state.auditSourceKind}`;
+  } else {
+    key = state.pgScenario || state.pgPreset || 'sbom';
+  }
+  const card = cards[key] || cards['audit-npm'];
+  $('scenario-badge').textContent = card.badge;
+  $('scenario-title').textContent = card.title;
+  $('scenario-what').textContent = card.what;
+  $('scenario-try').textContent = card.tryNext;
+}
+
+function renderDslCheatsheet() {
+  const sheet = DSL_CHEATSHEET[state.lang] || DSL_CHEATSHEET.en;
+  $('dsl-cheatsheet-summary').textContent = sheet.summary;
+  const body = $('dsl-cheatsheet-body');
+  const frag = document.createDocumentFragment();
+  for (const item of sheet.items) {
+    const codeWrap = makeEl('div', 'cheatsheet-code');
+    codeWrap.appendChild(makeCode(item.code));
+    const descWrap = makeEl('div', 'cheatsheet-desc', item.desc);
+    frag.appendChild(codeWrap);
+    frag.appendChild(descWrap);
+  }
+  body.replaceChildren(frag);
+}
+
+function applyGuideVisibility() {
+  const bar = $('onboarding-guide');
+  const btn = $('btn-show-guide');
+  bar.classList.toggle('hidden', state.guideHidden);
+  btn.classList.toggle('accent', state.guideHidden);
+}
+
+function renderLangToggleButton() {
+  const btn = $('lang-toggle');
+  const zhSpan = makeEl('span', state.lang === 'zh' ? 'lang-active' : '', '中文');
+  const sepSpan = makeEl('span', 'lang-sep', '/');
+  const enSpan = makeEl('span', state.lang === 'en' ? 'lang-active' : '', 'EN');
+  btn.replaceChildren(zhSpan, document.createTextNode(' '), sepSpan, document.createTextNode(' '), enSpan);
+}
+
+function renderBackendBadge() {
+  const d = dict();
+  const btn = $('backend-toggle');
+  btn.title = d.backendSwitchTitle;
+  if (!state.rt) {
+    btn.textContent = d.backendLabel('…');
+    return;
+  }
+  const label = state.rt.backend === 'wasm-gc' ? 'Wasm-GC' : 'JS ESM';
+  btn.textContent = d.backendLabel(label);
+}
+
+function renderDagHeaderText() {
+  const d = dict();
+  $('dag-heading').textContent = d.dagHeading;
+  $('btn-dag-zoom-out').title = d.btnZoomOutTitle;
+  $('btn-dag-fit').textContent = d.btnFit;
+  $('btn-dag-fit').title = d.btnFitTitle;
+  $('btn-dag-zoom-in').title = d.btnZoomInTitle;
+  $('btn-dag-toggle-json').textContent = state.dagJsonMode ? d.btnSvgGraph : d.btnRawJson;
+
+  const meta = state.lastDagMeta || { kind: 'idle' };
+  if (meta.kind === 'ok') {
+    $('dag-meta').textContent = d.dagMetaNodes(meta.nodeCount, fmtMs(meta.elapsedMs));
+    $('dag-target').textContent = `explain("${meta.rel}", ${JSON.stringify(meta.keyArr)})`;
+  } else if (meta.kind === 'error') {
+    $('dag-meta').textContent = d.dagMetaError(meta.code);
+    $('dag-target').textContent = `${meta.rel}(${meta.keyArr.join(', ')}) — ${meta.message}`;
+  } else if (meta.kind === 'not_found') {
+    $('dag-meta').textContent = d.dagMetaNotFound;
+    $('dag-target').textContent = d.dagTargetAbsent(meta.rel, meta.keyArr.join(', '));
+  } else {
+    $('dag-meta').textContent = d.dagMetaIdle;
+    $('dag-target').textContent = d.dagTargetDefault;
+  }
+
+  const legendMeta = NODE_TYPE_META[state.lang] || NODE_TYPE_META.en;
+  document.querySelectorAll('#dag-legend .legend-chip').forEach((chip) => {
+    const type = chip.getAttribute('data-legend-type');
+    const info = legendMeta[type];
+    if (!info) return;
+    chip.title = info.tip;
+    const txt = chip.querySelector('.legend-text');
+    if (txt) txt.textContent = info.legend;
+  });
+}
+
+function applyLanguage(lang, { persist = false } = {}) {
+  state.lang = lang === 'zh' ? 'zh' : 'en';
+  if (persist) persistLang(state.lang);
+
+  const d = dict();
+  document.documentElement.lang = state.lang;
+  document.title = d.pageTitle;
+
+  renderLangToggleButton();
+  $('pill-offline').textContent = d.offlinePill;
+  renderBackendBadge();
+  $('btn-show-guide').textContent = d.guideRestoreBtn;
+  $('btn-show-guide').title = d.guideRestoreTitle;
+
+  const docsLink = $('link-docs');
+  docsLink.href = DOCS_URL[state.lang] || DOCS_URL.en;
+  docsLink.textContent = d.navDocs;
+  $('link-github').textContent = d.navGithub;
+  $('link-mcp').textContent = d.navMcp;
+
+  $('mode-audit-btn').textContent = d.modeAudit;
+  $('mode-playground-btn').textContent = d.modePlayground;
+
+  $('boot-error-title').textContent = d.bootErrorTitle;
+  $('onboarding-text').textContent = d.onboardingText;
+  $('btn-hide-guide').textContent = d.hideGuideBtn;
+  applyGuideVisibility();
+
+  // Dropzone & Audit labels
+  const dzTitle = $('dropzone-title');
+  dzTitle.replaceChildren(
+    document.createTextNode(d.dropzoneTitlePrefix),
+    makeCode('package-lock.json'),
+    document.createTextNode(d.dropzoneTitleMid),
+  );
+  $('choose-file-text').textContent = d.chooseFile;
+  $('btn-sample-npm').textContent = d.btnSampleNpm;
+  $('btn-sample-cdx').textContent = d.btnSampleCdx;
+  $('btn-sample-520').textContent = d.btnSample520;
+  $('btn-open-audit-rules').textContent = d.btnInspectRules;
+  $('btn-open-audit-rules').title = d.btnInspectRulesTitle;
+  $('audit-error-title').textContent = d.auditErrorTitle;
+  renderLoadedSourceLabel();
+
+  $('kpi-prod-label').textContent = d.kpiProd;
+  $('kpi-vuln-label').textContent = d.kpiVuln;
+  $('kpi-lic-label').textContent = d.kpiLic;
+  $('kpi-time-label').textContent = d.kpiTime;
+  $('btn-reset-whatif').textContent = d.btnResetWhatif;
+
+  $('tab-vuln-label').textContent = d.tabVuln;
+  $('tab-lic-label').textContent = d.tabLic;
+  $('tab-hops-label').textContent = d.tabHops;
+  $('tab-translic-label').textContent = d.tabTranslic;
+  $('audit-search').placeholder = d.auditSearchPlaceholder;
+
+  const auditHint = $('audit-click-hint');
+  auditHint.replaceChildren(
+    document.createTextNode(d.auditClickHintPrefix),
+    makeCode('engine.explain(rel, key)'),
+    document.createTextNode(d.auditClickHintSuffix),
+  );
+
+  const wifTitle = $('whatif-title');
+  wifTitle.replaceChildren(
+    document.createTextNode(d.whatifTitlePrefix),
+    makeCode('retract'),
+    document.createTextNode(d.whatifTitleMid),
+    makeCode('add_fact'),
+    document.createTextNode(d.whatifTitleSuffix),
+  );
+  $('whatif-tab-edges').textContent = d.whatifTabEdges;
+  $('whatif-tab-vex').textContent = d.whatifTabVex;
+  $('edge-filter').placeholder = d.edgeFilterPlaceholder;
+  $('cve-pkg').placeholder = d.cvePkgPlaceholder;
+  $('cve-id').placeholder = d.cveIdPlaceholder;
+  $('cve-sum').placeholder = d.cveSumPlaceholder;
+  if ($('cve-sum').value === I18N.en.cveSumDefault || $('cve-sum').value === I18N.zh.cveSumDefault) {
+    $('cve-sum').value = d.cveSumDefault;
+  }
+  $('btn-add-cve').textContent = d.btnAddCve;
+
+  // Playground labels
+  $('presets-title').textContent = d.presetsTitle;
+  document.querySelectorAll('[data-preset]').forEach((btn) => {
+    const key = btn.getAttribute('data-preset');
+    if (d.presetLabels[key]) btn.textContent = d.presetLabels[key];
+  });
+  $('btn-inject-e006').textContent = d.btnInjectE006;
+  $('pg-prov-label').textContent = d.pgProvLabel;
+  $('pg-narrow-label').textContent = d.pgNarrowLabel;
+  $('pg-thresh-label').textContent = d.pgThreshLabel;
+  $('btn-pg-run').textContent = d.btnPgRun;
+  $('pg-diag-title').textContent = state.lastDiagCode ? d.pgDiagTitle(state.lastDiagCode) : d.pgDiagDefault;
+
+  const qTitle = $('pg-query-title');
+  qTitle.replaceChildren(
+    document.createTextNode(d.pgQueryTitlePrefix),
+    makeCode('query_json'),
+    document.createTextNode(d.pgQueryTitleMid),
+    makeCode('Allowd'),
+    document.createTextNode(d.pgQueryTitleSuffix),
+  );
+  $('pg-rel-input').placeholder = d.pgRelPlaceholder;
+  $('btn-pg-query-rel').textContent = d.btnPgQueryRel;
+  $('pg-derived-title').textContent = d.pgDerivedTitle;
+
+  renderScenarioCard();
+  renderDslCheatsheet();
+  updateTopStats(state.lastStats, state.lastElapsedMs);
+  renderDagHeaderText();
+
+  if (state.auditData) {
+    renderAuditAll(state.lastElapsedMs ?? 0, state.lastWhatIfAction, { autoExplain: false });
+  } else {
+    $('kpi-prod-sub').textContent = d.kpiProdSubInit;
+    $('kpi-vuln-sub').textContent = d.kpiVulnSubInit;
+    $('kpi-lic-sub').textContent = d.kpiLicSubInit;
+    $('kpi-time-sub').textContent = d.kpiTimeSubInit;
+  }
+
+  if (state.pgData) {
+    renderPlaygroundTabs();
+    renderPlaygroundTable({ autoExplainFirst: false });
+  }
+
+  if (state.dagViewer) {
+    state.dagViewer.setLang(state.lang);
+  }
 }
 
 function setMode(mode) {
@@ -79,10 +365,20 @@ function setMode(mode) {
   $('mode-playground-btn').classList.toggle('active', mode === 'playground');
   $('audit-view').classList.toggle('hidden', mode !== 'audit');
   $('playground-view').classList.toggle('hidden', mode !== 'playground');
-  if (mode === 'playground' && !state.pgData) {
-    loadPlaygroundPreset(state.pgPreset, true);
-  } else if (mode === 'audit' && !state.auditData) {
-    loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'fintech-checkout package-lock.json (built-in)');
+  renderScenarioCard();
+  if (mode === 'playground') {
+    if (!state.pgData) {
+      loadPlaygroundPreset(state.pgPreset, true);
+    } else {
+      renderPlaygroundTabs();
+      renderPlaygroundTable({ autoExplainFirst: true });
+    }
+  } else if (mode === 'audit') {
+    if (!state.auditData) {
+      loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'npm');
+    } else {
+      renderAuditTable({ autoExplainFirst: true });
+    }
   }
 }
 
@@ -90,27 +386,28 @@ function setMode(mode) {
 // Proof DAG helper
 // ============================================================
 function showProofDag(rel, keyArr, respJsonStr, elapsedMs) {
+  const d = dict();
   const res = JSON.parse(respJsonStr);
   if (!res.ok) {
     state.lastDag = null;
-    $('dag-meta').textContent = `error ${res.code}`;
-    $('dag-target').textContent = `${rel}(${keyArr.join(', ')}) — ${res.message}`;
+    state.lastDagMeta = { kind: 'error', rel, keyArr, code: res.code, message: res.message };
+    renderDagHeaderText();
     state.dagViewer.clear(res.diagnostic || res.message);
     $('dag-json-pre').textContent = JSON.stringify(res, null, 2);
     return;
   }
   if (!res.found || !res.dag) {
     state.lastDag = null;
-    $('dag-meta').textContent = 'not found';
-    $('dag-target').textContent = `${rel}(${keyArr.join(', ')}) — tuple absent or provenance disabled`;
-    state.dagViewer.clear('Tuple not found or provenance was disabled for this run.');
+    state.lastDagMeta = { kind: 'not_found', rel, keyArr };
+    renderDagHeaderText();
+    state.dagViewer.clear(d.dagEmptyAbsent);
     $('dag-json-pre').textContent = JSON.stringify(res, null, 2);
     return;
   }
   state.lastDag = res.dag;
   const nodeCount = Object.keys(res.dag.nodes || {}).length;
-  $('dag-meta').textContent = `${nodeCount} nodes · ${fmtMs(elapsedMs)}`;
-  $('dag-target').textContent = `explain("${rel}", ${JSON.stringify(keyArr)})`;
+  state.lastDagMeta = { kind: 'ok', rel, keyArr, nodeCount, elapsedMs };
+  renderDagHeaderText();
   $('dag-json-pre').textContent = JSON.stringify(res.dag, null, 2);
   state.dagViewer.render(res.dag);
 }
@@ -119,7 +416,7 @@ function setDagJsonMode(showJson) {
   state.dagJsonMode = showJson;
   $('dag-svg-container').classList.toggle('hidden', showJson);
   $('dag-json-wrap').classList.toggle('visible', showJson);
-  $('btn-dag-toggle-json').textContent = showJson ? 'SVG Graph' : 'Raw JSON';
+  renderDagHeaderText();
   if (!showJson && state.lastDag) {
     state.dagViewer.fitToView();
   }
@@ -128,9 +425,19 @@ function setDagJsonMode(showJson) {
 // ============================================================
 // AUDIT MODE
 // ============================================================
-function loadAuditDocument(jsonStr, sourceName) {
+function setActiveAuditTab(tab) {
+  state.auditTab = tab;
+  $('audit-tabs')
+    .querySelectorAll('.tab-btn')
+    .forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
+}
+
+function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
   state.auditRawDoc = jsonStr;
-  state.auditSourceName = sourceName;
+  state.auditSourceKind = sourceKind;
+  state.auditCustomName = customName;
+  state.lastWhatIfAction = null;
+  state.auditSelectedKey = null;
   clearAuditError();
   $('whatif-banner').classList.remove('visible');
 
@@ -151,43 +458,46 @@ function loadAuditDocument(jsonStr, sourceName) {
     lic: data.license_conflicts.length,
     copyleft: data.copyleft_risks.length,
   };
-  $('loaded-source-label').innerHTML = `Loaded <strong>${escHtml(sourceName)}</strong> · format <code>${escHtml(data.format)}</code> · root <code>${escHtml(data.root)}</code>`;
-  renderAuditAll(elapsed, null);
 
-  // Auto-explain the first vulnerability or license conflict so Proof DAG is immediately alive
+  // Pick first non-empty tab so row 0 is immediately highlighted and explained
   if (data.vuln_impacts.length > 0) {
-    const v = data.vuln_impacts.find((x) => x.pkg === data.root) || data.vuln_impacts[0];
-    explainAuditRow('VulnImpact', [v.pkg, v.origin_pkg, v.cve, v.sev]);
-  } else if (data.license_conflicts.length > 0) {
-    const c = data.license_conflicts[0];
-    explainAuditRow('LicenseConflict', [c.root, c.root_lic, c.bad_lic]);
+    setActiveAuditTab('vuln');
+  } else if (data.license_conflicts.length + data.copyleft_risks.length > 0) {
+    setActiveAuditTab('lic');
   } else if (data.prod_dist.length > 0) {
-    const p = data.prod_dist[0];
-    explainAuditRow('ProdDist', [p.pkg]);
+    setActiveAuditTab('hops');
+  } else {
+    setActiveAuditTab('translic');
   }
+
+  renderScenarioCard();
+  renderLoadedSourceLabel();
+  renderAuditAll(elapsed, null, { autoExplain: true });
 }
 
-function renderAuditAll(elapsedMs, whatIfAction) {
+function renderAuditAll(elapsedMs, whatIfAction, { autoExplain = false } = {}) {
   const d = state.auditData;
   if (!d) return;
+  const t = dict();
+  state.lastWhatIfAction = whatIfAction;
   updateTopStats(d.stats, elapsedMs);
 
   const totalPkgs = d.all_pkgs.length;
   const devFiltered = Math.max(0, totalPkgs - d.prod_dist.length);
   $('kpi-prod').textContent = d.prod_dist.length;
-  $('kpi-prod-sub').textContent = `${totalPkgs} total (${devFiltered} dev/unreached filtered)`;
+  $('kpi-prod-sub').textContent = t.kpiProdSub(totalPkgs, devFiltered);
 
   $('kpi-vuln').textContent = d.vuln_impacts.length;
   $('kpi-vuln').className = `kpi-val ${d.vuln_impacts.length > 0 ? 'danger' : 'good'}`;
   const activeCveIds = new Set(d.vuln_impacts.map((r) => r.cve)).size;
-  $('kpi-vuln-sub').textContent = `${activeCveIds} active CVE(s) across prod paths`;
+  $('kpi-vuln-sub').textContent = t.kpiVulnSub(activeCveIds);
 
   $('kpi-lic').textContent = d.license_conflicts.length;
   $('kpi-lic').className = `kpi-val ${d.license_conflicts.length > 0 ? 'warn' : 'good'}`;
-  $('kpi-lic-sub').textContent = `${d.copyleft_risks.length} copyleft package hit(s)`;
+  $('kpi-lic-sub').textContent = t.kpiLicSub(d.copyleft_risks.length);
 
   $('kpi-time').textContent = fmtMs(elapsedMs);
-  $('kpi-time-sub').textContent = `${d.stats.strata_evaluated} strata · ${d.stats.iterations} iters`;
+  $('kpi-time-sub').textContent = t.kpiTimeSub(d.stats.strata_evaluated, d.stats.iterations);
 
   $('cnt-vuln').textContent = d.vuln_impacts.length;
   $('cnt-lic').textContent = d.license_conflicts.length + d.copyleft_risks.length;
@@ -199,15 +509,24 @@ function renderAuditAll(elapsedMs, whatIfAction) {
     const dl = d.license_conflicts.length - state.auditBaseline.lic;
     const dp = d.prod_dist.length - state.auditBaseline.prod;
     const sign = (n) => (n > 0 ? `+${n}` : `${n}`);
-    $('whatif-banner-text').textContent =
-      `What-If [${whatIfAction}] recomputed in ${fmtMs(elapsedMs)} (${d.stats.strata_evaluated} strata) · ` +
-      `CVE Impacts: ${state.auditBaseline.vuln} → ${d.vuln_impacts.length} (${sign(dv)}) · ` +
-      `Lic Conflicts: ${state.auditBaseline.lic} → ${d.license_conflicts.length} (${sign(dl)}) · ` +
-      `Prod Pkgs: ${state.auditBaseline.prod} → ${d.prod_dist.length} (${sign(dp)})`;
+    $('whatif-banner-text').textContent = t.whatifBanner(
+      whatIfAction,
+      fmtMs(elapsedMs),
+      d.stats.strata_evaluated,
+      state.auditBaseline.vuln,
+      d.vuln_impacts.length,
+      sign(dv),
+      state.auditBaseline.lic,
+      d.license_conflicts.length,
+      sign(dl),
+      state.auditBaseline.prod,
+      d.prod_dist.length,
+      sign(dp),
+    );
     $('whatif-banner').classList.add('visible');
   }
 
-  renderAuditTable();
+  renderAuditTable({ autoExplainFirst: autoExplain });
   renderWhatIfEdges();
   renderWhatIfVex();
 }
@@ -219,130 +538,185 @@ function explainAuditRow(rel, keyArr) {
   showProofDag(rel, keyArr, resp, elapsed);
 }
 
-function renderAuditTable() {
+function buildTableHead(cols) {
+  const tr = document.createElement('tr');
+  for (const label of cols) {
+    const th = document.createElement('th');
+    th.textContent = label;
+    tr.appendChild(th);
+  }
+  return tr;
+}
+
+function buildEmptyRow(colSpan, text) {
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.colSpan = colSpan;
+  td.className = 'empty-cell';
+  td.textContent = text;
+  tr.appendChild(td);
+  return tr;
+}
+
+function renderAuditTable({ autoExplainFirst = false } = {}) {
   const d = state.auditData;
   if (!d) return;
+  const t = dict();
   const q = state.auditSearch.trim().toLowerCase();
   const thead = $('audit-thead');
   const tbody = $('audit-tbody');
-  tbody.innerHTML = '';
 
   const matchQ = (vals) => !q || vals.some((v) => String(v).toLowerCase().includes(q));
+  const rowEntries = [];
 
   if (state.auditTab === 'vuln') {
-    thead.innerHTML = '<tr><th>Impacted Package</th><th>Vulnerable Origin</th><th>CVE</th><th>Severity</th></tr>';
+    thead.replaceChildren(buildTableHead([t.colImpactedPkg, t.colVulnOrigin, t.colCve, t.colSeverity]));
     const rows = [...d.vuln_impacts]
       .sort((a, b) => (a.pkg === d.root ? -1 : b.pkg === d.root ? 1 : a.pkg.localeCompare(b.pkg)))
       .filter((r) => matchQ([r.pkg, r.origin_pkg, r.cve, r.sev]));
     if (rows.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">No active production CVE impacts!</td></tr>';
+      tbody.replaceChildren(buildEmptyRow(4, t.emptyVuln));
       return;
     }
     for (const r of rows) {
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
-      tr.innerHTML = `
-        <td>${r.pkg === d.root ? '<span class="badge neutral">ROOT</span> ' : ''}${escHtml(r.pkg)}</td>
-        <td>${escHtml(r.origin_pkg)}</td>
-        <td><strong>${escHtml(r.cve)}</strong></td>
-        <td><span class="badge ${escHtml(r.sev)}">${escHtml(r.sev)}</span></td>
-      `;
-      tr.addEventListener('click', () => {
-        tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('selected-row'));
-        tr.classList.add('selected-row');
-        explainAuditRow('VulnImpact', [r.pkg, r.origin_pkg, r.cve, r.sev]);
-      });
-      tbody.appendChild(tr);
+      const tdPkg = document.createElement('td');
+      if (r.pkg === d.root) {
+        tdPkg.appendChild(makeEl('span', 'badge neutral', t.badgeRoot));
+        tdPkg.appendChild(document.createTextNode(' '));
+      }
+      tdPkg.appendChild(document.createTextNode(r.pkg));
+      const tdOrig = makeEl('td', '', r.origin_pkg);
+      const tdCve = document.createElement('td');
+      tdCve.appendChild(makeEl('strong', '', r.cve));
+      const tdSev = document.createElement('td');
+      tdSev.appendChild(makeEl('span', `badge ${r.sev}`, r.sev));
+      tr.append(tdPkg, tdOrig, tdCve, tdSev);
+      const key = [r.pkg, r.origin_pkg, r.cve, r.sev];
+      rowEntries.push({ tr, rel: 'VulnImpact', key, sig: JSON.stringify(['VulnImpact', ...key]) });
     }
   } else if (state.auditTab === 'lic') {
-    thead.innerHTML = '<tr><th>Kind</th><th>Package</th><th>Detail</th><th>Copyleft License</th></tr>';
+    thead.replaceChildren(buildTableHead([t.colKind, t.colPackage, t.colDetail, t.colCopyleftLic]));
     const combined = [
       ...d.license_conflicts.map((c) => ({
         kind: 'LicenseConflict',
         pkg: c.root,
-        detail: `Permissive root (${c.root_lic})`,
+        detail: t.detailPermissiveRoot(c.root_lic),
         lic: c.bad_lic,
         key: [c.root, c.root_lic, c.bad_lic],
       })),
       ...d.copyleft_risks.map((c) => ({
         kind: 'CopyleftRisk',
         pkg: c.pkg,
-        detail: 'Transitive copyleft contagion',
+        detail: t.detailTransitiveCopyleft,
         lic: c.lic,
         key: [c.pkg, c.lic],
       })),
     ].filter((r) => matchQ([r.kind, r.pkg, r.detail, r.lic]));
     if (combined.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">No strong copyleft license risks in production graph!</td></tr>';
+      tbody.replaceChildren(buildEmptyRow(4, t.emptyLic));
       return;
     }
     for (const r of combined) {
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
-      tr.innerHTML = `
-        <td><span class="badge ${r.kind === 'LicenseConflict' ? 'critical' : 'copyleft'}">${escHtml(r.kind)}</span></td>
-        <td>${escHtml(r.pkg)}</td>
-        <td>${escHtml(r.detail)}</td>
-        <td><span class="badge copyleft">${escHtml(r.lic)}</span></td>
-      `;
-      tr.addEventListener('click', () => {
-        tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('selected-row'));
-        tr.classList.add('selected-row');
-        explainAuditRow(r.kind, r.key);
-      });
-      tbody.appendChild(tr);
+      const tdKind = document.createElement('td');
+      tdKind.appendChild(makeEl('span', `badge ${r.kind === 'LicenseConflict' ? 'critical' : 'copyleft'}`, r.kind));
+      const tdPkg = makeEl('td', '', r.pkg);
+      const tdDetail = makeEl('td', '', r.detail);
+      const tdLic = document.createElement('td');
+      tdLic.appendChild(makeEl('span', 'badge copyleft', r.lic));
+      tr.append(tdKind, tdPkg, tdDetail, tdLic);
+      rowEntries.push({ tr, rel: r.kind, key: r.key, sig: JSON.stringify([r.kind, ...r.key]) });
     }
   } else if (state.auditTab === 'hops') {
-    thead.innerHTML = '<tr><th>Production Package</th><th>Shortest Hops (Min&lt;Int&gt;)</th></tr>';
+    thead.replaceChildren(buildTableHead([t.colProdPkg, t.colShortestHops]));
     const rows = [...d.prod_dist]
       .sort((a, b) => Number(a.hops) - Number(b.hops) || a.pkg.localeCompare(b.pkg))
       .filter((r) => matchQ([r.pkg, r.hops]));
+    if (rows.length === 0) {
+      tbody.replaceChildren(buildEmptyRow(2, t.emptyRows));
+      return;
+    }
     for (const r of rows) {
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
-      tr.innerHTML = `
-        <td>${r.pkg === d.root ? '<span class="badge neutral">ROOT</span> ' : ''}${escHtml(r.pkg)}</td>
-        <td><span class="badge ${Number(r.hops) <= 1 ? 'safe' : 'neutral'}">${escHtml(r.hops)} hop${Number(r.hops) === 1 ? '' : 's'}</span></td>
-      `;
-      tr.addEventListener('click', () => {
-        tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('selected-row'));
-        tr.classList.add('selected-row');
-        explainAuditRow('ProdDist', [r.pkg]);
-      });
-      tbody.appendChild(tr);
+      const tdPkg = document.createElement('td');
+      if (r.pkg === d.root) {
+        tdPkg.appendChild(makeEl('span', 'badge neutral', t.badgeRoot));
+        tdPkg.appendChild(document.createTextNode(' '));
+      }
+      tdPkg.appendChild(document.createTextNode(r.pkg));
+      const tdHops = document.createElement('td');
+      tdHops.appendChild(makeEl('span', `badge ${Number(r.hops) <= 1 ? 'safe' : 'neutral'}`, t.hopsUnit(r.hops)));
+      tr.append(tdPkg, tdHops);
+      const key = [r.pkg];
+      rowEntries.push({ tr, rel: 'ProdDist', key, sig: JSON.stringify(['ProdDist', ...key]) });
     }
   } else if (state.auditTab === 'translic') {
-    thead.innerHTML = '<tr><th>Production Package</th><th>Transitive License Set (SetUnion)</th></tr>';
+    thead.replaceChildren(buildTableHead([t.colProdPkg, t.colTransLicSet]));
     const rows = [...d.trans_lic]
       .sort((a, b) => (a.pkg === d.root ? -1 : b.pkg === d.root ? 1 : a.pkg.localeCompare(b.pkg)))
       .filter((r) => matchQ([r.pkg, formatProofValue(r.lics)]));
+    if (rows.length === 0) {
+      tbody.replaceChildren(buildEmptyRow(2, t.emptyRows));
+      return;
+    }
     for (const r of rows) {
       const items = r.lics?.$set || (Array.isArray(r.lics) ? r.lics : []);
-      const pills = items
-        .map((l) => {
-          const isBad = /GPL|AGPL|SSPL/i.test(l);
-          return `<span class="badge ${isBad ? 'copyleft' : 'neutral'}" style="margin-right:4px;">${escHtml(l)}</span>`;
-        })
-        .join('');
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
-      tr.innerHTML = `<td>${escHtml(r.pkg)}</td><td>${pills || '—'}</td>`;
-      tr.addEventListener('click', () => {
-        tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('selected-row'));
-        tr.classList.add('selected-row');
-        explainAuditRow('TransLic', [r.pkg]);
-      });
-      tbody.appendChild(tr);
+      const tdPkg = makeEl('td', '', r.pkg);
+      const tdLics = document.createElement('td');
+      if (items.length === 0) {
+        tdLics.textContent = '—';
+      } else {
+        for (const l of items) {
+          const isBad = /GPL|AGPL|SSPL/i.test(String(l));
+          const badge = makeEl('span', `badge ${isBad ? 'copyleft' : 'neutral'}`, l);
+          badge.style.marginRight = '4px';
+          tdLics.appendChild(badge);
+        }
+      }
+      tr.append(tdPkg, tdLics);
+      const key = [r.pkg];
+      rowEntries.push({ tr, rel: 'TransLic', key, sig: JSON.stringify(['TransLic', ...key]) });
     }
+  }
+
+  const frag = document.createDocumentFragment();
+  let selectedEntry = rowEntries.find((e) => e.sig === state.auditSelectedKey) || null;
+  if (!selectedEntry && autoExplainFirst && rowEntries.length > 0) {
+    selectedEntry = rowEntries[0];
+    state.auditSelectedKey = selectedEntry.sig;
+  }
+
+  for (const entry of rowEntries) {
+    if (selectedEntry && entry.sig === selectedEntry.sig) {
+      entry.tr.classList.add('is-selected', 'selected-row');
+    }
+    entry.tr.addEventListener('click', () => {
+      state.auditSelectedKey = entry.sig;
+      tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('is-selected', 'selected-row'));
+      entry.tr.classList.add('is-selected', 'selected-row');
+      explainAuditRow(entry.rel, entry.key);
+    });
+    frag.appendChild(entry.tr);
+  }
+  tbody.replaceChildren(frag);
+
+  if (autoExplainFirst && selectedEntry) {
+    explainAuditRow(selectedEntry.rel, selectedEntry.key);
   }
 }
 
 function renderWhatIfEdges() {
   const d = state.auditData;
   if (!d) return;
+  const t = dict();
   const q = state.edgeFilter.trim().toLowerCase();
 
-  // Prioritize edges that touch risky packages (CVE origins, copyleft risks, or already removed)
   const hotPkgs = new Set();
   for (const v of d.vuln_impacts) {
     hotPkgs.add(v.pkg);
@@ -357,24 +731,30 @@ function renderWhatIfEdges() {
       return score(b) - score(a) || a.src.localeCompare(b.src);
     });
 
-  $('edge-count-pill').textContent = `${edges.length} edges${edges.length > 80 ? ' (top 80 shown)' : ''}`;
+  $('edge-count-pill').textContent = t.edgeCount(edges.length, edges.length > 80);
   const list = $('edge-list');
-  list.innerHTML = '';
+  const frag = document.createDocumentFragment();
 
   const slice = edges.slice(0, 80);
   for (const e of slice) {
     const isHot = hotPkgs.has(e.dst);
-    const row = document.createElement('div');
-    row.className = `whatif-item${e.removed ? ' removed' : ''}${isHot && !e.removed ? ' hot' : ''}`;
-    row.innerHTML = `
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-        ${escHtml(e.src)}<span class="edge-arrow">→</span>${escHtml(e.dst)}
-      </span>
-      <button class="btn sm ${e.removed ? 'restore' : 'danger'}" data-edge-toggle>
-        ${e.removed ? 'Restore (add_fact)' : 'Break (retract)'}
-      </button>
-    `;
-    row.querySelector('[data-edge-toggle]').addEventListener('click', () => {
+    const row = makeEl('div', `whatif-item${e.removed ? ' removed' : ''}${isHot && !e.removed ? ' hot' : ''}`);
+    const labelSpan = document.createElement('span');
+    labelSpan.style.overflow = 'hidden';
+    labelSpan.style.textOverflow = 'ellipsis';
+    labelSpan.style.whiteSpace = 'nowrap';
+    labelSpan.appendChild(document.createTextNode(e.src));
+    labelSpan.appendChild(makeEl('span', 'edge-arrow', '→'));
+    labelSpan.appendChild(document.createTextNode(e.dst));
+
+    const btn = makeEl(
+      'button',
+      `btn sm ${e.removed ? 'restore' : 'danger'}`,
+      e.removed ? t.btnRestoreEdge : t.btnBreakEdge,
+    );
+    btn.type = 'button';
+    btn.setAttribute('data-edge-toggle', '');
+    btn.addEventListener('click', () => {
       const t0 = performance.now();
       const raw = state.rt.api.audit_toggle_edge(e.src, e.dst, !e.removed);
       const elapsed = performance.now() - t0;
@@ -382,38 +762,43 @@ function renderWhatIfEdges() {
       if (next.ok) {
         clearAuditError();
         state.auditData = next;
-        renderAuditAll(elapsed, `${!e.removed ? 'retract' : 'add_fact'} ${e.src}→${e.dst}`);
+        renderAuditAll(elapsed, `${!e.removed ? 'retract' : 'add_fact'} ${e.src}→${e.dst}`, { autoExplain: true });
       } else {
         showAuditError(next.diagnostic || next.message);
       }
     });
-    list.appendChild(row);
+
+    row.append(labelSpan, btn);
+    frag.appendChild(row);
   }
+  list.replaceChildren(frag);
 }
 
 function renderWhatIfVex() {
   const d = state.auditData;
   if (!d) return;
+  const t = dict();
   const list = $('vex-list');
-  list.innerHTML = '';
   if (d.cves.length === 0) {
-    list.innerHTML = '<div class="inspector-empty">No CVEs registered yet. Add a custom advisory below.</div>';
+    list.replaceChildren(makeEl('div', 'inspector-empty', t.noCvesYet));
     return;
   }
+
+  const frag = document.createDocumentFragment();
   for (const c of d.cves) {
-    const row = document.createElement('div');
-    row.className = `whatif-item${c.exempt ? ' removed' : ''}`;
-    row.innerHTML = `
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;">
-        <input type="checkbox" ${c.exempt ? 'checked' : ''} data-vex-toggle />
-        <span class="badge ${escHtml(c.sev)}">${escHtml(c.sev)}</span>
-        <strong>${escHtml(c.cve)}</strong>
-        <span>on <code>${escHtml(c.pkg)}</code></span>
-        <span style="color:var(--text-muted);font-size:11px;">${escHtml(c.summary)}</span>
-      </label>
-      <span class="badge ${c.exempt ? 'safe' : 'neutral'}">${c.exempt ? 'VEX Exempt' : 'Active'}</span>
-    `;
-    row.querySelector('[data-vex-toggle]').addEventListener('change', (ev) => {
+    const row = makeEl('div', `whatif-item${c.exempt ? ' removed' : ''}`);
+    const label = document.createElement('label');
+    label.style.display = 'flex';
+    label.style.alignItems = 'center';
+    label.style.gap = '8px';
+    label.style.cursor = 'pointer';
+    label.style.flex = '1';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = Boolean(c.exempt);
+    cb.setAttribute('data-vex-toggle', '');
+    cb.addEventListener('change', (ev) => {
       const exempt = ev.target.checked;
       const t0 = performance.now();
       const raw = state.rt.api.audit_toggle_vex(c.pkg, c.cve, exempt);
@@ -422,14 +807,27 @@ function renderWhatIfVex() {
       if (next.ok) {
         clearAuditError();
         state.auditData = next;
-        renderAuditAll(elapsed, `${exempt ? 'VEX exempt' : 'un-exempt'} ${c.cve}`);
+        renderAuditAll(elapsed, `${exempt ? 'VEX exempt' : 'un-exempt'} ${c.cve}`, { autoExplain: true });
       } else {
         ev.target.checked = !exempt;
         showAuditError(next.diagnostic || next.message);
       }
     });
-    list.appendChild(row);
+
+    const onSpan = document.createElement('span');
+    onSpan.appendChild(document.createTextNode(`${t.vexOnPkg} `));
+    onSpan.appendChild(makeCode(c.pkg));
+
+    const sumSpan = makeEl('span', '', c.summary);
+    sumSpan.style.color = 'var(--text-muted)';
+    sumSpan.style.fontSize = '11px';
+
+    label.append(cb, makeEl('span', `badge ${c.sev}`, c.sev), makeEl('strong', '', c.cve), onSpan, sumSpan);
+    const statusBadge = makeEl('span', `badge ${c.exempt ? 'safe' : 'neutral'}`, c.exempt ? t.badgeVexExempt : t.badgeActive);
+    row.append(label, statusBadge);
+    frag.appendChild(row);
   }
+  list.replaceChildren(frag);
 }
 
 // ============================================================
@@ -439,11 +837,13 @@ function loadPlaygroundPreset(key, autoRun = true) {
   const preset = PLAYGROUND_PRESETS[key];
   if (!preset) return;
   state.pgPreset = key;
+  state.pgScenario = key;
   document.querySelectorAll('[data-preset]').forEach((b) => {
     b.classList.toggle('active-preset', b.getAttribute('data-preset') === key);
   });
   $('dsl-editor').value = preset.dsl;
   $('pg-query-diag').classList.remove('visible');
+  renderScenarioCard();
   if (autoRun) runPlayground(preset.defaultRel);
 }
 
@@ -454,6 +854,7 @@ function runPlayground(preferredRel = null) {
   const thresholdsCsv = $('pg-thresholds')?.value ?? '0,8,64,128';
   $('pg-diag-box').classList.remove('visible');
   $('pg-query-diag').classList.remove('visible');
+  state.lastDiagCode = null;
 
   const t0 = performance.now();
   const raw = state.rt.api.playground_run_opts(src, prov, narrowIters, thresholdsCsv);
@@ -461,8 +862,9 @@ function runPlayground(preferredRel = null) {
   const data = JSON.parse(raw);
 
   if (!data.ok) {
+    state.lastDiagCode = data.code;
     $('pg-diag-box').classList.add('visible');
-    $('pg-diag-title').textContent = `Engine Diagnostic [${data.code}]`;
+    $('pg-diag-title').textContent = dict().pgDiagTitle(data.code);
     $('pg-diag-pre').textContent = data.diagnostic || data.message;
     updateTopStats(null, elapsed);
     return;
@@ -477,33 +879,29 @@ function runPlayground(preferredRel = null) {
       ? preferredRel
       : rels.find((r) => r.is_lat)?.name || rels[rels.length - 1]?.name || null;
   state.pgActiveRel = active;
+  state.pgSelectedRowIdx = 0;
   renderPlaygroundTabs();
-  renderPlaygroundTable();
-
-  // Auto-explain first row of selected relation when provenance is on
-  if (prov && active) {
-    const relObj = rels.find((r) => r.name === active);
-    if (relObj && relObj.rows.length > 0) {
-      explainPlaygroundRow(relObj, relObj.rows[0]);
-    }
-  }
+  renderPlaygroundTable({ autoExplainFirst: prov });
 }
 
 function renderPlaygroundTabs() {
   const wrap = $('pg-rel-tabs');
-  wrap.innerHTML = '';
+  const frag = document.createDocumentFragment();
   const rels = state.pgData?.relations || [];
   for (const r of rels) {
-    const btn = document.createElement('button');
-    btn.className = `tab-btn${r.name === state.pgActiveRel ? ' active' : ''}`;
-    btn.innerHTML = `${escHtml(r.name)}<span class="tab-count">${r.rows.length}</span>`;
+    const btn = makeEl('button', `tab-btn${r.name === state.pgActiveRel ? ' active' : ''}`);
+    btn.type = 'button';
+    btn.appendChild(document.createTextNode(r.name));
+    btn.appendChild(makeEl('span', 'tab-count', r.rows.length));
     btn.addEventListener('click', () => {
       state.pgActiveRel = r.name;
+      state.pgSelectedRowIdx = 0;
       renderPlaygroundTabs();
-      renderPlaygroundTable();
+      renderPlaygroundTable({ autoExplainFirst: $('pg-prov-toggle').checked });
     });
-    wrap.appendChild(btn);
+    frag.appendChild(btn);
   }
+  wrap.replaceChildren(frag);
 }
 
 function explainPlaygroundRow(relObj, row) {
@@ -517,32 +915,50 @@ function explainPlaygroundRow(relObj, row) {
   showProofDag(relObj.name, keyArr, resp, elapsed);
 }
 
-function renderPlaygroundTable() {
+function renderPlaygroundTable({ autoExplainFirst = false } = {}) {
+  const t = dict();
   const relObj = (state.pgData?.relations || []).find((r) => r.name === state.pgActiveRel);
   const thead = $('pg-thead');
   const tbody = $('pg-tbody');
-  tbody.innerHTML = '';
   if (!relObj) {
-    thead.innerHTML = '';
+    thead.replaceChildren();
+    tbody.replaceChildren();
     return;
   }
-  thead.innerHTML = `<tr>${relObj.cols
-    .map((c, idx) => `<th>${escHtml(c)}${relObj.is_lat && idx === relObj.cols.length - 1 ? ' (lattice)' : ''}</th>`)
-    .join('')}</tr>`;
+
+  const headers = relObj.cols.map(
+    (c, idx) => `${c}${relObj.is_lat && idx === relObj.cols.length - 1 ? t.colLatticeSuffix : ''}`,
+  );
+  thead.replaceChildren(buildTableHead(headers));
+
   if (relObj.rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="${Math.max(1, relObj.cols.length)}" class="empty-cell">0 rows</td></tr>`;
+    tbody.replaceChildren(buildEmptyRow(Math.max(1, relObj.cols.length), t.zeroRows));
     return;
   }
-  for (const row of relObj.rows) {
+
+  const selectedIdx =
+    state.pgSelectedRowIdx >= 0 && state.pgSelectedRowIdx < relObj.rows.length ? state.pgSelectedRowIdx : 0;
+  state.pgSelectedRowIdx = selectedIdx;
+
+  const frag = document.createDocumentFragment();
+  relObj.rows.forEach((row, idx) => {
     const tr = document.createElement('tr');
-    tr.className = 'clickable-row';
-    tr.innerHTML = relObj.cols.map((c) => `<td>${escHtml(formatProofValue(row[c]))}</td>`).join('');
+    tr.className = idx === selectedIdx ? 'clickable-row is-selected selected-row' : 'clickable-row';
+    for (const c of relObj.cols) {
+      tr.appendChild(makeEl('td', '', formatProofValue(row[c])));
+    }
     tr.addEventListener('click', () => {
-      tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('selected-row'));
-      tr.classList.add('selected-row');
+      state.pgSelectedRowIdx = idx;
+      tbody.querySelectorAll('tr').forEach((x) => x.classList.remove('is-selected', 'selected-row'));
+      tr.classList.add('is-selected', 'selected-row');
       explainPlaygroundRow(relObj, row);
     });
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
+  });
+  tbody.replaceChildren(frag);
+
+  if (autoExplainFirst && relObj.rows[selectedIdx]) {
+    explainPlaygroundRow(relObj, relObj.rows[selectedIdx]);
   }
 }
 
@@ -557,19 +973,42 @@ function parseBootParams() {
   const preset = rawPreset && Object.hasOwn(PLAYGROUND_PRESETS, rawPreset) ? rawPreset : null;
   const rawMode = params.get('mode');
   const mode = preset ? 'playground' : rawMode === 'playground' || rawMode === 'audit' ? rawMode : 'audit';
-  return { backend, preset, mode };
+  const lang = resolveInitialLang(window.location.search);
+  return { backend, preset, mode, lang };
 }
 
 async function initBackend(preferred = 'auto') {
   state.rt = await loadRuntime(preferred);
   $('engine-version').textContent = `v${state.rt.version}`;
-  $('backend-toggle').textContent = `Backend: ${state.rt.backend === 'wasm-gc' ? 'Wasm-GC' : 'JS ESM'}`;
+  renderBackendBadge();
 }
 
 async function main() {
   const boot = parseBootParams();
-  state.dagViewer = new ProofDagViewer($('dag-svg-container'), $('dag-inspector'));
+  state.lang = boot.lang;
+  state.guideHidden = loadGuideHidden();
+  state.dagViewer = new ProofDagViewer($('dag-svg-container'), $('dag-inspector'), state.lang);
+  applyLanguage(state.lang, { persist: false });
+
   await initBackend(boot.backend);
+
+  // Language switcher (hot-switch without reload or losing editor / DAG state)
+  $('lang-toggle').addEventListener('click', () => {
+    const next = state.lang === 'zh' ? 'en' : 'zh';
+    applyLanguage(next, { persist: true });
+  });
+
+  // Onboarding guide hide / restore controls
+  $('btn-hide-guide').addEventListener('click', () => {
+    state.guideHidden = true;
+    persistGuideHidden(true);
+    applyGuideVisibility();
+  });
+  $('btn-show-guide').addEventListener('click', () => {
+    state.guideHidden = !state.guideHidden;
+    persistGuideHidden(state.guideHidden);
+    applyGuideVisibility();
+  });
 
   // Backend switcher
   $('backend-toggle').addEventListener('click', async () => {
@@ -577,12 +1016,12 @@ async function main() {
     try {
       await initBackend(next);
       if (state.mode === 'audit' && state.auditRawDoc) {
-        loadAuditDocument(state.auditRawDoc, state.auditSourceName);
+        loadAuditDocument(state.auditRawDoc, state.auditSourceKind, state.auditCustomName);
       } else if (state.mode === 'playground') {
         runPlayground(state.pgActiveRel);
       }
     } catch {
-      $('backend-toggle').textContent = `Backend: ${state.rt.backend} (switch failed)`;
+      $('backend-toggle').textContent = dict().backendSwitchFailed(state.rt.backend);
     }
   });
 
@@ -592,23 +1031,30 @@ async function main() {
 
   // Sample loaders
   $('btn-sample-npm').addEventListener('click', () => {
-    loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'fintech-checkout package-lock.json (built-in)');
+    loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'npm');
   });
   $('btn-sample-cdx').addEventListener('click', () => {
-    loadAuditDocument(JSON.stringify(SAMPLE_CYCLONEDX_SBOM), 'payment-api CycloneDX 1.5 SBOM (built-in)');
+    loadAuditDocument(JSON.stringify(SAMPLE_CYCLONEDX_SBOM), 'cdx');
   });
   $('btn-sample-520').addEventListener('click', async () => {
     try {
       const resp = await fetch(SAMPLE_520_URL);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const txt = await resp.text();
-      loadAuditDocument(txt, 'npm-lock-520pkgs.json (524 packages)');
+      loadAuditDocument(txt, '520');
     } catch (err) {
-      showAuditError(`Failed to load 524-pkg sample: ${err.message}`);
+      showAuditError(dict().sample520Failed(err.message));
     }
   });
   $('btn-open-audit-rules').addEventListener('click', () => {
-    setMode('playground');
+    state.pgScenario = 'audit-rules';
+    document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active-preset'));
+    state.mode = 'playground';
+    $('mode-audit-btn').classList.remove('active');
+    $('mode-playground-btn').classList.add('active');
+    $('audit-view').classList.add('hidden');
+    $('playground-view').classList.remove('hidden');
+    renderScenarioCard();
     $('dsl-editor').value =
       state.rt.api.audit_rules_dsl() +
       '\n// Add facts below and click Run!\nRoot("app").\nPkg("app", "app", "1.0.0", false).\nPkgLic("app", "MIT").\n';
@@ -627,26 +1073,26 @@ async function main() {
     dz.classList.remove('drag-over');
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
-    loadAuditDocument(await file.text(), file.name);
+    loadAuditDocument(await file.text(), 'custom', file.name);
   });
   $('file-input').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    loadAuditDocument(await file.text(), file.name);
+    loadAuditDocument(await file.text(), 'custom', file.name);
     e.target.value = '';
   });
 
   // Audit tabs & search
   $('audit-tabs').querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.auditTab = btn.getAttribute('data-tab');
-      $('audit-tabs').querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      renderAuditTable();
+      setActiveAuditTab(btn.getAttribute('data-tab'));
+      state.auditSelectedKey = null;
+      renderAuditTable({ autoExplainFirst: true });
     });
   });
   $('audit-search').addEventListener('input', (e) => {
     state.auditSearch = e.target.value;
-    renderAuditTable();
+    renderAuditTable({ autoExplainFirst: false });
   });
 
   // What-If tabs, filter, reset, custom CVE
@@ -667,7 +1113,7 @@ async function main() {
     renderWhatIfEdges();
   });
   $('btn-reset-whatif').addEventListener('click', () => {
-    if (state.auditRawDoc) loadAuditDocument(state.auditRawDoc, state.auditSourceName);
+    if (state.auditRawDoc) loadAuditDocument(state.auditRawDoc, state.auditSourceKind, state.auditCustomName);
   });
   $('custom-cve-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -683,7 +1129,7 @@ async function main() {
     if (next.ok) {
       clearAuditError();
       state.auditData = next;
-      renderAuditAll(elapsed, `add_fact Cve(${pkg}, ${cve})`);
+      renderAuditAll(elapsed, `add_fact Cve(${pkg}, ${cve})`, { autoExplain: true });
       $('cve-pkg').value = '';
       $('cve-id').value = '';
     } else {
@@ -696,6 +1142,9 @@ async function main() {
     btn.addEventListener('click', () => loadPlaygroundPreset(btn.getAttribute('data-preset'), true));
   });
   $('btn-inject-e006').addEventListener('click', () => {
+    state.pgScenario = 'e006';
+    document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active-preset'));
+    renderScenarioCard();
     $('dsl-editor').value = E006_ERROR_SNIPPET;
     runPlayground();
   });
@@ -716,7 +1165,7 @@ async function main() {
     if (!res.ok) {
       pre.textContent = res.diagnostic || res.message;
     } else {
-      pre.textContent = `OK: ${res.rel} returned ${res.rows.length} row(s):\n${JSON.stringify(res.rows, null, 2)}`;
+      pre.textContent = `${dict().pgQueryOk(res.rel, res.rows.length)}\n${JSON.stringify(res.rows, null, 2)}`;
     }
   });
 
@@ -729,16 +1178,17 @@ async function main() {
   // Race-free initial route based on URLSearchParams
   if (boot.preset) {
     state.pgPreset = boot.preset;
+    state.pgScenario = boot.preset;
     setMode('playground');
   } else if (boot.mode === 'playground') {
     setMode('playground');
   } else {
-    loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'fintech-checkout package-lock.json (built-in)');
+    loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'npm');
   }
 }
 
 main().catch((err) => {
   console.error('[latticelog-playground] boot failed:', err);
-  $('engine-version').textContent = 'boot error';
+  $('engine-version').textContent = dict().bootErrorBadge;
   showBootError(err);
 });

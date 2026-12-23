@@ -190,6 +190,96 @@ body {
   margin: 10px 18px 0;
 }
 
+.lang-toggle {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.lang-toggle .lang-active {
+  color: var(--accent);
+}
+
+.lang-toggle .lang-sep {
+  color: var(--text-muted);
+  margin: 0 2px;
+}
+
+.onboarding-guide {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 18px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.14), rgba(99, 102, 241, 0.12));
+  border-bottom: 1px solid var(--border);
+  color: #dbeafe;
+  font-size: 12.2px;
+  line-height: 1.4;
+}
+
+.onboarding-guide .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .onboarding-guide {
+    flex-wrap: wrap;
+    padding: 8px 14px;
+  }
+}
+
+.onboarding-text {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.scenario-card {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.09), rgba(17, 24, 39, 0.96) 55%);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 10px;
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scenario-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scenario-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.scenario-title {
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.scenario-line {
+  margin: 0;
+  font-size: 12.2px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.scenario-tip {
+  color: #93c5fd;
+}
+
 /* Main two-column split */
 .workspace {
   display: grid;
@@ -259,6 +349,12 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-dim);
+}
+
+.card-title code {
+  text-transform: none;
+  font-family: var(--mono);
+  letter-spacing: 0;
 }
 
 .btn {
@@ -521,8 +617,9 @@ table.data-table tbody tr.clickable-row:hover {
   background: rgba(56, 189, 248, 0.11);
 }
 
+table.data-table tbody tr.is-selected,
 table.data-table tbody tr.selected-row {
-  background: rgba(56, 189, 248, 0.2);
+  background: rgba(56, 189, 248, 0.22);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
@@ -642,6 +739,54 @@ table.data-table tbody tr.selected-row {
   border-color: var(--accent);
 }
 
+.dsl-cheatsheet {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 7px 11px;
+}
+
+.dsl-cheatsheet > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12.2px;
+  font-weight: 600;
+  user-select: none;
+}
+
+.cheatsheet-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, auto) 1fr;
+  gap: 6px 12px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  align-items: baseline;
+}
+
+@media (max-width: 760px) {
+  .cheatsheet-grid {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}
+
+.cheatsheet-code code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #93c5fd;
+  background: var(--surface-2);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.cheatsheet-desc {
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
 .diag-box {
   display: none;
   background: #1c0f16;
@@ -728,6 +873,7 @@ table.data-table tbody tr.selected-row {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-dim);
+  cursor: help;
 }
 
 .legend-dot {
@@ -815,7 +961,18 @@ table.data-table tbody tr.selected-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+}
+
+.inspector-summary {
+  margin: 0 0 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  border-left: 2.5px solid var(--accent);
+  color: #dbeafe;
+  font-size: 12.2px;
+  line-height: 1.45;
 }
 
 .node-pill {
@@ -836,7 +993,7 @@ table.data-table tbody tr.selected-row {
 
 .inspector-grid {
   display: grid;
-  grid-template-columns: 110px 1fr;
+  grid-template-columns: 118px 1fr;
   gap: 5px 10px;
   font-size: 12px;
 }
@@ -867,6 +1024,10 @@ table.data-table tbody tr.selected-row {
 }
 .warn-code {
   color: #fdba74;
+}
+.narrow-code {
+  color: #6ee7b7;
+  font-weight: 700;
 }
 
 .node-jump {
