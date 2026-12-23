@@ -63,7 +63,7 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
 - **`scripts/prepare_docs_site.py` + `mkdocs.yml`**: stages `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `docs/*.md`, `docs/zh/*.md`, `datalog/README.md`, `datalog/lattice/README.md`, and wrapped `.mbti` snapshots into `_build/docs_src/` (gitignored), rewriting GitHub package README URLs to local site links for `mkdocs build --strict`.
 - **`.github/workflows/ci.yml`** (7 jobs; `tools/analysis_kit` and `tools/codegen` are standalone and run locally rather than in `ci.yml`):
   - `verify-linux` / `verify-windows`: strict `moon check --package-path ... --deny-warn` (`datalog/lattice`, `datalog`, `test`), `moon -C datalog package --list`, sequential 4-target `moon test` (`wasm-gc`, `wasm`, `js`, `native`), plus `wasm-gc`/`wasm` `--release` builds on Linux.
-  - `lint-and-hygiene`: `scripts/check_repo_hygiene.py`, installs `pyyaml`, and runs all `tests/test_*.py` suites.
+  - `lint-and-hygiene`: `scripts/check_repo_hygiene.py`, installs `pyyaml`, and runs all `tests/test_*.py` suites via `unittest discover`.
   - `self-audit-dogfood`: builds/tests `tools/ci_audit` and runs `scripts/ci_self_audit.py`.
   - `lattice-diff` / `souffle-diff`: builds/tests `tools/souffle_diff`, runs `scripts/lattice_diff.py` and real 64-bit Souffle `scripts/souffle_diff.py`.
   - `prove-pilot`: `workflow_dispatch`-only (`continue-on-error: true`) pilot for `datalog/lattice/laws.mbtp`.
