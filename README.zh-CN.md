@@ -5,9 +5,12 @@
 > 纯 **MoonBit 1.0** 编写的 **Lattice Datalog（带自动合并值的规则推理引擎）**——零外部依赖、`wasm-gc` / `wasm` / `js` / `native` 四端结果完全一致。写几行声明式规则就能跑带环最短路径、权限/依赖传递分析、区间边界推导与 JSON 审计，编译期提前拦截会算错的循环逻辑（`E006`），还能用 `explain()` 一步步追查任意结果的推导证据链。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Playground](https://img.shields.io/badge/Playground-在线演练场_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/zh/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
+
+> **浏览器零上传在线体验（100% 本地运行）**：打开 [**在线离线 SBOM 审计与 Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/)（优先 Wasm-GC、自动零下载探针回退至压缩后 JS ESM，内置交互式 SVG `explain()` 溯源图与 What-If 修复推演），或直达 [**Agent Workspace Guard 预设**](https://wehhew.github.io/latticelog/playground/?preset=guard)（完整演示 2 跳软链接密钥逃逸、2 跳发布包爆破半径与 `DenyReason` 因果溯源，配套 [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP 规则校验服务）。
 
 完整的中文包使用总览请见 [`docs/zh/datalog-reference.md`](docs/zh/datalog-reference.md)（英文原版见 [`datalog/README.md`](datalog/README.md)），独立复用格组件请见 [`docs/zh/lattice-reference.md`](docs/zh/lattice-reference.md)，`v0.2.2` 变更与 `v0.2.0` 迁移说明见 [`CHANGELOG.md`](CHANGELOG.md)，在线双语网页版见 [GitHub Pages 文档站](https://wehhew.github.io/latticelog/zh/)。
 

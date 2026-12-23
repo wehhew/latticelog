@@ -6,8 +6,8 @@ Checks all `git ls-files` tracked files:
    - Strictly valid UTF-8 with zero UTF-8 BOM (`0xEF 0xBB 0xBF`).
    - Strictly Unix LF (`\\n`); CRLF (`\\r\\n`) is allowed ONLY for `*.ps1`.
 2. Forbidden tracked paths & binary build artifacts:
-   - Blocks `_build/`, `target/`, `.mooncakes/`, `.env`, `.env.*` (except `.env.example`),
-     `*.wasm`, `*.exe`, `*.lib`, `*.exp`, `*.obj`, `*.pdb`.
+   - Blocks `_build/`, `target/`, `.mooncakes/`, `playground/web/dist/*`, `.env`, `.env.*`
+     (except `.env.example`), `*.wasm`, `*.exe`, `*.lib`, `*.exp`, `*.obj`, `*.pdb`.
 3. High-confidence secret & local absolute path scan:
    - Blocks leaked token prefixes (`ghp_`, `gho_`, `github_pat_`, PEM private keys)
      and host absolute paths (`<drive>:\\Users\\`, `<drive>:/Users/`).
@@ -50,6 +50,7 @@ _FORBIDDEN_GLOBS: tuple[str, ...] = (
     "*/target/*",
     ".mooncakes/*",
     "*/.mooncakes/*",
+    "playground/web/dist/*",
     ".env",
     ".env.*",
     "*.wasm",

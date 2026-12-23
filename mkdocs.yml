@@ -73,6 +73,7 @@ plugins:
 
 nav:
   - Home: index.md
+  - Playground: https://wehhew.github.io/latticelog/playground/
   - Guides (EN):
       - 01. Getting Started: guides/01-getting-started.md
       - 02. DSL & 10 Lattices: guides/02-dsl-and-lattices.md

@@ -17,8 +17,9 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 - `tools/souffle_diff/` — JSON evaluation bridge for 64-bit Souffle and pure-Python lattice differential testing.
 - `tools/analysis_kit/` — standalone static-analysis rule templates (taint, constant propagation, interval bounds).
 - `tools/codegen/` — deterministic MoonBit `FromRow` struct and wrapper generator consuming `validate_program_with`.
-- `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Wasm size probe, mutation & diff harnesses.
-- `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, and VS Code grammar parity.
+- `playground/` — standalone browser Offline SBOM Auditor & Lattice Datalog Playground (Wasm-GC + minified JS ESM `foreign_library`; `playground/web/dist/` is gitignored and built by `scripts/build_playground.mjs`).
+- `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Playground builder, Wasm size probe, mutation & diff harnesses.
+- `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, Playground CI contract, and VS Code grammar parity.
 - `editors/vscode/` — static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`).
 - `docs/`, `docs/zh/`, `mkdocs.yml` — bilingual user guides assembled into MkDocs Material.
 
@@ -58,7 +59,7 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | `ValId`/`ValTable`, SoA `Table`, Zone Map, `FlatHashIndex`, `PlanOp`, `eval.mbt` | [03-storage-index-plan.md](agent-docs/03-storage-index-plan.md) | `datalog/exec.mbt`, `datalog/engine.mbt`, `datalog/stage8_wbtest.mbt` | `moon test datalog/value_wbtest.mbt --target wasm-gc` |
 | `Engine`, `fork()`, `EpochWindow`, `narrow.mbt`, `ProofArena`, JSON bridge, `.mbti` | [04-engine-exec-provenance-json.md](agent-docs/04-engine-exec-provenance-json.md) | `datalog/extends.mbt`, `test/stage5_test.mbt`, `test/stage9_test.mbt` | `moon test test/engine_test.mbt --target wasm-gc` |
 | Blackbox/whitebox tests, `RefOracle`, fuzzing, diff oracles | [05-testing-and-oracles.md](agent-docs/05-testing-and-oracles.md) | `scripts/lattice_diff.py`, `scripts/souffle_diff.py`, `scripts/verify_mutations.py` | `moon test --target wasm-gc` |
-| `tools/*`, `scripts/*`, CI workflows, MkDocs, VS Code grammar | [06-tooling-ci-and-docs.md](agent-docs/06-tooling-ci-and-docs.md) | `mkdocs.yml`, `docs/` <-> `docs/zh/`, `tests/test_*.py` | `python3 scripts/ci_self_audit.py` |
+| `tools/*`, `playground/*`, `scripts/*`, CI workflows, MkDocs, VS Code grammar | [06-tooling-ci-and-docs.md](agent-docs/06-tooling-ci-and-docs.md) | `mkdocs.yml`, `docs/` <-> `docs/zh/`, `tests/test_*.py` | `python3 scripts/ci_self_audit.py` |
 
 ## 4. High-Risk Cross-File Coupling Matrix
 
@@ -72,7 +73,8 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | Change `Value` variants or JSON codec sentinels | Update `datalog/value.mbt`, `datalog/value_ops.mbt`, `datalog/json_codec.mbt`, `datalog/provenance.mbt`, `tools/souffle_diff/eval.mbt`, and `scripts/lattice_diff.py`. |
 | Change `PlanOp` or join/optimizer behavior | Update `datalog/plan.mbt`, `datalog/exec.mbt`, `datalog/stage8_wbtest.mbt`, and `test/stage8_test.mbt`. |
 | Change public APIs or trait `extend`s | Update `datalog/extends.mbt` / `datalog/lattice/extends.mbt`, regenerate `.mbti` via `moon -C datalog info`, and run `moon check --deny-warn`. |
-| Edit `docs/`, `docs/zh/`, `README*.md`, or `datalog/*/README.md` | Keep EN/ZH doc parity (`BilingualDrift`), reachability from home/`mkdocs.yml` nav (`OrphanDoc`), and `scripts/prepare_docs_site.py`. Never put relative links escaping `datalog/` in `datalog/README.md` or `datalog/lattice/README.md` (`BrokenPackageReadmeLink`). |
+| Bump `wehhew/latticelog` version | Synchronize version and `wehhew/latticelog@...` imports in `playground/moon.mod`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs`. |
+| Edit `docs/`, `docs/zh/`, `README*.md`, or `datalog/*/README.md` | Keep EN/ZH doc parity (`BilingualDrift`), reachability from home/`mkdocs.yml` nav (`OrphanDoc`), and `scripts/prepare_docs_site.py`. Never put relative links escaping `datalog/` in `datalog/README.md` or `datalog/lattice/README.md` (`BrokenPackageReadmeLink`), and always use absolute HTTPS URLs for the GitHub Pages Playground. |
 
 ## 5. Standard Local Verification Gate
 
@@ -93,7 +95,10 @@ moon test --target wasm
 moon test --target js
 moon test --target native
 
-# 3. Dogfood CI self-audit, standalone tools, docs assembly, and Python test suites
+# 3. Playground, dogfood CI self-audit, standalone tools, docs assembly, and Python test suites
+moon -C playground check --target wasm-gc --deny-warn
+moon -C playground check --target js --deny-warn
+node scripts/build_playground.mjs --smoke
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/analysis_kit test --target wasm-gc
