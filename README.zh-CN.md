@@ -5,12 +5,12 @@
 > 纯 **MoonBit 1.0** 编写的 **Lattice Datalog（带自动合并值的规则推理引擎）**——零外部依赖、`wasm-gc` / `wasm` / `js` / `native` 四端结果完全一致。写几行声明式规则就能跑带环最短路径、权限/依赖传递分析、区间边界推导与 JSON 审计，编译期提前拦截会算错的循环逻辑（`E006`），还能用 `explain()` 一步步追查任意结果的推导证据链。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Playground](https://img.shields.io/badge/Playground-在线演练场_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/)
+[![Playground](https://img.shields.io/badge/Playground-在线演练场_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/?lang=zh)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/zh/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#本地验证)
 
-> **浏览器零上传在线体验（100% 本地运行）**：打开 [**在线离线 SBOM 审计与 Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/)（优先 Wasm-GC、自动零下载探针回退至压缩后 JS ESM，内置交互式 SVG `explain()` 溯源图与 What-If 修复推演），或直达 [**Agent Workspace Guard 预设**](https://wehhew.github.io/latticelog/playground/?preset=guard)（完整演示 2 跳软链接密钥逃逸、2 跳发布包爆破半径与 `DenyReason` 因果溯源，配套 [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP 规则校验服务）。
+> **浏览器零上传在线体验（100% 本地运行）**：打开 [**在线离线 SBOM 审计与 Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/?lang=zh)（优先 Wasm-GC、自动零下载探针回退至压缩后 JS ESM，支持一键中英双语切换、场景引导卡片、交互式 SVG `explain()` 溯源图与 What-If 修复推演），或直达 [**Agent Workspace Guard 预设**](https://wehhew.github.io/latticelog/playground/?preset=guard&lang=zh)（完整演示 2 跳软链接密钥逃逸、2 跳发布包爆破半径与 `DenyReason` 因果溯源，配套 [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP 规则校验服务）。
 
 完整的中文包使用总览请见 [`docs/zh/datalog-reference.md`](docs/zh/datalog-reference.md)（英文原版见 [`datalog/README.md`](datalog/README.md)），独立复用格组件请见 [`docs/zh/lattice-reference.md`](docs/zh/lattice-reference.md)，`v0.2.2` 变更与 `v0.2.0` 迁移说明见 [`CHANGELOG.md`](CHANGELOG.md)，在线双语网页版见 [GitHub Pages 文档站](https://wehhew.github.io/latticelog/zh/)。
 
@@ -26,6 +26,18 @@
 | [06. 内核架构、Wasm32 预算与故障恢复](docs/zh/06-architecture-and-budgets.md) | 一页看懂底层值编码/分页存储/增量循环/证据回收、6 项内存与防死循环上限怎么调，以及出错解锁重跑步骤 | [EN](docs/06-architecture-and-budgets.md) |
 | [中文包总览与速查手册](docs/zh/datalog-reference.md) | DSL 语法表、10 种格、51 个内置函数、四端基准与生态对比 | [EN](datalog/README.md) |
 | [独立格包指南（`lattice`）](docs/zh/lattice-reference.md) | 脱离规则引擎单独复用 9 种格、`Interval` 防溢出算术与定律自检 | [EN](datalog/lattice/README.md) |
+
+---
+
+## 生态应用与实测展示
+
+| 生态支柱 | 在线入口 / 仓库 | 能力与实测口径 |
+| :--- | :--- | :--- |
+| **浏览器离线 Playground** | [在线演练场](https://wehhew.github.io/latticelog/playground/?lang=zh) · [Agent Guard 预设](https://wehhew.github.io/latticelog/playground/?preset=guard&lang=zh) | 100% 浏览器本地离线运行（Wasm-GC **`448.8 KB` raw / `180.2 KB` gz**，自动探针回退至压缩 JS ESM **`561.4 KB` raw / `150.4 KB` gz**；裸引擎 `wasm-gc --release --strip` 为 `473.9 KB` raw / `182.2 KB` gz）；支持一键中英双语切换与引导卡片，内置 `package-lock.json` / CycloneDX SBOM 审计、5 大预设（含 Agent Workspace Guard）、What-If 推演与交互式 SVG `explain()` Proof DAG。 |
+| **AI Agent 护栏 MCP 与交互面板** | [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) · [`mooncakes.io`](https://mooncakes.io/docs/wehhew/latticelog_mcp) | 基于 `wehhew/latticelog@0.2.2` 的零第三方依赖 Wasm/Native MCP Server（`moonx wehhew/latticelog_mcp@0.2.0` 一键启动；`moonc v1.0.0-rc3` 未 strip `moon build --target wasm --release` 实测 **`1,587.7 KB` raw / `475.7 KB` gz**，含 `299.3 KB` 内嵌 UI HTML，对比裸引擎 `473.9 KB` raw / `182.2 KB` gz）。提供 **Antigravity 交互式 SEP-1865 面板**（`examples/antigravity-plugin/`）、**OpenSeek（`2026-07-28`）技能**（`examples/openseek-skill/`），以及面向任意标准 NDJSON stdio MCP 客户端的工具接入。*默认属模型/UI 调用的辅助审计与 What-If 推演层，宿主强制拦截需接入 `PreToolUse` 类钩子。* |
+| **OpenSeek Approval Pre-Hook 基准** | [`wehhew/openseek-guard-bench`](https://github.com/wehhew/openseek-guard-bench) · [RFC `#3394`](https://github.com/moonbitlang/openseek/issues/3394) | 将 `wehhew/latticelog` 引擎嵌入宿主强制 `--approval-pre-hook` 的 **315 场线上试验**（单模型 `deepseek-flash`：**15 条标准多跳夹具** [Win `135` + Linux `135`] + **5 条 Linux Brutal 极端夹具** [`45`] = **20 条实测夹具**；离线 Exp 1A 为 **37 条夹具**）：**全部 guarded / treatment 臂 `0` 误放行**（Baseline 在 Win Exp 1B / Linux Exp 1B / Linux Brutal 三组分别出现 `1 / 2 / 5` 次误放行）。原仓 `results/` 实测延迟——离线内部 Datalog 求值 `eval_ms_internal`：**Linux `0.086–0.187 ms`**（`--serve-jsonl` 100× `fork()` P50 `60.0 µs`）/ **Windows `0.134–0.841 ms`**（P50 `142.9 µs`）；离线 native 端到端（含 git/fs 采集）：**Linux `4.05–5.71 ms`**（P50 `4.48 ms`）/ **Windows `104.4–214.4 ms`**（P50 `116.9 ms`）；线上 OpenSeek 短路总耗时（`llm_called=false`，含 hook 进程启动）：**Linux `8.0–27.9 ms`**（Exp 1B P50 `11.23 ms`）/ **Windows `149.7–268.4 ms`**（Exp 1B P50 `234 ms`）。Exp 1B Token 消耗降低 **`57.8%–61.6%`**（`--deny-only`）至 **`76.3%`**（Linux）/ **`80.6%`**（Windows，`Treatment-Full` / `--with-repo-allow`）。 |
+
+> **分层边界说明**：静态前缀规则（如 Codex Starlark `prefix_rule`）、OS 沙箱与人类/LLM 意图理解仍是必需层；`latticelog` 补齐的是中间缺失的**关系型多跳确定性推理层**。
 
 ---
 

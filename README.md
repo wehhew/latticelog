@@ -5,12 +5,12 @@
 > A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party dependencies and identical results across `wasm-gc`, `wasm`, `js`, and `native`. Write declarative rules over graphs, policies, or JSON data; let the engine merge shortest paths, sets, and intervals automatically across cycles, catch unsafe recursive logic early (`E006`), and explain any result step-by-step with `explain()`.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Playground](https://img.shields.io/badge/Playground-Try_Online_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/)
+[![Playground](https://img.shields.io/badge/Playground-Try_Online_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/?lang=en)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
 
-> **Try it in your browser (100% offline, zero upload)**: launch the [**Online SBOM Auditor & Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/) (Wasm-GC with automatic minified JS ESM fallback, interactive SVG `explain()` Proof DAGs & What-If simulator), or jump straight to the [**Agent Workspace Guard preset**](https://wehhew.github.io/latticelog/playground/?preset=guard) (2-hop symlink secret escape + 2-hop release blast radius rules, companion to the [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP guardrail server).
+> **Try it in your browser (100% offline, zero upload)**: launch the [**Online SBOM Auditor & Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/?lang=en) (Wasm-GC with automatic minified JS ESM fallback, 1-click EN/ZH toggle, guided scenario cards, interactive SVG `explain()` Proof DAGs & What-If simulator), or jump straight to the [**Agent Workspace Guard preset**](https://wehhew.github.io/latticelog/playground/?preset=guard&lang=en) (2-hop symlink secret escape + 2-hop release blast radius rules, companion to the [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP guardrail server).
 
 See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 51-builtin tables, [`datalog/lattice/README.md`](datalog/lattice/README.md) for the standalone math lattices, and [`CHANGELOG.md`](CHANGELOG.md) for the `v0.2.2` release notes and `v0.2.0` migration guide. Full Chinese guides live in [`docs/zh/`](docs/zh/01-getting-started.md) and on the [bilingual GitHub Pages site](https://wehhew.github.io/latticelog/).
 
@@ -25,6 +25,18 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 | [05. Industrial Cookbook](docs/05-cookbook.md) | Complete recipes: Enterprise RBAC, CycloneDX SBOM CVE/license audit, microservice failover, SSA + loop bounds | [05. 实战范例](docs/zh/05-cookbook.md) |
 | [06. Architecture & Budgets](docs/06-architecture-and-budgets.md) | Engine internals, tuning the 6 Wasm32 memory/loop limits, and recovering from `aborted` locks | [06. 架构与预算](docs/zh/06-architecture-and-budgets.md) |
 | [`datalog/lattice/README.md`](datalog/lattice/README.md) | Standalone `wehhew/latticelog/lattice` subpackage guide | [独立格包指南](docs/zh/lattice-reference.md) |
+
+---
+
+## Ecosystem & Real-World Showcase
+
+| Pillar | Live Entry / Repo | Capabilities & Measured Facts |
+| :--- | :--- | :--- |
+| **Interactive Browser Playground** | [Playground](https://wehhew.github.io/latticelog/playground/?lang=en) · [Agent Guard Preset](https://wehhew.github.io/latticelog/playground/?preset=guard&lang=en) | 100% offline client-side execution (Wasm-GC **`448.8 KB` raw / `180.2 KB` gz** with automatic minified JS ESM **`561.4 KB` raw / `150.4 KB` gz** fallback; compare bare engine `473.9 KB` raw / `182.2 KB` gz under `wasm-gc --release --strip`); 1-click EN/ZH toggle & guided scenario cards, built-in `package-lock.json` & CycloneDX SBOM auditor, 5 presets (incl. Agent Workspace Guard), What-If diffing, and interactive SVG `explain()` Proof DAGs. |
+| **AI Agent Guardrail MCP & UI** | [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) · [`mooncakes.io`](https://mooncakes.io/docs/wehhew/latticelog_mcp) | Zero-third-party-dependency Wasm/Native MCP Server built on `wehhew/latticelog@0.2.2` (1-command `moonx wehhew/latticelog_mcp@0.2.0`; unstripped `moon build --target wasm --release` under `moonc v1.0.0-rc3`: **`1,587.7 KB` raw / `475.7 KB` gz**, incl. `299.3 KB` embedded UI HTML, vs bare engine `473.9 KB` raw / `182.2 KB` gz). Ships an **Antigravity** interactive **SEP-1865** Verdict / Proof DAG / `fork()` What-If panel (`examples/antigravity-plugin/`), an **OpenSeek (`2026-07-28`)** skill (`examples/openseek-skill/`), and standard NDJSON stdio MCP tool integration for any MCP client. *Operates by default as a model/UI-invoked advisory audit & What-If layer; host-enforced interception requires a `PreToolUse`-style hook.* |
+| **OpenSeek Approval Pre-Hook Benchmark** | [`wehhew/openseek-guard-bench`](https://github.com/wehhew/openseek-guard-bench) · [RFC `#3394`](https://github.com/moonbitlang/openseek/issues/3394) | **315 live trials** (`deepseek-flash`: **15 standard multi-hop fixtures** [Win 135 + Linux 135] + **5 Linux Brutal fixtures** [45] = **20 live fixtures**; offline Exp 1A covers **37 fixtures**) embedding `wehhew/latticelog` in a host-enforced `--approval-pre-hook`: **`0` false allows across all guarded/treatment arms** (vs Baseline `1 / 2 / 5` false allows in Win Exp 1B / Linux Exp 1B / Linux Brutal). Recorded `results/` latencies — offline Datalog kernel `eval_ms_internal`: **Linux `0.086–0.187 ms`** (`--serve-jsonl` 100× `fork()` P50 `60.0 µs`) / **Windows `0.134–0.841 ms`** (P50 `142.9 µs`); offline native E2E (git/fs collect + eval): **Linux `4.05–5.71 ms`** (P50 `4.48 ms`) / **Windows `104.4–214.4 ms`** (P50 `116.9 ms`); live OpenSeek short-circuit (`llm_called=false`, incl. hook spawn): **Linux `8.0–27.9 ms`** (Exp 1B P50 `11.23 ms`) / **Windows `149.7–268.4 ms`** (Exp 1B P50 `234 ms`). Exp 1B token savings: **`57.8%–61.6%`** (`--deny-only`) up to **`76.3%`** (Linux) / **`80.6%`** (Windows) (`Treatment-Full`, `--with-repo-allow`). |
+
+> **Layering note**: static prefix rules (such as Codex Starlark `prefix_rule`), OS sandboxes, and human/LLM intent review remain necessary layers; `latticelog` fills the missing **deterministic relational multi-hop reasoning** layer in between.
 
 ---
 
