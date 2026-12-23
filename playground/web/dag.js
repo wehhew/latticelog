@@ -7,42 +7,37 @@ import { I18N, NODE_TYPE_META } from './i18n.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// Desaturated precision semantic palette on Carbon Graphite (#0B0D10 / #141820)
 const NODE_STYLES = {
   EdbFact: {
-    fill: '#13243b',
-    stroke: '#38bdf8',
-    badgeBg: '#0c4a6e',
-    badgeText: '#7dd3fc',
+    accent: '#58A6FF',
+    label: '#93CCFF',
+    edge: '#3B6EA5',
   },
   RuleDerivation: {
-    fill: '#102a29',
-    stroke: '#2dd4bf',
-    badgeBg: '#134e4a',
-    badgeText: '#99f6e4',
+    accent: '#7D90A4',
+    label: '#B4C5D6',
+    edge: '#475569',
   },
   LatticeJoin: {
-    fill: '#23193b',
-    stroke: '#a78bfa',
-    badgeBg: '#4c1d95',
-    badgeText: '#ddd6fe',
+    accent: '#A371F7',
+    label: '#D2B8FF',
+    edge: '#7C4DFF',
   },
   Widened: {
-    fill: '#362111',
-    stroke: '#fb923c',
-    badgeBg: '#7c2d12',
-    badgeText: '#fed7aa',
+    accent: '#D9822B',
+    label: '#F5BC7A',
+    edge: '#B56B22',
   },
   Narrowed: {
-    fill: '#0f2d24',
-    stroke: '#34d399',
-    badgeBg: '#065f46',
-    badgeText: '#a7f3d0',
+    accent: '#3FB950',
+    label: '#80E28C',
+    edge: '#2F9440',
   },
   NegatedAbsence: {
-    fill: '#381523',
-    stroke: '#fb7185',
-    badgeBg: '#881337',
-    badgeText: '#fecdd3',
+    accent: '#DB61A2',
+    label: '#F4A7D0',
+    edge: '#B84B86',
   },
 };
 
@@ -82,7 +77,6 @@ function truncate(s, maxLen) {
 }
 
 function getNodeDeps(node) {
-  // Returns array of { id: number, kind: 'premise' | 'negation' | 'join' | 'widen-prev' | 'widen-trig' | 'narrow-prior' | 'narrow-rhs' }
   const deps = [];
   if (!node) return deps;
   if (node.type === 'RuleDerivation') {
@@ -102,51 +96,63 @@ function getNodeDeps(node) {
 
 function getNodeSummaryLines(id, node) {
   if (node.type === 'EdbFact') {
-    const keyStr = (node.key || []).map(formatProofValue).join(', ');
-    const line1 = `${node.rel}(${keyStr})`;
-    const line2 = node.value !== undefined ? `= ${formatProofValue(node.value)}` : `epoch ${node.epoch}`;
-    return { title: line1, sub: line2 };
+    const keys = (node.key || []).map(formatProofValue);
+    const title = keys[0] ?? node.rel;
+    let sub = node.value !== undefined ? `= ${formatProofValue(node.value)}` : `epoch ${node.epoch}`;
+    if (keys.length >= 2) {
+      sub = `→ ${keys.slice(1).join(' · ')}`;
+    }
+    return { rel: node.rel, title, sub };
   }
   if (node.type === 'RuleDerivation') {
     const h = node.head || {};
-    const keyStr = (h.key || []).map(formatProofValue).join(', ');
-    const line1 = `${h.rel || '?'}(${keyStr})`;
-    let line2 = h.value !== undefined ? `= ${formatProofValue(h.value)}` : `rule #${node.rule_id}`;
+    const keys = (h.key || []).map(formatProofValue);
+    const title = keys[0] ?? (h.rel || '?');
+    let sub = h.value !== undefined ? `= ${formatProofValue(h.value)}` : `rule #${node.rule_id}`;
+    if (h.rel === 'VulnImpact' && keys.length >= 4) {
+      sub = `${keys[2]} · ${keys[3]}`;
+    } else if (keys.length >= 2) {
+      sub = `← ${keys.slice(1).join(' · ')}`;
+    }
     if (node.aggregates && node.aggregates.length > 0) {
       const a = node.aggregates[0];
-      line2 = `${a.op}(${a.rel})=${formatProofValue(a.result)} (n=${a.matched_count})`;
+      sub = `${a.op}(${a.rel}) = ${formatProofValue(a.result)} (n=${a.matched_count})`;
     }
-    return { title: line1, sub: line2 };
+    return { rel: h.rel || '?', title, sub };
   }
   if (node.type === 'LatticeJoin') {
-    const keyStr = (node.key || []).map(formatProofValue).join(', ');
+    const keys = (node.key || []).map(formatProofValue);
     return {
-      title: `${node.rel}(${keyStr})`,
+      rel: node.rel,
+      title: keys.join(' · ') || node.rel,
       sub: `⊔ ${formatProofValue(node.value)}`,
     };
   }
   if (node.type === 'Widened') {
-    const keyStr = (node.key || []).map(formatProofValue).join(', ');
+    const keys = (node.key || []).map(formatProofValue);
     return {
-      title: `${node.rel}(${keyStr})`,
+      rel: node.rel,
+      title: keys.join(' · ') || node.rel,
       sub: `∇ ${formatProofValue(node.widened_value)} (k=${node.threshold_k})`,
     };
   }
   if (node.type === 'Narrowed') {
-    const keyStr = (node.key || []).map(formatProofValue).join(', ');
+    const keys = (node.key || []).map(formatProofValue);
     return {
-      title: `${node.rel}(${keyStr})`,
+      rel: node.rel,
+      title: keys.join(' · ') || node.rel,
       sub: `Δ ${formatProofValue(node.narrowed_value)} (step ${node.step})`,
     };
   }
   if (node.type === 'NegatedAbsence') {
-    const pat = (node.key_pattern || []).map(formatProofValue).join(', ');
+    const pat = (node.key_pattern || []).map(formatProofValue);
     return {
-      title: `not ${node.rel}(${pat})`,
+      rel: `not ${node.rel}`,
+      title: pat.join(' · ') || node.rel,
       sub: node.reason || 'absent',
     };
   }
-  return { title: `#${id}`, sub: node.type || 'Node' };
+  return { rel: node.type || 'Node', title: `#${id}`, sub: '' };
 }
 
 function svgEl(tag, attrs = {}) {
@@ -165,25 +171,44 @@ function makeCode(text, className = '') {
 }
 
 export class ProofDagViewer {
-  constructor(svgContainerEl, inspectorEl, lang = 'en') {
+  constructor(svgContainerEl, inspectorEl, lang = 'en', onModeChange = null) {
     this.container = svgContainerEl;
     this.inspector = inspectorEl;
     this.lang = lang === 'zh' ? 'zh' : 'en';
+    this.onModeChange = typeof onModeChange === 'function' ? onModeChange : null;
+    this.cameraMode = 'fit'; // 'focus' | 'fit' | 'manual'
     this.dag = null;
     this.selectedId = null;
+    this.hoveredId = null;
     this.scale = 1;
     this.tx = 0;
     this.ty = 0;
     this.contentW = 800;
     this.contentH = 500;
+    this.nodeW = 248;
+    this.nodeH = 58;
     this.viewportG = null;
     this.svg = null;
+    this.minimapEl = null;
+    this.minimapVpRect = null;
+    this.minimapScale = 1;
+    this.minimapOffsetX = 0;
+    this.minimapOffsetY = 0;
     this.dragging = false;
     this.dragStart = { x: 0, y: 0, tx: 0, ty: 0 };
     this.nodeElements = new Map();
     this.nodeBadgeElements = new Map();
     this.edgeElements = [];
+    this.posMap = new Map();
+    this.depsMap = new Map();
+    this.parentsMap = new Map();
     this.lastPlaceholder = null;
+    this.presentTypes = new Set();
+  }
+
+  setCameraMode(mode) {
+    this.cameraMode = mode;
+    if (this.onModeChange) this.onModeChange(mode);
   }
 
   getDict() {
@@ -217,27 +242,58 @@ export class ProofDagViewer {
       const node = this.dag.nodes?.[String(id)];
       if (!node) continue;
       const meta = this.getTypeMeta(node.type);
-      badgeEl.textContent =
-        id === rootId ? `#${id} ${meta.short} · ${dict.svgRootSuffix}` : `#${id} ${meta.short}`;
+      const summary = getNodeSummaryLines(id, node);
+      const relPart = summary.rel ? ` · ${summary.rel}` : '';
+      badgeEl.textContent = truncate(
+        id === rootId
+          ? `#${id} · ${meta.short}${relPart} · ${dict.svgRootSuffix}`
+          : `#${id} · ${meta.short}${relPart}`,
+        34,
+      );
+    }
+    if (this.minimapEl) {
+      this.minimapEl.title = dict.minimapTitle;
     }
     if (this.selectedId !== null) {
       this.renderInspector(this.selectedId);
     }
   }
 
-  clear(placeholderText) {
+  clear(placeholderText, action = null) {
     const dict = this.getDict();
     const resolved = placeholderText === undefined ? dict.dagEmptyDefault : String(placeholderText ?? '');
     this.lastPlaceholder = placeholderText === undefined ? null : resolved;
     this.dag = null;
     this.selectedId = null;
+    this.hoveredId = null;
+    this.presentTypes = new Set();
     this.nodeElements.clear();
     this.nodeBadgeElements.clear();
     this.edgeElements = [];
+    this.posMap.clear();
+    this.depsMap.clear();
+    this.parentsMap.clear();
+    this.minimapEl = null;
+    this.minimapVpRect = null;
 
     const emptyEl = document.createElement('div');
     emptyEl.className = 'dag-empty';
-    emptyEl.textContent = resolved;
+
+    const msgEl = document.createElement('div');
+    msgEl.className = 'dag-empty-msg';
+    msgEl.textContent = resolved;
+    emptyEl.appendChild(msgEl);
+
+    if (action && action.label && typeof action.onClick === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn sm';
+      btn.style.marginTop = '12px';
+      btn.textContent = action.label;
+      btn.addEventListener('click', action.onClick);
+      emptyEl.appendChild(btn);
+    }
+
     this.container.replaceChildren(emptyEl);
 
     const insEl = document.createElement('div');
@@ -261,70 +317,99 @@ export class ProofDagViewer {
       .sort((a, b) => a - b);
     const rootId = Number(dag.root);
 
+    this.presentTypes = new Set();
+    for (const id of ids) {
+      const n = nodesMap[String(id)];
+      if (n && n.type) this.presentTypes.add(n.type);
+    }
+
     // 1. Compute topological depth (leaves = 0, parent = 1 + max(dep depth))
     const depth = new Map();
     const depsMap = new Map();
+    const parentsMap = new Map();
+    for (const id of ids) parentsMap.set(id, []);
+
     for (const id of ids) {
       const deps = getNodeDeps(nodesMap[String(id)]).filter((d) => nodesMap[String(d.id)]);
       depsMap.set(id, deps);
       let d = 0;
       for (const dep of deps) {
         d = Math.max(d, (depth.get(dep.id) ?? 0) + 1);
+        parentsMap.get(dep.id)?.push(id);
       }
       depth.set(id, d);
     }
+    this.depsMap = depsMap;
+    this.parentsMap = parentsMap;
 
-    // Group into layers
+    // Group into logical layers
     const maxDepth = Math.max(0, ...depth.values());
-    const layers = Array.from({ length: maxDepth + 1 }, () => []);
+    const rawLayers = Array.from({ length: maxDepth + 1 }, () => []);
     for (const id of ids) {
-      layers[depth.get(id)].push(id);
+      rawLayers[depth.get(id)].push(id);
     }
 
     // 2. Barycenter ordering to reduce edge crossings
     const xIndex = new Map();
-    layers[0].forEach((id, idx) => xIndex.set(id, idx));
+    rawLayers[0].forEach((id, idx) => xIndex.set(id, idx));
     for (let l = 1; l <= maxDepth; l++) {
-      layers[l].sort((a, b) => {
+      rawLayers[l].sort((a, b) => {
         const da = depsMap.get(a);
         const db = depsMap.get(b);
         const avgA = da.length ? da.reduce((s, x) => s + (xIndex.get(x.id) ?? 0), 0) / da.length : 0;
         const avgB = db.length ? db.reduce((s, x) => s + (xIndex.get(x.id) ?? 0), 0) / db.length : 0;
         return avgA - avgB || a - b;
       });
-      layers[l].forEach((id, idx) => xIndex.set(id, idx));
+      rawLayers[l].forEach((id, idx) => xIndex.set(id, idx));
     }
 
-    // 3. Coordinates (compact sizing when graph has > 40 nodes)
-    const compact = ids.length > 40;
-    const nodeW = compact ? 186 : 216;
-    const nodeH = compact ? 56 : 64;
-    const gapX = compact ? 22 : 30;
-    const gapY = compact ? 52 : 66;
-    const pad = 40;
+    // 3. Wrap wide fan-in layers into staggered rows (max 3 nodes/row) so split-pane DAGs stay balanced
+    const MAX_PER_ROW = 3;
+    const visualRows = [];
+    for (let l = 0; l <= maxDepth; l++) {
+      const layer = rawLayers[l];
+      if (layer.length <= MAX_PER_ROW) {
+        visualRows.push({ ids: layer, staggered: false });
+      } else {
+        for (let i = 0; i < layer.length; i += MAX_PER_ROW) {
+          visualRows.push({ ids: layer.slice(i, i + MAX_PER_ROW), staggered: i > 0 });
+        }
+      }
+    }
 
-    const maxLayerCount = Math.max(1, ...layers.map((l) => l.length));
-    const totalW = Math.max(540, maxLayerCount * (nodeW + gapX) - gapX + pad * 2);
-    const totalH = Math.max(360, (maxDepth + 1) * (nodeH + gapY) - gapY + pad * 2);
-    this.contentW = totalW;
-    this.contentH = totalH;
+    const nodeW = 248;
+    const nodeH = 58;
+    const gapX = 28;
+    const gapY = 46;
+    const staggerGapY = 22;
+    const pad = 40;
+    this.nodeW = nodeW;
+    this.nodeH = nodeH;
+
+    const maxCols = Math.max(1, ...visualRows.map((r) => r.ids.length));
+    const totalW = Math.max(520, maxCols * (nodeW + gapX) - gapX + pad * 2);
 
     const pos = new Map();
-    for (let l = 0; l <= maxDepth; l++) {
-      const layer = layers[l];
-      const rowW = layer.length * (nodeW + gapX) - gapX;
+    let curY = pad;
+    visualRows.forEach((row, rIdx) => {
+      if (rIdx > 0) curY += row.staggered ? staggerGapY : gapY;
+      const rowW = row.ids.length * (nodeW + gapX) - gapX;
       const startX = (totalW - rowW) / 2;
-      const y = pad + l * (nodeH + gapY);
-      layer.forEach((id, i) => {
+      row.ids.forEach((id, i) => {
         pos.set(id, {
           x: startX + i * (nodeW + gapX),
-          y,
+          y: curY,
           cx: startX + i * (nodeW + gapX) + nodeW / 2,
-          topY: y,
-          botY: y + nodeH,
+          topY: curY,
+          botY: curY + nodeH,
         });
       });
-    }
+      curY += nodeH;
+    });
+    const totalH = Math.max(300, curY + pad);
+    this.contentW = totalW;
+    this.contentH = totalH;
+    this.posMap = pos;
 
     // 4. Build SVG DOM
     this.container.replaceChildren();
@@ -343,19 +428,19 @@ export class ProofDagViewer {
         viewBox: '0 0 10 10',
         refX: '9',
         refY: '5',
-        markerWidth: '6',
-        markerHeight: '6',
+        markerWidth: '5.5',
+        markerHeight: '5.5',
         orient: 'auto-start-reverse',
       });
-      m.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: color }));
+      m.appendChild(svgEl('path', { d: 'M 0 1.2 L 9 5 L 0 8.8 z', fill: color }));
       return m;
     };
-    defs.appendChild(makeMarker('arrow-premise', '#64748b'));
-    defs.appendChild(makeMarker('arrow-negation', '#fb7185'));
-    defs.appendChild(makeMarker('arrow-join', '#a78bfa'));
-    defs.appendChild(makeMarker('arrow-widen', '#fb923c'));
-    defs.appendChild(makeMarker('arrow-narrow', '#34d399'));
-    defs.appendChild(makeMarker('arrow-active', '#38bdf8'));
+    defs.appendChild(makeMarker('arrow-premise', '#475569'));
+    defs.appendChild(makeMarker('arrow-negation', '#DB61A2'));
+    defs.appendChild(makeMarker('arrow-join', '#A371F7'));
+    defs.appendChild(makeMarker('arrow-widen', '#D9822B'));
+    defs.appendChild(makeMarker('arrow-narrow', '#3FB950'));
+    defs.appendChild(makeMarker('arrow-active', '#58A6FF'));
     svg.appendChild(defs);
 
     const vp = svgEl('g', { class: 'dag-viewport' });
@@ -371,30 +456,31 @@ export class ProofDagViewer {
     this.nodeBadgeElements.clear();
     this.edgeElements = [];
 
-    // Draw edges (from premise/child bottom -> derived/parent top)
+    // Draw smooth bezier edges
     for (const id of ids) {
       const target = pos.get(id);
       for (const dep of depsMap.get(id)) {
         const src = pos.get(dep.id);
         if (!src || !target) continue;
-        const dy = Math.max(24, (target.topY - src.botY) * 0.55);
+        const distY = target.topY - src.botY;
+        const dy = Math.max(18, Math.min(54, Math.abs(distY) * 0.52));
         const d = `M ${src.cx} ${src.botY} C ${src.cx} ${src.botY + dy}, ${target.cx} ${target.topY - dy}, ${target.cx} ${target.topY - 2}`;
 
-        let stroke = '#475569';
+        let stroke = 'rgba(148, 163, 184, 0.34)';
         let marker = 'url(#arrow-premise)';
         let dash = '';
         if (dep.kind === 'negation') {
-          stroke = '#fb7185';
+          stroke = NODE_STYLES.NegatedAbsence.edge;
           marker = 'url(#arrow-negation)';
-          dash = '5 4';
+          dash = '4 3';
         } else if (dep.kind === 'join') {
-          stroke = '#8b5cf6';
+          stroke = NODE_STYLES.LatticeJoin.edge;
           marker = 'url(#arrow-join)';
         } else if (dep.kind === 'widen-prev' || dep.kind === 'widen-trig') {
-          stroke = '#f97316';
+          stroke = NODE_STYLES.Widened.edge;
           marker = 'url(#arrow-widen)';
         } else if (dep.kind === 'narrow-prior' || dep.kind === 'narrow-rhs') {
-          stroke = '#34d399';
+          stroke = NODE_STYLES.Narrowed.edge;
           marker = 'url(#arrow-narrow)';
           if (dep.kind === 'narrow-rhs') dash = '4 3';
         }
@@ -403,8 +489,7 @@ export class ProofDagViewer {
           d,
           fill: 'none',
           stroke,
-          'stroke-width': '1.6',
-          'stroke-opacity': ids.length > 60 ? '0.55' : '0.85',
+          'stroke-width': '1.3',
           'marker-end': marker,
           class: 'dag-edge',
           'data-from': dep.id,
@@ -416,7 +501,7 @@ export class ProofDagViewer {
       }
     }
 
-    // Draw nodes
+    // Draw clean architectural carbon nodes (left 3px semantic bar, no glowing dashed halos)
     for (const id of ids) {
       const node = nodesMap[String(id)];
       const p = pos.get(id);
@@ -433,23 +518,6 @@ export class ProofDagViewer {
         tabindex: '0',
       });
 
-      if (isRoot) {
-        g.appendChild(
-          svgEl('rect', {
-            x: -4,
-            y: -4,
-            width: nodeW + 8,
-            height: nodeH + 8,
-            rx: 12,
-            fill: 'none',
-            stroke: '#38bdf8',
-            'stroke-width': '2',
-            'stroke-dasharray': '4 3',
-            opacity: '0.85',
-          }),
-        );
-      }
-
       g.appendChild(
         svgEl('rect', {
           class: 'dag-node-box',
@@ -457,52 +525,76 @@ export class ProofDagViewer {
           y: 0,
           width: nodeW,
           height: nodeH,
-          rx: 9,
-          fill: st.fill,
-          stroke: st.stroke,
-          'stroke-width': isRoot ? '2.2' : '1.4',
+          rx: 4,
+          fill: isRoot ? '#181E27' : '#141820',
+          stroke: isRoot ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.10)',
+          'stroke-width': isRoot ? '1.3' : '1',
         }),
       );
 
-      const badgeLabel = isRoot
-        ? `#${id} ${meta.short} · ${dict.svgRootSuffix}`
-        : `#${id} ${meta.short}`;
+      // Left 3px semantic accent bar
+      g.appendChild(
+        svgEl('rect', {
+          x: 0,
+          y: 0,
+          width: 3,
+          height: nodeH,
+          rx: 1.5,
+          fill: st.accent,
+        }),
+      );
+
+      const relPart = summary.rel ? ` · ${summary.rel}` : '';
+      const badgeLabel = truncate(
+        isRoot
+          ? `#${id} · ${meta.short}${relPart} · ${dict.svgRootSuffix}`
+          : `#${id} · ${meta.short}${relPart}`,
+        34,
+      );
       const badgeText = svgEl('text', {
-        x: 10,
+        x: 11,
         y: 16,
-        fill: st.badgeText,
-        'font-size': compact ? '9.5' : '10',
+        fill: st.label,
+        'font-size': '10',
         'font-weight': '600',
-        'font-family': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        'font-family': 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       });
       badgeText.textContent = badgeLabel;
       g.appendChild(badgeText);
       this.nodeBadgeElements.set(id, badgeText);
 
       const titleEl = svgEl('text', {
-        x: 10,
-        y: compact ? 33 : 36,
-        fill: '#f1f5f9',
-        'font-size': compact ? '11' : '12',
+        x: 11,
+        y: 34,
+        fill: '#E6EDF3',
+        'font-size': '11.5',
         'font-weight': '600',
-        'font-family': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        'font-family': 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       });
-      titleEl.textContent = truncate(summary.title, compact ? 25 : 28);
+      titleEl.textContent = truncate(summary.title, 33);
       g.appendChild(titleEl);
 
       const subEl = svgEl('text', {
-        x: 10,
-        y: compact ? 48 : 53,
-        fill: '#94a3b8',
-        'font-size': compact ? '10' : '10.5',
-        'font-family': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        x: 11,
+        y: 49,
+        fill: '#8B949E',
+        'font-size': '10.5',
+        'font-family': 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       });
-      subEl.textContent = truncate(summary.sub, compact ? 27 : 31);
+      subEl.textContent = truncate(summary.sub, 35);
       g.appendChild(subEl);
 
       g.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.selectNode(id);
+      });
+      g.addEventListener('mouseenter', () => {
+        this.hoveredId = id;
+        this.updateChainHighlight(id);
+      });
+      g.addEventListener('mouseleave', () => {
+        this.hoveredId = null;
+        this.updateChainHighlight(this.selectedId);
       });
 
       nodesG.appendChild(g);
@@ -510,10 +602,139 @@ export class ProofDagViewer {
     }
 
     this.container.appendChild(svg);
+    this.buildMinimap(ids, rootId, nodesMap);
     this.bindPanZoom(svg);
-    // Select root first so the inspector assumes its final height before fitting!
+
+    // Select root first so the inspector takes its height before camera framing
     this.selectNode(rootId);
-    this.fitToView();
+    this.focusRoot();
+  }
+
+  buildMinimap(ids, rootId, nodesMap) {
+    // Only render minimap on genuinely large graphs (> 12 nodes) to avoid ReactFlow template noise
+    if (ids.length <= 12) {
+      this.minimapEl = null;
+      this.minimapVpRect = null;
+      return;
+    }
+    const mmW = 132;
+    const mmH = 78;
+    const pad = 6;
+    const s = Math.min((mmW - pad * 2) / this.contentW, (mmH - pad * 2) / this.contentH);
+    const ox = (mmW - this.contentW * s) / 2;
+    const oy = (mmH - this.contentH * s) / 2;
+    this.minimapScale = s;
+    this.minimapOffsetX = ox;
+    this.minimapOffsetY = oy;
+
+    const mmSvg = svgEl('svg', {
+      class: 'dag-minimap',
+      width: mmW,
+      height: mmH,
+      viewBox: `0 0 ${mmW} ${mmH}`,
+      'aria-label': 'Proof DAG minimap',
+    });
+    mmSvg.setAttribute('title', this.getDict().minimapTitle);
+
+    // Edges in minimap
+    for (const edge of this.edgeElements) {
+      const a = this.posMap.get(edge.from);
+      const b = this.posMap.get(edge.to);
+      if (!a || !b) continue;
+      mmSvg.appendChild(
+        svgEl('line', {
+          x1: (ox + a.cx * s).toFixed(1),
+          y1: (oy + (a.y + this.nodeH / 2) * s).toFixed(1),
+          x2: (ox + b.cx * s).toFixed(1),
+          y2: (oy + (b.y + this.nodeH / 2) * s).toFixed(1),
+          stroke: 'rgba(148,163,184,0.28)',
+          'stroke-width': '0.8',
+        }),
+      );
+    }
+
+    // Nodes in minimap
+    for (const id of ids) {
+      const p = this.posMap.get(id);
+      const n = nodesMap[String(id)];
+      const st = NODE_STYLES[n?.type] || NODE_STYLES.EdbFact;
+      mmSvg.appendChild(
+        svgEl('rect', {
+          x: (ox + p.x * s).toFixed(1),
+          y: (oy + p.y * s).toFixed(1),
+          width: Math.max(3, this.nodeW * s).toFixed(1),
+          height: Math.max(2.5, this.nodeH * s).toFixed(1),
+          rx: 1,
+          fill: id === rootId ? '#F2F4F8' : st.accent,
+          opacity: id === rootId ? '0.95' : '0.72',
+        }),
+      );
+    }
+
+    const vpRect = svgEl('rect', {
+      class: 'dag-minimap-vp',
+      x: 0,
+      y: 0,
+      width: mmW,
+      height: mmH,
+      rx: 2,
+    });
+    mmSvg.appendChild(vpRect);
+
+    const panToClient = (ev) => {
+      const r = mmSvg.getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      const my = ev.clientY - r.top;
+      const wx = (mx - this.minimapOffsetX) / this.minimapScale;
+      const wy = (my - this.minimapOffsetY) / this.minimapScale;
+      const cr = this.container.getBoundingClientRect();
+      this.tx = cr.width / 2 - wx * this.scale;
+      this.ty = cr.height / 2 - wy * this.scale;
+      this.applyTransform();
+    };
+
+    let mmDrag = false;
+    mmSvg.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      mmDrag = true;
+      mmSvg.setPointerCapture(ev.pointerId);
+      panToClient(ev);
+    });
+    mmSvg.addEventListener('pointermove', (ev) => {
+      if (!mmDrag) return;
+      panToClient(ev);
+    });
+    mmSvg.addEventListener('pointerup', () => {
+      mmDrag = false;
+    });
+
+    this.minimapEl = mmSvg;
+    this.minimapVpRect = vpRect;
+    this.container.appendChild(mmSvg);
+  }
+
+  updateMinimapViewport() {
+    if (!this.minimapEl || !this.minimapVpRect || !this.minimapScale) return;
+    const rect = this.container.getBoundingClientRect();
+    const w = rect.width || 560;
+    const h = rect.height || 400;
+    const vx = -this.tx / this.scale;
+    const vy = -this.ty / this.scale;
+    const vw = w / this.scale;
+    const vh = h / this.scale;
+    // Hide minimap when entire graph already fits comfortably inside the viewport
+    const fitsAll = vw >= this.contentW * 0.96 && vh >= this.contentH * 0.96;
+    this.minimapEl.classList.toggle('hidden', fitsAll);
+    if (fitsAll) return;
+
+    const rx = this.minimapOffsetX + vx * this.minimapScale;
+    const ry = this.minimapOffsetY + vy * this.minimapScale;
+    const rw = vw * this.minimapScale;
+    const rh = vh * this.minimapScale;
+    this.minimapVpRect.setAttribute('x', Math.max(0, rx).toFixed(1));
+    this.minimapVpRect.setAttribute('y', Math.max(0, ry).toFixed(1));
+    this.minimapVpRect.setAttribute('width', Math.min(132, Math.max(10, rw)).toFixed(1));
+    this.minimapVpRect.setAttribute('height', Math.min(78, Math.max(8, rh)).toFixed(1));
   }
 
   bindPanZoom(svg) {
@@ -527,6 +748,7 @@ export class ProofDagViewer {
       if (!this.dragging) return;
       this.tx = this.dragStart.tx + (ev.clientX - this.dragStart.x);
       this.ty = this.dragStart.ty + (ev.clientY - this.dragStart.y);
+      this.setCameraMode('manual');
       this.applyTransform();
     });
     svg.addEventListener('pointerup', () => {
@@ -549,48 +771,170 @@ export class ProofDagViewer {
       'transform',
       `translate(${this.tx.toFixed(1)}, ${this.ty.toFixed(1)}) scale(${this.scale.toFixed(3)})`,
     );
+    this.updateMinimapViewport();
   }
 
   zoomBy(factor) {
     const rect = this.container.getBoundingClientRect();
     const cx = rect.width / 2;
     const cy = rect.height / 2;
-    const nextScale = Math.min(2.4, Math.max(0.05, this.scale * factor));
+    const nextScale = Math.min(2.4, Math.max(0.12, this.scale * factor));
     const ratio = nextScale / this.scale;
     this.tx = cx - (cx - this.tx) * ratio;
     this.ty = cy - (cy - this.ty) * ratio;
     this.scale = nextScale;
+    this.setCameraMode('manual');
+    this.applyTransform();
+  }
+
+  reframe() {
+    if (!this.dag) return;
+    if (this.cameraMode === 'fit') {
+      this.fitToView();
+    } else if (this.cameraMode === 'focus') {
+      this.focusRoot();
+    } else {
+      this.updateMinimapViewport();
+    }
+  }
+
+  // Focus + Context: frame ROOT and immediate upstream premises at crisp readable scale
+  focusRoot() {
+    if (!this.dag) return;
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(300, rect.width || 560);
+    const h = Math.max(220, rect.height || 380);
+    const fitScale = Math.min((w - 36) / this.contentW, (h - 36) / this.contentH);
+    const fullThreshold = w < 520 ? 0.48 : 0.62;
+
+    // If full graph already fits cleanly at a readable scale, show it all centered!
+    if (fitScale >= fullThreshold) {
+      this.scale = Math.min(1.0, fitScale);
+      this.tx = (w - this.contentW * this.scale) / 2;
+      this.ty = Math.max(16, (h - this.contentH * this.scale) / 2);
+      this.setCameraMode('fit');
+      this.applyTransform();
+      return;
+    }
+
+    // Otherwise zoom around ROOT + its nearest 2 upstream hops, always keeping ROOT anchored visibly near the bottom
+    const rootId = Number(this.dag.root);
+    const rootPos = this.posMap.get(rootId);
+    const focusIds = new Set([rootId]);
+    let frontier = [rootId];
+    for (let hop = 0; hop < 2; hop++) {
+      const next = [];
+      for (const cur of frontier) {
+        for (const dep of this.depsMap.get(cur) || []) {
+          if (!focusIds.has(dep.id) && this.posMap.has(dep.id)) {
+            focusIds.add(dep.id);
+            next.push(dep.id);
+          }
+        }
+      }
+      frontier = next;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const id of focusIds) {
+      const p = this.posMap.get(id);
+      if (!p) continue;
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + this.nodeW);
+      maxY = Math.max(maxY, p.y + this.nodeH);
+    }
+
+    const boxW = Math.max(this.nodeW, maxX - minX);
+    const boxH = Math.max(this.nodeH, maxY - minY);
+    const minReadable = w < 520 ? 0.56 : 0.68;
+    const s = Math.min(0.96, Math.max(minReadable, Math.min((w - 48) / boxW, (h - 56) / boxH)));
+    this.scale = s;
+    const cx = (minX + maxX) / 2;
+    const bottomY = rootPos ? rootPos.botY : maxY;
+    this.tx = w / 2 - cx * s;
+    // Always keep ROOT cleanly visible with >=28px breathing room above bottom edge
+    this.ty = h - 28 - bottomY * s;
+    this.setCameraMode('focus');
     this.applyTransform();
   }
 
   fitToView() {
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(320, rect.width || 560);
-    const h = Math.max(260, rect.height || 400);
-    const s = Math.min(1.15, Math.min((w - 28) / this.contentW, (h - 28) / this.contentH));
-    this.scale = Math.max(0.05, s);
+    const h = Math.max(240, rect.height || 380);
+    const s = Math.min(1.05, Math.min((w - 32) / this.contentW, (h - 32) / this.contentH));
+    this.scale = Math.max(0.12, s);
     this.tx = (w - this.contentW * this.scale) / 2;
-    this.ty = Math.max(12, (h - this.contentH * this.scale) / 2);
+    this.ty = Math.max(16, (h - this.contentH * this.scale) / 2);
+    this.setCameraMode('fit');
     this.applyTransform();
   }
 
-  selectNode(id) {
-    this.selectedId = id;
+  collectCausalChain(anchorId) {
+    const nodes = new Set([anchorId]);
+    // Upstream ancestors
+    const stackUp = [anchorId];
+    while (stackUp.length) {
+      const cur = stackUp.pop();
+      for (const dep of this.depsMap.get(cur) || []) {
+        if (!nodes.has(dep.id)) {
+          nodes.add(dep.id);
+          stackUp.push(dep.id);
+        }
+      }
+    }
+    // Downstream descendants
+    const stackDown = [anchorId];
+    while (stackDown.length) {
+      const cur = stackDown.pop();
+      for (const par of this.parentsMap.get(cur) || []) {
+        if (!nodes.has(par)) {
+          nodes.add(par);
+          stackDown.push(par);
+        }
+      }
+    }
+    return nodes;
+  }
+
+  updateChainHighlight(anchorId) {
+    const hasAnchor = anchorId !== null && anchorId !== undefined && this.nodeElements.has(anchorId);
+    // Keep entire graph crisp when root is selected by default so nothing looks broken on first glance
+    const isDefaultRoot =
+      hasAnchor && this.hoveredId === null && anchorId === Number(this.dag?.root);
+    const chain = hasAnchor && !isDefaultRoot ? this.collectCausalChain(anchorId) : null;
+
     for (const [nid, el] of this.nodeElements.entries()) {
-      el.classList.toggle('is-selected', nid === id);
+      el.classList.toggle('is-selected', nid === this.selectedId);
+      el.classList.toggle('is-dimmed', Boolean(chain && !chain.has(nid)));
     }
     for (const edge of this.edgeElements) {
-      const active = edge.from === id || edge.to === id;
-      edge.el.setAttribute('stroke-width', active ? '2.6' : '1.5');
-      edge.el.setAttribute('stroke-opacity', active ? '1' : '0.4');
-      if (active) {
-        edge.el.setAttribute('stroke', '#38bdf8');
+      const onChain = chain ? chain.has(edge.from) && chain.has(edge.to) : false;
+      const direct = hasAnchor && (edge.from === anchorId || edge.to === anchorId);
+      if (chain) {
+        edge.el.setAttribute('stroke-opacity', onChain ? '0.95' : '0.12');
+        edge.el.setAttribute('stroke-width', direct ? '2.1' : onChain ? '1.6' : '1.1');
+      } else {
+        edge.el.setAttribute('stroke-opacity', direct ? '0.95' : '0.68');
+        edge.el.setAttribute('stroke-width', direct ? '1.9' : '1.3');
+      }
+      if (direct) {
+        edge.el.setAttribute('stroke', '#58A6FF');
         edge.el.setAttribute('marker-end', 'url(#arrow-active)');
       } else {
         edge.el.setAttribute('stroke', edge.baseStroke);
         edge.el.setAttribute('marker-end', edge.baseMarker);
       }
     }
+  }
+
+  selectNode(id) {
+    this.selectedId = id;
+    this.updateChainHighlight(this.hoveredId ?? id);
     this.renderInspector(id);
   }
 
@@ -671,16 +1015,17 @@ export class ProofDagViewer {
     const meta = this.getTypeMeta(node.type);
     const frag = document.createDocumentFragment();
 
-    // Header pill + root tag
     const head = document.createElement('div');
     head.className = 'inspector-head';
 
+    const dot = document.createElement('span');
+    dot.className = 'legend-dot';
+    dot.style.background = st.accent;
+    head.appendChild(dot);
+
     const pill = document.createElement('span');
-    pill.className = 'node-pill';
-    pill.style.background = st.badgeBg;
-    pill.style.color = st.badgeText;
-    pill.style.borderColor = st.stroke;
-    pill.textContent = `#${id} · ${meta.legend}`;
+    pill.className = 'inspector-node-title';
+    pill.textContent = `#${id} · ${meta.full}`;
     head.appendChild(pill);
 
     if (id === Number(this.dag.root)) {
@@ -691,16 +1036,15 @@ export class ProofDagViewer {
     }
     frag.appendChild(head);
 
-    // Plain-language natural summary
     const summaryText = this.buildNaturalSummary(node);
     if (summaryText) {
       const sumEl = document.createElement('p');
       sumEl.className = 'inspector-summary';
+      sumEl.style.borderLeftColor = st.accent;
       sumEl.textContent = summaryText;
       frag.appendChild(sumEl);
     }
 
-    // Detail grid (pure createElement + textContent)
     const grid = document.createElement('div');
     grid.className = 'inspector-grid';
 
