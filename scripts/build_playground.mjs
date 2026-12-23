@@ -81,10 +81,15 @@ const WASM_COMPILE_OPTS = {
   importedStringConstants: '_',
 };
 
+function needsWindowsShell(cmd) {
+  return process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd);
+}
+
 function runCmd(cmd, args, opts = {}) {
   execFileSync(cmd, args, {
     cwd: REPO_ROOT,
     stdio: 'inherit',
+    shell: needsWindowsShell(cmd),
     ...opts,
   });
 }
@@ -96,7 +101,10 @@ function resolveEsbuild() {
   }
   const direct = process.platform === 'win32' ? 'esbuild.cmd' : 'esbuild';
   try {
-    execFileSync(direct, ['--version'], { stdio: 'ignore' });
+    execFileSync(direct, ['--version'], {
+      stdio: 'ignore',
+      shell: needsWindowsShell(direct),
+    });
     return { cmd: direct, prefixArgs: [] };
   } catch {
     const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
@@ -370,6 +378,105 @@ AnyBox(9007199254740993, "i64").
   const bigData = JSON.parse(bigRaw);
   assert.strictEqual(bigData.ok, true, `[${label}] 524-pkg audit failed`);
   assert.ok(bigData.all_pkgs.length >= 500, `[${label}] expected >=500 packages, got ${bigData.all_pkgs.length}`);
+
+  // 8. Regression: Monorepo `link: true` + `workspaces` + non-optional/optional `peerDependencies`
+  const monorepoLock = {
+    name: 'monorepo-root',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'monorepo-root', version: '1.0.0', license: 'MIT', workspaces: ['packages/*'] },
+      'packages/ws-app': {
+        version: '2.3.4',
+        license: 'MIT',
+        dependencies: { 'ws-dep': '^1.0.0' },
+        peerDependencies: { 'req-peer': '^1.0.0', 'opt-peer': '^1.0.0' },
+        peerDependenciesMeta: { 'opt-peer': { optional: true } },
+      },
+      'node_modules/@acme/ws-app': { resolved: 'packages/ws-app', link: true },
+      'node_modules/ws-dep': { version: '1.2.3', license: 'MIT' },
+      'node_modules/req-peer': { version: '1.5.0', license: 'Apache-2.0' },
+      'node_modules/opt-peer': { version: '1.9.0', license: 'GPL-3.0-only' },
+    },
+  };
+  const monorepoCves = [{ pkg: 'ws-dep@1.2.3', cve: 'CVE-2026-7777', sev: 'high', summary: 'Workspace CVE' }];
+  const monoRaw = record('audit:reg:monorepo', api.audit_load(JSON.stringify(monorepoLock), JSON.stringify(monorepoCves)));
+  const monoData = JSON.parse(monoRaw);
+  assert.strictEqual(monoData.ok, true, `[${label}] monorepo regression failed`);
+  assert.ok(!monoData.all_pkgs.some((p) => p.pkg.endsWith('@0.0.0')), `[${label}] ghost @0.0.0 package emitted`);
+  const monoProdSet = new Set(monoData.prod_dist.map((p) => p.pkg));
+  assert.ok(monoProdSet.has('@acme/ws-app@2.3.4'), `[${label}] workspace member missing from prod_dist`);
+  assert.ok(monoProdSet.has('ws-dep@1.2.3'), `[${label}] workspace dependency missing from prod_dist`);
+  assert.ok(monoProdSet.has('req-peer@1.5.0'), `[${label}] non-optional peerDependency missing from prod_dist`);
+  assert.ok(!monoProdSet.has('opt-peer@1.9.0'), `[${label}] optional peerDependency leaked into prod_dist`);
+  assert.strictEqual(monoData.license_conflicts.length, 0, `[${label}] optional GPL peer caused false license conflict`);
+  const monoHit = monoData.vuln_impacts.find((v) => v.pkg === 'monorepo-root@1.0.0' && v.cve === 'CVE-2026-7777');
+  assert.ok(monoHit, `[${label}] workspace CVE did not propagate to monorepo root`);
+  const monoExp = JSON.parse(
+    record(
+      'audit:reg:monorepo:explain',
+      api.audit_explain('VulnImpact', JSON.stringify([monoHit.pkg, monoHit.origin_pkg, monoHit.cve, monoHit.sev])),
+    ),
+  );
+  assert.strictEqual(monoExp.ok && monoExp.found, true, `[${label}] monorepo CVE audit_explain failed`);
+  assert.ok(monoExp.dag && Object.keys(monoExp.dag.nodes || {}).length > 0, `[${label}] monorepo CVE empty DAG`);
+
+  // 9. Regression: SPDX `OR` / `AND` / `WITH` expression semantics
+  const spdxCleanLock = {
+    name: 'spdx-clean-app',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    packages: {
+      '': {
+        name: 'spdx-clean-app',
+        version: '1.0.0',
+        license: 'MIT',
+        dependencies: { 'dual-or': '^1.0.0', 'with-llvm': '^1.0.0', 'with-classpath': '^1.0.0' },
+      },
+      'node_modules/dual-or': { version: '1.0.0', license: '(MIT OR GPL-3.0-only)' },
+      'node_modules/with-llvm': { version: '1.0.0', license: 'Apache-2.0 WITH LLVM-exception' },
+      'node_modules/with-classpath': { version: '1.0.0', license: 'GPL-2.0-only WITH Classpath-exception-2.0' },
+    },
+  };
+  const spdxClean = JSON.parse(record('audit:reg:spdx_clean', api.audit_load(JSON.stringify(spdxCleanLock), '[]')));
+  assert.strictEqual(spdxClean.ok, true, `[${label}] spdx_clean failed`);
+  assert.strictEqual(spdxClean.copyleft_risks.length, 0, `[${label}] (MIT OR GPL-3.0-only) / WITH triggered false copyleft`);
+  assert.strictEqual(spdxClean.license_conflicts.length, 0, `[${label}] (MIT OR GPL-3.0-only) / WITH triggered false conflict`);
+  const withRow = spdxClean.trans_lic.find((r) => r.pkg === 'with-llvm@1.0.0');
+  assert.ok(withRow && withRow.lics.includes('Apache-2.0 WITH LLVM-exception'), `[${label}] WITH unit lost`);
+  assert.ok(!withRow.lics.includes('LLVM-exception'), `[${label}] WITH exception split into standalone license`);
+
+  const spdxAndLock = {
+    name: 'spdx-and-app',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'spdx-and-app', version: '1.0.0', license: 'MIT', dependencies: { 'and-gpl': '^1.0.0' } },
+      'node_modules/and-gpl': { version: '1.0.0', license: '(MIT AND GPL-3.0-only)' },
+    },
+  };
+  const spdxAnd = JSON.parse(record('audit:reg:spdx_and', api.audit_load(JSON.stringify(spdxAndLock), '[]')));
+  assert.strictEqual(spdxAnd.ok, true);
+  assert.ok(
+    spdxAnd.license_conflicts.some((c) => c.bad_lic === 'GPL-3.0-only'),
+    `[${label}] (MIT AND GPL-3.0-only) failed to trigger license conflict`,
+  );
+
+  const spdxAllGplOrLock = {
+    name: 'spdx-allgpl-app',
+    version: '1.0.0',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'spdx-allgpl-app', version: '1.0.0', license: 'MIT', dependencies: { 'gpl-or-gpl': '^1.0.0' } },
+      'node_modules/gpl-or-gpl': { version: '1.0.0', license: '(GPL-2.0-only OR GPL-3.0-only)' },
+    },
+  };
+  const spdxAllGpl = JSON.parse(record('audit:reg:spdx_allgpl', api.audit_load(JSON.stringify(spdxAllGplOrLock), '[]')));
+  assert.strictEqual(spdxAllGpl.ok, true);
+  assert.ok(
+    spdxAllGpl.license_conflicts.some((c) => c.bad_lic === 'GPL-2.0-only' || c.bad_lic === 'GPL-3.0-only'),
+    `[${label}] (GPL-2.0-only OR GPL-3.0-only) failed to trigger license conflict`,
+  );
 
   return outputs;
 }
