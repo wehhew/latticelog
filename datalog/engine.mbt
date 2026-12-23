@@ -325,29 +325,29 @@ priv struct EvalCtx {
 ///   assert_true(rows.contains([Str("a"), Str("c"), Int(9L)]))
 /// }
 /// ```
-pub struct Engine {
-  priv config : EngineConfig
-  priv mut vt : ValTable
-  priv mut idx_budget : IndexBudget
-  priv custom_lattices : CustomLatticeRegistry
-  priv custom_fns : CustomFnRegistry
-  priv mut schemas : Array[RelSchema]
-  priv mut name_to_id : Map[String, Int32]
-  priv mut rules_with_sources : Array[(RuleStmt, String)]
-  priv mut compiled : CompiledProgram?
-  priv mut tables : Array[Table]
-  priv mut strata : Array[StratumState]
-  priv mut stratum_has_widen : Array[Bool]
-  priv mut global_epoch : Int32
-  priv mut total_facts : Int32
-  priv proofs : ProofArena
-  priv mut next_json_node_id : Int64
-  priv mut aborted : Bool
-  priv mut pre_run_snap : ValTableSnapshot
-  priv mut last_iterations : Int32
-  priv mut last_widening : Int32
-  priv mut last_narrowing : Int32
-  priv mut last_strata_evaluated : Int32
+struct Engine {
+  config : EngineConfig
+  mut vt : ValTable
+  mut idx_budget : IndexBudget
+  custom_lattices : CustomLatticeRegistry
+  custom_fns : CustomFnRegistry
+  mut schemas : Array[RelSchema]
+  mut name_to_id : Map[String, Int32]
+  mut rules_with_sources : Array[(RuleStmt, String)]
+  mut compiled : CompiledProgram?
+  mut tables : Array[Table]
+  mut strata : Array[StratumState]
+  mut stratum_has_widen : Array[Bool]
+  mut global_epoch : Int32
+  mut total_facts : Int32
+  proofs : ProofArena
+  mut next_json_node_id : Int64
+  mut aborted : Bool
+  mut pre_run_snap : ValTableSnapshot
+  mut last_iterations : Int32
+  mut last_widening : Int32
+  mut last_narrowing : Int32
+  mut last_strata_evaluated : Int32
 }
 
 ///|

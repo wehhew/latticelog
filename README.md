@@ -5,9 +5,12 @@
 > A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party dependencies and identical results across `wasm-gc`, `wasm`, `js`, and `native`. Write declarative rules over graphs, policies, or JSON data; let the engine merge shortest paths, sets, and intervals automatically across cycles, catch unsafe recursive logic early (`E006`), and explain any result step-by-step with `explain()`.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Playground](https://img.shields.io/badge/Playground-Try_Online_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
 [![Targets](https://img.shields.io/badge/Targets-wasm--gc_%7C_wasm_%7C_js_%7C_native-0EA5E9)](#verification)
+
+> **Try it in your browser (100% offline, zero upload)**: launch the [**Online SBOM Auditor & Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/) (Wasm-GC with automatic minified JS ESM fallback, interactive SVG `explain()` Proof DAGs & What-If simulator), or jump straight to the [**Agent Workspace Guard preset**](https://wehhew.github.io/latticelog/playground/?preset=guard) (2-hop symlink secret escape + 2-hop release blast radius rules, companion to the [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP guardrail server).
 
 See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API reference, DSL quick reference, 10-lattice & 51-builtin tables, [`datalog/lattice/README.md`](datalog/lattice/README.md) for the standalone math lattices, and [`CHANGELOG.md`](CHANGELOG.md) for the `v0.2.2` release notes and `v0.2.0` migration guide. Full Chinese guides live in [`docs/zh/`](docs/zh/01-getting-started.md) and on the [bilingual GitHub Pages site](https://wehhew.github.io/latticelog/).
 
@@ -130,6 +133,7 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 │   └── *_wbtest.mbt                  # Whitebox ValTable, RefOracle, VbC, Stage 4–10 parity, B1 bench
 ├── docs/                             # 6 bilingual topic guides (`docs/01..06` + `docs/zh/`)
 ├── editors/vscode/                   # VS Code TextMate syntax highlighting for `.dl` files
+├── playground/                       # Standalone browser Offline SBOM Auditor & Lattice Datalog Playground
 ├── test/                             # Blackbox public-API test & benchmark suite (`wehhew/latticelog_test`)
 │   ├── lattice_test.mbt / frontend_test.mbt / engine_test.mbt / stage5_test.mbt
 │   ├── stage7b_test.mbt / stage8_test.mbt / stage9_test.mbt / stage10_test.mbt

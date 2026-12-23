@@ -166,9 +166,7 @@ pub(all) enum ThresholdWidenViolation {
 pub fn ThresholdWidenViolation::equal(Self, Self) -> Bool
 
 #derive(Eq, @debug.Debug)
-pub struct ValSet[T] {
-  // private fields
-}
+type ValSet[T]
 pub fn[T] ValSet::bottom() -> Self[T]
 pub fn[T : Compare] ValSet::contains(Self[T], T) -> Bool
 pub fn[T] ValSet::elements(Self[T]) -> ArrayView[T]?

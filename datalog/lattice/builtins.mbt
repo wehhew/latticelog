@@ -985,8 +985,8 @@ pub impl WideningLattice for Interval with fn narrow(self, other) {
 /// }
 /// ```
 #derive(Eq, @debug.Debug)
-pub struct ValSet[T] {
-  priv elems : Array[T]?
+struct ValSet[T] {
+  elems : Array[T]?
 }
 
 ///|
