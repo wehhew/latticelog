@@ -209,9 +209,15 @@ function renderDagHeaderText() {
   } else if (meta.kind === 'error') {
     $('dag-meta').textContent = d.dagMetaError(meta.code);
     $('dag-target').textContent = `${meta.rel}(${meta.keyArr.join(', ')}) — ${meta.message}`;
+  } else if (meta.kind === 'diag_error') {
+    $('dag-meta').textContent = d.dagMetaDiagError(meta.code);
+    $('dag-target').textContent = d.dagTargetDiagError(meta.code);
   } else if (meta.kind === 'not_found') {
     $('dag-meta').textContent = d.dagMetaNotFound;
     $('dag-target').textContent = d.dagTargetAbsent(meta.rel, meta.keyArr.join(', '));
+  } else if (meta.kind === 'empty_rows') {
+    $('dag-meta').textContent = d.dagMetaIdle;
+    $('dag-target').textContent = d.dagTargetDefault;
   } else {
     $('dag-meta').textContent = d.dagMetaIdle;
     $('dag-target').textContent = d.dagTargetDefault;
@@ -356,6 +362,13 @@ function applyLanguage(lang, { persist = false } = {}) {
 
   if (state.dagViewer) {
     state.dagViewer.setLang(state.lang);
+    if (!state.lastDag) {
+      if (state.lastDagMeta?.kind === 'diag_error') {
+        state.dagViewer.clear(d.dagEmptyDiagError(state.lastDagMeta.code));
+      } else if (state.lastDagMeta?.kind === 'empty_rows') {
+        state.dagViewer.clear(d.dagEmptyNoRows);
+      }
+    }
   }
 }
 
@@ -385,6 +398,16 @@ function setMode(mode) {
 // ============================================================
 // Proof DAG helper
 // ============================================================
+function clearProofDag(placeholderText, meta = { kind: 'idle' }) {
+  state.lastDag = null;
+  state.lastDagMeta = meta;
+  renderDagHeaderText();
+  $('dag-json-pre').textContent = '';
+  if (state.dagViewer) {
+    state.dagViewer.clear(placeholderText);
+  }
+}
+
 function showProofDag(rel, keyArr, respJsonStr, elapsedMs) {
   const d = dict();
   const res = JSON.parse(respJsonStr);
@@ -448,6 +471,10 @@ function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
 
   if (!data.ok) {
     showAuditError(data.diagnostic || data.message);
+    clearProofDag(dict().dagEmptyDiagError(data.code || 'AUDIT'), {
+      kind: 'diag_error',
+      code: data.code || 'AUDIT',
+    });
     return;
   }
 
@@ -568,16 +595,16 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
 
   const matchQ = (vals) => !q || vals.some((v) => String(v).toLowerCase().includes(q));
   const rowEntries = [];
+  let emptyColSpan = 4;
+  let emptyCellText = t.emptyRows;
 
   if (state.auditTab === 'vuln') {
+    emptyColSpan = 4;
+    emptyCellText = q ? t.emptyRows : t.emptyVuln;
     thead.replaceChildren(buildTableHead([t.colImpactedPkg, t.colVulnOrigin, t.colCve, t.colSeverity]));
     const rows = [...d.vuln_impacts]
       .sort((a, b) => (a.pkg === d.root ? -1 : b.pkg === d.root ? 1 : a.pkg.localeCompare(b.pkg)))
       .filter((r) => matchQ([r.pkg, r.origin_pkg, r.cve, r.sev]));
-    if (rows.length === 0) {
-      tbody.replaceChildren(buildEmptyRow(4, t.emptyVuln));
-      return;
-    }
     for (const r of rows) {
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
@@ -597,6 +624,8 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
       rowEntries.push({ tr, rel: 'VulnImpact', key, sig: JSON.stringify(['VulnImpact', ...key]) });
     }
   } else if (state.auditTab === 'lic') {
+    emptyColSpan = 4;
+    emptyCellText = q ? t.emptyRows : t.emptyLic;
     thead.replaceChildren(buildTableHead([t.colKind, t.colPackage, t.colDetail, t.colCopyleftLic]));
     const combined = [
       ...d.license_conflicts.map((c) => ({
@@ -614,10 +643,6 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
         key: [c.pkg, c.lic],
       })),
     ].filter((r) => matchQ([r.kind, r.pkg, r.detail, r.lic]));
-    if (combined.length === 0) {
-      tbody.replaceChildren(buildEmptyRow(4, t.emptyLic));
-      return;
-    }
     for (const r of combined) {
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
@@ -631,14 +656,12 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
       rowEntries.push({ tr, rel: r.kind, key: r.key, sig: JSON.stringify([r.kind, ...r.key]) });
     }
   } else if (state.auditTab === 'hops') {
+    emptyColSpan = 2;
+    emptyCellText = t.emptyRows;
     thead.replaceChildren(buildTableHead([t.colProdPkg, t.colShortestHops]));
     const rows = [...d.prod_dist]
       .sort((a, b) => Number(a.hops) - Number(b.hops) || a.pkg.localeCompare(b.pkg))
       .filter((r) => matchQ([r.pkg, r.hops]));
-    if (rows.length === 0) {
-      tbody.replaceChildren(buildEmptyRow(2, t.emptyRows));
-      return;
-    }
     for (const r of rows) {
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
@@ -655,14 +678,12 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
       rowEntries.push({ tr, rel: 'ProdDist', key, sig: JSON.stringify(['ProdDist', ...key]) });
     }
   } else if (state.auditTab === 'translic') {
+    emptyColSpan = 2;
+    emptyCellText = t.emptyRows;
     thead.replaceChildren(buildTableHead([t.colProdPkg, t.colTransLicSet]));
     const rows = [...d.trans_lic]
       .sort((a, b) => (a.pkg === d.root ? -1 : b.pkg === d.root ? 1 : a.pkg.localeCompare(b.pkg)))
       .filter((r) => matchQ([r.pkg, formatProofValue(r.lics)]));
-    if (rows.length === 0) {
-      tbody.replaceChildren(buildEmptyRow(2, t.emptyRows));
-      return;
-    }
     for (const r of rows) {
       const items = r.lics?.$set || (Array.isArray(r.lics) ? r.lics : []);
       const tr = document.createElement('tr');
@@ -685,9 +706,18 @@ function renderAuditTable({ autoExplainFirst = false } = {}) {
     }
   }
 
+  if (rowEntries.length === 0) {
+    state.auditSelectedKey = null;
+    tbody.replaceChildren(buildEmptyRow(emptyColSpan, emptyCellText));
+    if (state.mode === 'audit') {
+      clearProofDag(t.dagEmptyNoRows, { kind: 'empty_rows' });
+    }
+    return;
+  }
+
   const frag = document.createDocumentFragment();
   let selectedEntry = rowEntries.find((e) => e.sig === state.auditSelectedKey) || null;
-  if (!selectedEntry && autoExplainFirst && rowEntries.length > 0) {
+  if (!selectedEntry && autoExplainFirst) {
     selectedEntry = rowEntries[0];
     state.auditSelectedKey = selectedEntry.sig;
   }
@@ -863,9 +893,15 @@ function runPlayground(preferredRel = null) {
 
   if (!data.ok) {
     state.lastDiagCode = data.code;
+    state.pgData = null;
+    state.pgActiveRel = null;
+    state.pgSelectedRowIdx = -1;
     $('pg-diag-box').classList.add('visible');
     $('pg-diag-title').textContent = dict().pgDiagTitle(data.code);
     $('pg-diag-pre').textContent = data.diagnostic || data.message;
+    renderPlaygroundTabs();
+    renderPlaygroundTable({ autoExplainFirst: false });
+    clearProofDag(dict().dagEmptyDiagError(data.code), { kind: 'diag_error', code: data.code });
     updateTopStats(null, elapsed);
     return;
   }
@@ -882,6 +918,9 @@ function runPlayground(preferredRel = null) {
   state.pgSelectedRowIdx = 0;
   renderPlaygroundTabs();
   renderPlaygroundTable({ autoExplainFirst: prov });
+  if (!prov) {
+    clearProofDag(dict().dagEmptyAbsent, { kind: 'idle' });
+  }
 }
 
 function renderPlaygroundTabs() {
@@ -923,6 +962,9 @@ function renderPlaygroundTable({ autoExplainFirst = false } = {}) {
   if (!relObj) {
     thead.replaceChildren();
     tbody.replaceChildren();
+    if (autoExplainFirst && state.mode === 'playground') {
+      clearProofDag(t.dagEmptyNoRows, { kind: 'empty_rows' });
+    }
     return;
   }
 
@@ -932,7 +974,11 @@ function renderPlaygroundTable({ autoExplainFirst = false } = {}) {
   thead.replaceChildren(buildTableHead(headers));
 
   if (relObj.rows.length === 0) {
+    state.pgSelectedRowIdx = -1;
     tbody.replaceChildren(buildEmptyRow(Math.max(1, relObj.cols.length), t.zeroRows));
+    if (state.mode === 'playground') {
+      clearProofDag(t.dagEmptyNoRows, { kind: 'empty_rows' });
+    }
     return;
   }
 
@@ -1092,7 +1138,7 @@ async function main() {
   });
   $('audit-search').addEventListener('input', (e) => {
     state.auditSearch = e.target.value;
-    renderAuditTable({ autoExplainFirst: false });
+    renderAuditTable({ autoExplainFirst: !state.lastDag });
   });
 
   // What-If tabs, filter, reset, custom CVE
