@@ -6,6 +6,7 @@ import {
   E006_ERROR_SNIPPET,
 } from './samples.js';
 import { ProofDagViewer, formatProofValue } from './dag.js';
+import { DslCodeEditor } from './editor.js';
 import {
   DOCS_URL,
   DSL_CHEATSHEET,
@@ -54,6 +55,8 @@ const state = {
   pgScenario: 'sbom', // 'sbom' | 'guard' | 'rbac' | 'mesh' | 'ssa' | 'e006' | 'audit-rules'
   pgSelectedRowIdx: 0,
   lastDiagCode: null,
+  lastDiagLine: null,
+  editor: null,
   // Top stats cache for live language switch
   lastStats: null,
   lastElapsedMs: null,
@@ -201,34 +204,146 @@ function renderBackendBadge() {
   btn.textContent = d.backendLabel(label);
 }
 
+function parseDiagnosticLine(diagText) {
+  if (!diagText || typeof diagText !== 'string') return null;
+  const m = diagText.match(/-->\s*line\s+(\d+)/i) || diagText.match(/\bline\s+(\d+)\b/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function jumpToEditorLine(line) {
+  if (!line || !state.editor) return;
+  const ws = $('workspace');
+  if (ws && ws.dataset.mobileActive !== 'primary') {
+    setMobilePane('primary');
+  }
+  state.editor.scrollToLine(line);
+}
+
+function makeDiagJumpAction() {
+  if (!state.lastDiagLine) return null;
+  const line = state.lastDiagLine;
+  return {
+    label: dict().btnJumpLine(line),
+    onClick: () => jumpToEditorLine(line),
+  };
+}
+
+function syncDiagJumpButton() {
+  const btn = $('btn-diag-jump');
+  if (!btn) return;
+  if (state.lastDiagLine) {
+    btn.textContent = dict().btnJumpLine(state.lastDiagLine);
+    btn.classList.remove('hidden');
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
+function syncDagPaneChrome() {
+  const hasDag = Boolean(state.lastDag);
+  const pane = $('dag-pane');
+  if (pane) pane.classList.toggle('is-empty', !hasDag);
+  const present = state.dagViewer?.presentTypes || new Set();
+  document.querySelectorAll('#dag-legend .legend-chip').forEach((chip) => {
+    const type = chip.getAttribute('data-legend-type');
+    chip.classList.toggle('hidden', !hasDag || !present.has(type));
+  });
+}
+
+function renderMobileTabLabels() {
+  const d = dict();
+  const p = $('mobile-tab-primary');
+  const dg = $('mobile-tab-dag');
+  const s = $('mobile-tab-secondary');
+  if (!p || !dg || !s) return;
+  if (state.mode === 'audit') {
+    p.textContent = d.mobileTabResults;
+    dg.textContent = d.mobileTabDag;
+    s.textContent = d.mobileTabWhatif;
+  } else {
+    p.textContent = d.mobileTabEditor;
+    dg.textContent = d.mobileTabDag;
+    s.textContent = d.mobileTabResults;
+  }
+}
+
+function setMobilePane(pane) {
+  const ws = $('workspace');
+  if (!ws) return;
+  ws.dataset.mobileActive = pane;
+  document.querySelectorAll('#mobile-pane-tabs .mobile-tab-btn').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-mobile-pane') === pane);
+  });
+  if (pane === 'dag' && state.lastDag && state.dagViewer) {
+    requestAnimationFrame(() => state.dagViewer.focusRoot());
+  }
+}
+
+function syncActiveSampleButtons(sourceKind) {
+  const map = {
+    npm: 'btn-sample-npm',
+    cdx: 'btn-sample-cdx',
+    520: 'btn-sample-520',
+  };
+  for (const [kind, id] of Object.entries(map)) {
+    const btn = $(id);
+    if (btn) btn.classList.toggle('active-sample', kind === sourceKind);
+  }
+}
+
+function syncCameraModeButtons(mode) {
+  const f = $('btn-dag-focus');
+  const fit = $('btn-dag-fit');
+  if (f) f.classList.toggle('is-active', mode === 'focus');
+  if (fit) fit.classList.toggle('is-active', mode === 'fit');
+}
+
+function formatDagTargetSummary(rel, keyArr) {
+  const parts = (keyArr || []).map((k) => (typeof k === 'string' ? k : formatProofValue(k))).filter(Boolean);
+  if (parts.length <= 2) return [rel, ...parts].join(' · ');
+  return `${rel} · ${parts[0]} · ${parts[2] || parts[1]}`;
+}
+
 function renderDagHeaderText() {
   const d = dict();
   $('dag-heading').textContent = d.dagHeading;
+  $('btn-dag-focus').textContent = d.btnFocusRoot;
+  $('btn-dag-focus').title = d.btnFocusRootTitle;
   $('btn-dag-zoom-out').title = d.btnZoomOutTitle;
   $('btn-dag-fit').textContent = d.btnFit;
   $('btn-dag-fit').title = d.btnFitTitle;
   $('btn-dag-zoom-in').title = d.btnZoomInTitle;
   $('btn-dag-toggle-json').textContent = state.dagJsonMode ? d.btnSvgGraph : d.btnRawJson;
+  syncCameraModeButtons(state.dagViewer?.cameraMode || 'fit');
 
   const meta = state.lastDagMeta || { kind: 'idle' };
+  const targetEl = $('dag-target');
   if (meta.kind === 'ok') {
     $('dag-meta').textContent = d.dagMetaNodes(meta.nodeCount, fmtMs(meta.elapsedMs));
-    $('dag-target').textContent = `explain("${meta.rel}", ${JSON.stringify(meta.keyArr)})`;
+    targetEl.textContent = formatDagTargetSummary(meta.rel, meta.keyArr);
+    targetEl.title = `explain("${meta.rel}", ${JSON.stringify(meta.keyArr)})`;
   } else if (meta.kind === 'error') {
     $('dag-meta').textContent = d.dagMetaError(meta.code);
-    $('dag-target').textContent = `${meta.rel}(${meta.keyArr.join(', ')}) — ${meta.message}`;
+    targetEl.textContent = `${meta.rel}(${meta.keyArr.join(', ')}) — ${meta.message}`;
+    targetEl.title = targetEl.textContent;
   } else if (meta.kind === 'diag_error') {
     $('dag-meta').textContent = d.dagMetaDiagError(meta.code);
-    $('dag-target').textContent = d.dagTargetDiagError(meta.code);
+    targetEl.textContent = d.dagTargetDiagError(meta.code);
+    targetEl.title = '';
   } else if (meta.kind === 'not_found') {
     $('dag-meta').textContent = d.dagMetaNotFound;
-    $('dag-target').textContent = d.dagTargetAbsent(meta.rel, meta.keyArr.join(', '));
+    targetEl.textContent = d.dagTargetAbsent(meta.rel, meta.keyArr.join(', '));
+    targetEl.title = '';
   } else if (meta.kind === 'empty_rows') {
     $('dag-meta').textContent = d.dagMetaIdle;
-    $('dag-target').textContent = d.dagTargetDefault;
+    targetEl.textContent = d.dagTargetDefault;
+    targetEl.title = '';
   } else {
     $('dag-meta').textContent = d.dagMetaIdle;
-    $('dag-target').textContent = d.dagTargetDefault;
+    targetEl.textContent = d.dagTargetDefault;
+    targetEl.title = '';
   }
 
   const legendMeta = NODE_TYPE_META[state.lang] || NODE_TYPE_META.en;
@@ -252,6 +367,7 @@ function applyLanguage(lang, { persist = false } = {}) {
 
   renderLangToggleButton();
   $('pill-offline').textContent = d.offlinePill;
+  $('pill-offline-wrap').title = d.offlineTitle;
   renderBackendBadge();
   $('btn-show-guide').textContent = d.guideRestoreBtn;
   $('btn-show-guide').title = d.guideRestoreTitle;
@@ -264,19 +380,15 @@ function applyLanguage(lang, { persist = false } = {}) {
 
   $('mode-audit-btn').textContent = d.modeAudit;
   $('mode-playground-btn').textContent = d.modePlayground;
+  renderMobileTabLabels();
 
   $('boot-error-title').textContent = d.bootErrorTitle;
   $('onboarding-text').textContent = d.onboardingText;
   $('btn-hide-guide').textContent = d.hideGuideBtn;
   applyGuideVisibility();
+  $('drop-overlay-title').textContent = d.dropOverlayTitle;
 
   // Dropzone & Audit labels
-  const dzTitle = $('dropzone-title');
-  dzTitle.replaceChildren(
-    document.createTextNode(d.dropzoneTitlePrefix),
-    makeCode('package-lock.json'),
-    document.createTextNode(d.dropzoneTitleMid),
-  );
   $('choose-file-text').textContent = d.chooseFile;
   $('btn-sample-npm').textContent = d.btnSampleNpm;
   $('btn-sample-cdx').textContent = d.btnSampleCdx;
@@ -298,21 +410,7 @@ function applyLanguage(lang, { persist = false } = {}) {
   $('tab-translic-label').textContent = d.tabTranslic;
   $('audit-search').placeholder = d.auditSearchPlaceholder;
 
-  const auditHint = $('audit-click-hint');
-  auditHint.replaceChildren(
-    document.createTextNode(d.auditClickHintPrefix),
-    makeCode('engine.explain(rel, key)'),
-    document.createTextNode(d.auditClickHintSuffix),
-  );
-
-  const wifTitle = $('whatif-title');
-  wifTitle.replaceChildren(
-    document.createTextNode(d.whatifTitlePrefix),
-    makeCode('retract'),
-    document.createTextNode(d.whatifTitleMid),
-    makeCode('add_fact'),
-    document.createTextNode(d.whatifTitleSuffix),
-  );
+  $('whatif-title').textContent = d.whatifTitlePrefix;
   $('whatif-tab-edges').textContent = d.whatifTabEdges;
   $('whatif-tab-vex').textContent = d.whatifTabVex;
   $('edge-filter').placeholder = d.edgeFilterPlaceholder;
@@ -325,7 +423,6 @@ function applyLanguage(lang, { persist = false } = {}) {
   $('btn-add-cve').textContent = d.btnAddCve;
 
   // Playground labels
-  $('presets-title').textContent = d.presetsTitle;
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     const key = btn.getAttribute('data-preset');
     if (d.presetLabels[key]) btn.textContent = d.presetLabels[key];
@@ -334,17 +431,13 @@ function applyLanguage(lang, { persist = false } = {}) {
   $('pg-prov-label').textContent = d.pgProvLabel;
   $('pg-narrow-label').textContent = d.pgNarrowLabel;
   $('pg-thresh-label').textContent = d.pgThreshLabel;
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
   $('btn-pg-run').textContent = d.btnPgRun;
+  $('btn-pg-run').title = `${d.btnPgRun} (${isMac ? '⌘↵' : 'Ctrl+↵'})`;
   $('pg-diag-title').textContent = state.lastDiagCode ? d.pgDiagTitle(state.lastDiagCode) : d.pgDiagDefault;
+  syncDiagJumpButton();
 
-  const qTitle = $('pg-query-title');
-  qTitle.replaceChildren(
-    document.createTextNode(d.pgQueryTitlePrefix),
-    makeCode('query_json'),
-    document.createTextNode(d.pgQueryTitleMid),
-    makeCode('Allowd'),
-    document.createTextNode(d.pgQueryTitleSuffix),
-  );
+  $('pg-query-title').textContent = d.pgQueryTitlePrefix;
   $('pg-rel-input').placeholder = d.pgRelPlaceholder;
   $('btn-pg-query-rel').textContent = d.btnPgQueryRel;
   $('pg-derived-title').textContent = d.pgDerivedTitle;
@@ -376,7 +469,10 @@ function applyLanguage(lang, { persist = false } = {}) {
     if (!state.lastDag) {
       const kind = state.lastDagMeta?.kind;
       if (kind === 'diag_error') {
-        state.dagViewer.clear(d.dagEmptyDiagError(state.lastDagMeta.code));
+        state.dagViewer.clear(
+          d.dagEmptyDiagError(state.lastDagMeta.code),
+          state.mode === 'playground' ? makeDiagJumpAction() : null,
+        );
       } else if (kind === 'empty_rows') {
         state.dagViewer.clear(d.dagEmptyNoRows);
       } else if (kind === 'prov_disabled' || kind === 'not_found') {
@@ -384,8 +480,12 @@ function applyLanguage(lang, { persist = false } = {}) {
       } else if (kind === 'idle' || !kind) {
         state.dagViewer.clear(d.dagEmptyDefault);
       }
+    } else {
+      // Reframe after language switch because wrapped inspector text can alter SVG stage height
+      requestAnimationFrame(() => state.dagViewer?.reframe());
     }
   }
+  syncDagPaneChrome();
 }
 
 function setMode(mode) {
@@ -394,8 +494,10 @@ function setMode(mode) {
   $('mode-playground-btn').classList.toggle('active', mode === 'playground');
   $('audit-view').classList.toggle('hidden', mode !== 'audit');
   $('playground-view').classList.toggle('hidden', mode !== 'playground');
+  renderMobileTabLabels();
   renderScenarioCard();
   if (mode === 'playground') {
+    if (state.editor) state.editor.updateMetrics();
     if (!state.pgInitialized) {
       loadPlaygroundPreset(state.pgPreset, true);
     } else if (state.pgData && state.pgBackend !== state.rt?.backend) {
@@ -410,7 +512,7 @@ function setMode(mode) {
     } else {
       updateTopStats(null, state.pgElapsedMs);
       const code = state.lastDiagCode || 'ERR';
-      clearProofDag(dict().dagEmptyDiagError(code), { kind: 'diag_error', code });
+      clearProofDag(dict().dagEmptyDiagError(code), { kind: 'diag_error', code }, makeDiagJumpAction());
     }
   } else if (mode === 'audit') {
     if (!state.auditInitialized) {
@@ -431,7 +533,7 @@ function setMode(mode) {
 // ============================================================
 // Proof DAG helper
 // ============================================================
-function clearProofDag(placeholderText, meta = { kind: 'idle' }) {
+function clearProofDag(placeholderText, meta = { kind: 'idle' }, action = null) {
   state.lastDag = null;
   state.lastDagMeta = meta;
   if (state.dagJsonMode) {
@@ -442,8 +544,9 @@ function clearProofDag(placeholderText, meta = { kind: 'idle' }) {
   renderDagHeaderText();
   $('dag-json-pre').textContent = '';
   if (state.dagViewer) {
-    state.dagViewer.clear(placeholderText);
+    state.dagViewer.clear(placeholderText, action);
   }
+  syncDagPaneChrome();
 }
 
 function showProofDag(rel, keyArr, respJsonStr, elapsedMs) {
@@ -455,6 +558,7 @@ function showProofDag(rel, keyArr, respJsonStr, elapsedMs) {
     renderDagHeaderText();
     state.dagViewer.clear(res.diagnostic || res.message);
     $('dag-json-pre').textContent = JSON.stringify(res, null, 2);
+    syncDagPaneChrome();
     return;
   }
   if (!res.found || !res.dag) {
@@ -463,14 +567,28 @@ function showProofDag(rel, keyArr, respJsonStr, elapsedMs) {
     renderDagHeaderText();
     state.dagViewer.clear(d.dagEmptyAbsent);
     $('dag-json-pre').textContent = JSON.stringify(res, null, 2);
+    syncDagPaneChrome();
     return;
   }
   state.lastDag = res.dag;
   const nodeCount = Object.keys(res.dag.nodes || {}).length;
+  const present = new Set();
+  for (const n of Object.values(res.dag.nodes || {})) {
+    if (n && n.type) present.add(n.type);
+  }
   state.lastDagMeta = { kind: 'ok', rel, keyArr, nodeCount, elapsedMs };
   renderDagHeaderText();
   $('dag-json-pre').textContent = JSON.stringify(res.dag, null, 2);
+  // Show DAG chrome (controls, legend, inspector) BEFORE render() so focusRoot()
+  // measures the real post-layout SVG stage height instead of the empty full-height stage.
+  const pane = $('dag-pane');
+  if (pane) pane.classList.remove('is-empty');
+  document.querySelectorAll('#dag-legend .legend-chip').forEach((chip) => {
+    const type = chip.getAttribute('data-legend-type');
+    chip.classList.toggle('hidden', !present.has(type));
+  });
   state.dagViewer.render(res.dag);
+  syncDagPaneChrome();
 }
 
 function setDagJsonMode(showJson) {
@@ -479,7 +597,7 @@ function setDagJsonMode(showJson) {
   $('dag-json-wrap').classList.toggle('visible', showJson);
   renderDagHeaderText();
   if (!showJson && state.lastDag) {
-    state.dagViewer.fitToView();
+    state.dagViewer.focusRoot();
   }
 }
 
@@ -502,10 +620,10 @@ function clearAuditDisplay() {
   $('kpi-prod').textContent = '—';
   $('kpi-prod-sub').textContent = t.kpiProdSubInit;
   $('kpi-vuln').textContent = '—';
-  $('kpi-vuln').className = 'kpi-val danger';
+  $('kpi-vuln').className = 'metric-val';
   $('kpi-vuln-sub').textContent = t.kpiVulnSubInit;
   $('kpi-lic').textContent = '—';
-  $('kpi-lic').className = 'kpi-val warn';
+  $('kpi-lic').className = 'metric-val';
   $('kpi-lic-sub').textContent = t.kpiLicSubInit;
   $('kpi-time').textContent = '—';
   $('kpi-time-sub').textContent = t.kpiTimeSubInit;
@@ -527,6 +645,7 @@ function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
   state.auditRawDoc = jsonStr;
   state.auditSourceKind = sourceKind;
   state.auditCustomName = customName;
+  syncActiveSampleButtons(sourceKind);
   state.lastWhatIfAction = null;
   state.auditSelectedKey = null;
   state.lastAuditErrCode = null;
@@ -598,15 +717,25 @@ function renderAuditAll(elapsedMs, whatIfAction, { autoExplain = false } = {}) {
   $('kpi-prod-sub').textContent = t.kpiProdSub(totalPkgs, devFiltered);
 
   $('kpi-vuln').textContent = d.vuln_impacts.length;
-  $('kpi-vuln').className = `kpi-val ${d.vuln_impacts.length > 0 ? 'danger' : 'good'}`;
+  $('kpi-vuln').className = `metric-val ${d.vuln_impacts.length > 0 ? 'danger' : 'good'}`;
   const activeCveIds = new Set(d.vuln_impacts.map((r) => r.cve)).size;
   $('kpi-vuln-sub').textContent = t.kpiVulnSub(activeCveIds);
 
   $('kpi-lic').textContent = d.license_conflicts.length;
-  $('kpi-lic').className = `kpi-val ${d.license_conflicts.length > 0 ? 'warn' : 'good'}`;
+  $('kpi-lic').className = `metric-val ${d.license_conflicts.length > 0 ? 'warn' : 'good'}`;
   $('kpi-lic-sub').textContent = t.kpiLicSub(d.copyleft_risks.length);
 
-  $('kpi-time').textContent = fmtMs(elapsedMs);
+  const timeStr = fmtMs(elapsedMs);
+  const timeMatch = timeStr.match(/^([0-9.]+)\s*(.+)$/);
+  const kpiTimeEl = $('kpi-time');
+  if (timeMatch) {
+    kpiTimeEl.replaceChildren(
+      document.createTextNode(timeMatch[1]),
+      makeEl('span', 'metric-unit', timeMatch[2]),
+    );
+  } else {
+    kpiTimeEl.textContent = timeStr;
+  }
   $('kpi-time-sub').textContent = t.kpiTimeSub(d.stats.strata_evaluated, d.stats.iterations);
 
   $('cnt-vuln').textContent = d.vuln_impacts.length;
@@ -681,6 +810,8 @@ function renderAuditTable({ autoExplainFirst = false, syncSelection = false } = 
   let emptyColSpan = 4;
   let emptyCellText = t.emptyRows;
 
+  $('audit-table').classList.toggle('audit-vuln-table', state.auditTab === 'vuln');
+
   if (state.auditTab === 'vuln') {
     emptyColSpan = 4;
     emptyCellText = q ? t.emptyRows : t.emptyVuln;
@@ -692,11 +823,15 @@ function renderAuditTable({ autoExplainFirst = false, syncSelection = false } = 
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
       const tdPkg = document.createElement('td');
+      const pkgLine = document.createElement('div');
+      pkgLine.appendChild(document.createTextNode(r.pkg));
       if (r.pkg === d.root) {
-        tdPkg.appendChild(makeEl('span', 'badge neutral', t.badgeRoot));
-        tdPkg.appendChild(document.createTextNode(' '));
+        pkgLine.appendChild(makeEl('span', 'badge neutral root-inline', t.badgeRoot));
       }
-      tdPkg.appendChild(document.createTextNode(r.pkg));
+      tdPkg.appendChild(pkgLine);
+      if (r.origin_pkg !== r.pkg) {
+        tdPkg.appendChild(makeEl('div', 'mobile-origin-sub', `← ${r.origin_pkg}`));
+      }
       const tdOrig = makeEl('td', '', r.origin_pkg);
       const tdCve = document.createElement('td');
       tdCve.appendChild(makeEl('strong', '', r.cve));
@@ -749,11 +884,10 @@ function renderAuditTable({ autoExplainFirst = false, syncSelection = false } = 
       const tr = document.createElement('tr');
       tr.className = 'clickable-row';
       const tdPkg = document.createElement('td');
-      if (r.pkg === d.root) {
-        tdPkg.appendChild(makeEl('span', 'badge neutral', t.badgeRoot));
-        tdPkg.appendChild(document.createTextNode(' '));
-      }
       tdPkg.appendChild(document.createTextNode(r.pkg));
+      if (r.pkg === d.root) {
+        tdPkg.appendChild(makeEl('span', 'badge neutral root-inline', t.badgeRoot));
+      }
       const tdHops = document.createElement('td');
       tdHops.appendChild(makeEl('span', `badge ${Number(r.hops) <= 1 ? 'safe' : 'neutral'}`, t.hopsUnit(r.hops)));
       tr.append(tdPkg, tdHops);
@@ -832,12 +966,21 @@ function renderWhatIfEdges() {
   const t = dict();
   const q = state.edgeFilter.trim().toLowerCase();
 
+  const cveCounts = new Map();
   const hotPkgs = new Set();
   for (const v of d.vuln_impacts) {
     hotPkgs.add(v.pkg);
     hotPkgs.add(v.origin_pkg);
+    cveCounts.set(v.origin_pkg, (cveCounts.get(v.origin_pkg) || 0) + 1);
+    if (v.pkg !== v.origin_pkg) {
+      cveCounts.set(v.pkg, (cveCounts.get(v.pkg) || 0) + 1);
+    }
   }
-  for (const c of d.copyleft_risks) hotPkgs.add(c.pkg);
+  const licPkgs = new Set();
+  for (const c of d.copyleft_risks) {
+    hotPkgs.add(c.pkg);
+    licPkgs.add(c.pkg);
+  }
 
   const edges = [...d.edges]
     .filter((e) => !q || e.src.toLowerCase().includes(q) || e.dst.toLowerCase().includes(q))
@@ -854,17 +997,26 @@ function renderWhatIfEdges() {
   for (const e of slice) {
     const isHot = hotPkgs.has(e.dst);
     const row = makeEl('div', `whatif-item${e.removed ? ' removed' : ''}${isHot && !e.removed ? ' hot' : ''}`);
-    const labelSpan = document.createElement('span');
-    labelSpan.style.overflow = 'hidden';
-    labelSpan.style.textOverflow = 'ellipsis';
-    labelSpan.style.whiteSpace = 'nowrap';
+    const mainSpan = makeEl('div', 'edge-main');
+    const labelSpan = makeEl('span', 'edge-label');
     labelSpan.appendChild(document.createTextNode(e.src));
     labelSpan.appendChild(makeEl('span', 'edge-arrow', '→'));
     labelSpan.appendChild(document.createTextNode(e.dst));
+    mainSpan.appendChild(labelSpan);
+
+    if (!e.removed) {
+      const cveN = cveCounts.get(e.dst) || 0;
+      if (cveN > 0) {
+        mainSpan.appendChild(makeEl('span', 'badge critical', t.edgeImpactCve(cveN)));
+      }
+      if (licPkgs.has(e.dst)) {
+        mainSpan.appendChild(makeEl('span', 'badge copyleft', t.edgeImpactLic));
+      }
+    }
 
     const btn = makeEl(
       'button',
-      `btn sm ${e.removed ? 'restore' : 'danger'}`,
+      `ghost-btn sm ${e.removed ? 'restore-hover' : 'danger-hover'}`,
       e.removed ? t.btnRestoreEdge : t.btnBreakEdge,
     );
     btn.type = 'button';
@@ -883,7 +1035,7 @@ function renderWhatIfEdges() {
       }
     });
 
-    row.append(labelSpan, btn);
+    row.append(mainSpan, btn);
     frag.appendChild(row);
   }
   list.replaceChildren(frag);
@@ -957,11 +1109,33 @@ function loadPlaygroundPreset(key, autoRun = true) {
   document.querySelectorAll('[data-preset]').forEach((b) => {
     b.classList.toggle('active-preset', b.getAttribute('data-preset') === key);
   });
-  $('dsl-editor').value = preset.dsl;
+  if (state.editor) {
+    state.editor.setValue(preset.dsl);
+  } else {
+    $('dsl-editor').value = preset.dsl;
+  }
   $('pg-query-diag').classList.remove('visible');
   state.lastQueryNeedRun = false;
   renderScenarioCard();
   if (autoRun) runPlayground(preset.defaultRel);
+}
+
+function collectRuleHeadNames(src) {
+  const heads = new Set();
+  const re = /^\s*([A-Z][A-Za-z0-9_]*)\s*\([^;\n]*\)\s*:-/gm;
+  let m;
+  while ((m = re.exec(String(src || ''))) !== null) {
+    heads.add(m[1]);
+  }
+  return heads;
+}
+
+function syncQueryBarEnabled() {
+  const enabled = Boolean(state.pgData);
+  const inp = $('pg-rel-input');
+  const btn = $('btn-pg-query-rel');
+  if (inp) inp.disabled = !enabled;
+  if (btn) btn.disabled = !enabled;
 }
 
 function runPlayground(preferredRel = null) {
@@ -973,7 +1147,10 @@ function runPlayground(preferredRel = null) {
   $('pg-diag-box').classList.remove('visible');
   $('pg-query-diag').classList.remove('visible');
   state.lastDiagCode = null;
+  state.lastDiagLine = null;
   state.lastQueryNeedRun = false;
+  if (state.editor) state.editor.setErrorLine(null);
+  syncDiagJumpButton();
 
   const t0 = performance.now();
   const raw = state.rt.api.playground_run_opts(src, prov, narrowIters, thresholdsCsv);
@@ -982,19 +1159,28 @@ function runPlayground(preferredRel = null) {
   state.pgElapsedMs = elapsed;
 
   if (!data.ok) {
+    const diagText = data.diagnostic || data.message;
     state.lastDiagCode = data.code;
+    state.lastDiagLine = parseDiagnosticLine(diagText);
     state.pgData = null;
     state.pgBackend = null;
     state.pgActiveRel = null;
     state.pgSelectedRowIdx = -1;
     state.pgProvEnabled = prov;
+    syncQueryBarEnabled();
+    if (state.editor) state.editor.setErrorLine(state.lastDiagLine);
     $('pg-diag-box').classList.add('visible');
     $('pg-diag-title').textContent = dict().pgDiagTitle(data.code);
-    $('pg-diag-pre').textContent = data.diagnostic || data.message;
+    $('pg-diag-pre').textContent = diagText;
+    syncDiagJumpButton();
     renderPlaygroundTabs();
     renderPlaygroundTable({ autoExplainFirst: false });
     if (state.mode === 'playground') {
-      clearProofDag(dict().dagEmptyDiagError(data.code), { kind: 'diag_error', code: data.code });
+      clearProofDag(
+        dict().dagEmptyDiagError(data.code),
+        { kind: 'diag_error', code: data.code },
+        makeDiagJumpAction(),
+      );
       updateTopStats(null, elapsed);
     }
     return;
@@ -1003,6 +1189,7 @@ function runPlayground(preferredRel = null) {
   state.pgData = data;
   state.pgBackend = state.rt.backend;
   state.pgProvEnabled = prov;
+  syncQueryBarEnabled();
   if (state.mode === 'playground') {
     updateTopStats(data.stats, elapsed);
   }
@@ -1023,23 +1210,66 @@ function runPlayground(preferredRel = null) {
 
 function renderPlaygroundTabs() {
   const wrap = $('pg-rel-tabs');
-  const frag = document.createDocumentFragment();
+  const d = dict();
   const rels = state.pgData?.relations || [];
+  if (rels.length === 0) {
+    wrap.replaceChildren();
+    return;
+  }
+
+  const headNames = collectRuleHeadNames($('dsl-editor').value);
+  const presetDefault = PLAYGROUND_PRESETS[state.pgPreset]?.defaultRel || null;
+  const outputRe = /^(Deny|Allow|Vuln|Sla|License|Copyleft|Blocked|Alert|Violation|LoopRange|Proven|Out)/;
+
+  const outputs = [];
+  const derived = [];
+  const inputs = [];
+
   for (const r of rels) {
-    const btn = makeEl('button', `tab-btn${r.name === state.pgActiveRel ? ' active' : ''}`);
-    btn.type = 'button';
-    btn.appendChild(document.createTextNode(r.name));
-    btn.appendChild(makeEl('span', 'tab-count', r.rows.length));
-    btn.addEventListener('click', () => {
-      state.pgActiveRel = r.name;
-      state.pgSelectedRowIdx = 0;
-      renderPlaygroundTabs();
-      renderPlaygroundTable({ autoExplainFirst: state.pgProvEnabled });
-      if (!state.pgProvEnabled && state.mode === 'playground') {
-        clearProofDag(dict().dagEmptyAbsent, { kind: 'prov_disabled' });
-      }
-    });
-    frag.appendChild(btn);
+    const isConclusion =
+      (state.pgScenario === state.pgPreset && r.name === presetDefault) ||
+      (headNames.has(r.name) && outputRe.test(r.name));
+    if (isConclusion) {
+      outputs.push(r);
+    } else if (headNames.has(r.name) || r.is_lat) {
+      derived.push(r);
+    } else {
+      inputs.push(r);
+    }
+  }
+
+  const groups = [
+    { label: d.relGroupOutput, items: outputs },
+    { label: d.relGroupDerived, items: derived },
+    { label: d.relGroupInput, items: inputs },
+  ].filter((g) => g.items.length > 0);
+
+  const frag = document.createDocumentFragment();
+  for (const g of groups) {
+    const row = makeEl('div', 'rel-group-row');
+    row.appendChild(makeEl('span', 'rel-group-label', g.label));
+    const itemsWrap = makeEl('div', 'rel-group-items');
+    for (const r of g.items) {
+      const classes = ['rel-pill-btn'];
+      if (r.name === state.pgActiveRel) classes.push('active');
+      if (r.rows.length === 0) classes.push('is-empty-rel');
+      const btn = makeEl('button', classes.join(' '));
+      btn.type = 'button';
+      btn.appendChild(document.createTextNode(r.name));
+      btn.appendChild(makeEl('span', 'tab-count', r.rows.length));
+      btn.addEventListener('click', () => {
+        state.pgActiveRel = r.name;
+        state.pgSelectedRowIdx = 0;
+        renderPlaygroundTabs();
+        renderPlaygroundTable({ autoExplainFirst: state.pgProvEnabled });
+        if (!state.pgProvEnabled && state.mode === 'playground') {
+          clearProofDag(dict().dagEmptyAbsent, { kind: 'prov_disabled' });
+        }
+      });
+      itemsWrap.appendChild(btn);
+    }
+    row.appendChild(itemsWrap);
+    frag.appendChild(row);
   }
   wrap.replaceChildren(frag);
 }
@@ -1134,7 +1364,26 @@ async function main() {
   const boot = parseBootParams();
   state.lang = boot.lang;
   state.guideHidden = loadGuideHidden();
-  state.dagViewer = new ProofDagViewer($('dag-svg-container'), $('dag-inspector'), state.lang);
+  state.editor = new DslCodeEditor(
+    $('dsl-editor'),
+    $('editor-gutter'),
+    $('editor-highlight'),
+    $('editor-error-band'),
+  );
+  state.dagViewer = new ProofDagViewer(
+    $('dag-svg-container'),
+    $('dag-inspector'),
+    state.lang,
+    syncCameraModeButtons,
+  );
+  if (typeof ResizeObserver !== 'undefined') {
+    let roRaf = 0;
+    const ro = new ResizeObserver(() => {
+      if (roRaf) cancelAnimationFrame(roRaf);
+      roRaf = requestAnimationFrame(() => state.dagViewer?.reframe());
+    });
+    ro.observe($('dag-svg-container'));
+  }
   applyLanguage(state.lang, { persist: false });
 
   await initBackend(boot.backend);
@@ -1155,6 +1404,13 @@ async function main() {
     state.guideHidden = !state.guideHidden;
     persistGuideHidden(state.guideHidden);
     applyGuideVisibility();
+  });
+
+  // Mobile segmented pane switcher
+  document.querySelectorAll('#mobile-pane-tabs .mobile-tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setMobilePane(btn.getAttribute('data-mobile-pane'));
+    });
   });
 
   // Backend switcher
@@ -1202,14 +1458,52 @@ async function main() {
     $('mode-playground-btn').classList.add('active');
     $('audit-view').classList.add('hidden');
     $('playground-view').classList.remove('hidden');
+    renderMobileTabLabels();
     renderScenarioCard();
-    $('dsl-editor').value =
+    const rulesSrc =
       state.rt.api.audit_rules_dsl() +
       '\n// Add facts below and click Run!\nRoot("app").\nPkg("app", "app", "1.0.0", false).\nPkgLic("app", "MIT").\n';
+    state.editor.setValue(rulesSrc);
+    state.editor.updateMetrics();
     runPlayground('ProdDist');
   });
 
-  // File drag-and-drop & file picker
+  // Full-workspace drag-and-drop overlay + toolbar file picker
+  const ws = $('workspace');
+  let dragDepth = 0;
+  const hasFiles = (ev) => Array.from(ev.dataTransfer?.types || []).includes('Files');
+  ws.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    ws.classList.add('drag-active');
+  });
+  ws.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    ws.classList.add('drag-active');
+  });
+  ws.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) ws.classList.remove('drag-active');
+  });
+  ws.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    ws.classList.remove('drag-active');
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (state.mode !== 'audit') {
+      state.mode = 'audit';
+      $('mode-audit-btn').classList.add('active');
+      $('mode-playground-btn').classList.remove('active');
+      $('audit-view').classList.remove('hidden');
+      $('playground-view').classList.add('hidden');
+      renderMobileTabLabels();
+    }
+    loadAuditDocument(await file.text(), 'custom', file.name);
+  });
   const dz = $('dropzone');
   dz.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -1218,6 +1512,9 @@ async function main() {
   dz.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
   dz.addEventListener('drop', async (e) => {
     e.preventDefault();
+    e.stopPropagation();
+    dragDepth = 0;
+    ws.classList.remove('drag-active');
     dz.classList.remove('drag-over');
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
@@ -1298,9 +1595,10 @@ async function main() {
     state.pgScenario = 'e006';
     document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active-preset'));
     renderScenarioCard();
-    $('dsl-editor').value = E006_ERROR_SNIPPET;
+    state.editor.setValue(E006_ERROR_SNIPPET);
     runPlayground();
   });
+  $('btn-diag-jump').addEventListener('click', () => jumpToEditorLine(state.lastDiagLine));
   $('btn-pg-run').addEventListener('click', () => runPlayground(state.pgActiveRel));
   $('dsl-editor').addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -1329,6 +1627,7 @@ async function main() {
   });
 
   // DAG controls
+  $('btn-dag-focus').addEventListener('click', () => state.dagViewer.focusRoot());
   $('btn-dag-zoom-in').addEventListener('click', () => state.dagViewer.zoomBy(1.2));
   $('btn-dag-zoom-out').addEventListener('click', () => state.dagViewer.zoomBy(0.83));
   $('btn-dag-fit').addEventListener('click', () => state.dagViewer.fitToView());
