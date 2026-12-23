@@ -98,34 +98,230 @@ fn stats_to_json(st : @latticelog.RunStats) -> Json {
 }
 
 ///|
-fn split_spdx_licenses(raw : String) -> Array[String] {
-  let out : Array[String] = []
+fn is_strong_copyleft_lic(lic : String) -> Bool {
+  match lic {
+    "GPL-2.0"
+    | "GPL-2.0-only"
+    | "GPL-2.0-or-later"
+    | "GPL-3.0"
+    | "GPL-3.0-only"
+    | "GPL-3.0-or-later"
+    | "AGPL-3.0"
+    | "AGPL-3.0-only"
+    | "AGPL-3.0-or-later"
+    | "SSPL-1.0"
+    | "GPL"
+    | "AGPL" => true
+    _ => false
+  }
+}
+
+///|
+priv enum SpdxTok {
+  LParen
+  RParen
+  Or
+  And
+  With
+  Id(String)
+}
+
+///|
+fn tokenize_spdx(raw : String) -> Array[SpdxTok] {
+  let toks : Array[SpdxTok] = []
   let cur = StringBuilder()
   let flush = fn() -> Unit {
-    let tok = cur.to_string()
+    let s = cur.to_string()
     cur.reset()
-    if tok.length() > 0 &&
-      tok != "OR" &&
-      tok != "AND" &&
-      tok != "WITH" &&
-      tok != "or" &&
-      tok != "and" {
-      out.push(tok)
+    if s.length() == 0 {
+      return
+    }
+    if s == "OR" || s == "or" {
+      toks.push(Or)
+    } else if s == "AND" || s == "and" {
+      toks.push(And)
+    } else if s == "WITH" || s == "with" {
+      toks.push(With)
+    } else {
+      toks.push(Id(s))
     }
   }
   for i = 0; i < raw.length(); i = i + 1 {
     let c = raw.unsafe_get(i)
-    if c == ' ' || c == '\t' || c == '(' || c == ')' || c == ',' || c == ';' {
+    if c == '(' {
+      flush()
+      toks.push(LParen)
+    } else if c == ')' {
+      flush()
+      toks.push(RParen)
+    } else if c == ',' || c == ';' {
+      flush()
+      toks.push(And)
+    } else if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
       flush()
     } else {
       cur.write_char(Int32::unsafe_to_char(c.to_int()))
     }
   }
   flush()
-  if out.length() == 0 {
-    out.push("UNKNOWN")
+  toks
+}
+
+///|
+priv struct SpdxResult {
+  lics : Array[String]
+  has_copyleft : Bool
+}
+
+///|
+fn push_unique_str(arr : Array[String], s : String) -> Unit {
+  for existing in arr {
+    if existing == s {
+      return
+    }
   }
-  out
+  arr.push(s)
+}
+
+///|
+fn spdx_parse_or(
+  toks : Array[SpdxTok],
+  pos : Ref[Int32],
+  depth : Int32,
+) -> SpdxResult {
+  let branches : Array[SpdxResult] = [spdx_parse_and(toks, pos, depth)]
+  while pos.val < toks.length() && toks[pos.val] is Or {
+    pos.val += 1
+    branches.push(spdx_parse_and(toks, pos, depth))
+  }
+  if branches.length() == 1 {
+    return branches[0]
+  }
+  let mut any_clean = false
+  for b in branches {
+    if !b.has_copyleft && b.lics.length() > 0 {
+      any_clean = true
+      break
+    }
+  }
+  let merged : Array[String] = []
+  if any_clean {
+    for b in branches {
+      if !b.has_copyleft {
+        for l in b.lics {
+          push_unique_str(merged, l)
+        }
+      }
+    }
+    { lics: merged, has_copyleft: false, }
+  } else {
+    let mut has_cp = false
+    for b in branches {
+      if b.has_copyleft {
+        has_cp = true
+      }
+      for l in b.lics {
+        push_unique_str(merged, l)
+      }
+    }
+    { lics: merged, has_copyleft: has_cp, }
+  }
+}
+
+///|
+fn spdx_parse_and(
+  toks : Array[SpdxTok],
+  pos : Ref[Int32],
+  depth : Int32,
+) -> SpdxResult {
+  let merged : Array[String] = []
+  let mut has_cp = false
+  let first = spdx_parse_atom(toks, pos, depth)
+  for l in first.lics {
+    push_unique_str(merged, l)
+  }
+  if first.has_copyleft {
+    has_cp = true
+  }
+  while pos.val < toks.length() {
+    match toks[pos.val] {
+      And => {
+        pos.val += 1
+        let nxt = spdx_parse_atom(toks, pos, depth)
+        for l in nxt.lics {
+          push_unique_str(merged, l)
+        }
+        if nxt.has_copyleft {
+          has_cp = true
+        }
+      }
+      Id(_) | LParen => {
+        let nxt = spdx_parse_atom(toks, pos, depth)
+        for l in nxt.lics {
+          push_unique_str(merged, l)
+        }
+        if nxt.has_copyleft {
+          has_cp = true
+        }
+      }
+      _ => break
+    }
+  }
+  { lics: merged, has_copyleft: has_cp, }
+}
+
+///|
+fn spdx_parse_atom(
+  toks : Array[SpdxTok],
+  pos : Ref[Int32],
+  depth : Int32,
+) -> SpdxResult {
+  if pos.val >= toks.length() || depth > 32 {
+    return { lics: [], has_copyleft: false, }
+  }
+  match toks[pos.val] {
+    LParen => {
+      pos.val += 1
+      let inner = spdx_parse_or(toks, pos, depth + 1)
+      if pos.val < toks.length() && toks[pos.val] is RParen {
+        pos.val += 1
+      }
+      inner
+    }
+    Id(base) => {
+      pos.val += 1
+      if pos.val + 1 < toks.length() && toks[pos.val] is With {
+        match toks[pos.val + 1] {
+          Id(exc) => {
+            pos.val += 2
+            let combined = "\{base} WITH \{exc}"
+            return { lics: [combined], has_copyleft: false, }
+          }
+          _ => ()
+        }
+      }
+      { lics: [base], has_copyleft: is_strong_copyleft_lic(base), }
+    }
+    _ => {
+      pos.val += 1
+      { lics: [], has_copyleft: false, }
+    }
+  }
+}
+
+///|
+fn split_spdx_licenses(raw : String) -> Array[String] {
+  let toks = tokenize_spdx(raw)
+  if toks.length() == 0 {
+    return ["UNKNOWN"]
+  }
+  let pos : Ref[Int32] = Ref(0)
+  let res = spdx_parse_or(toks, pos, 0)
+  if res.lics.length() == 0 {
+    ["UNKNOWN"]
+  } else {
+    res.lics
+  }
 }
 
 ///|
@@ -164,39 +360,54 @@ fn extract_npm_pkg_name(path : String) -> String {
 }
 
 ///|
+fn follow_link_path(link_map : Map[String, String], start : String) -> String {
+  let mut cur = start
+  for _hop = 0; _hop < 16; _hop = _hop + 1 {
+    match link_map.get(cur) {
+      Some(next) => if next == cur { break } else { cur = next }
+      None => break
+    }
+  }
+  cur
+}
+
+///|
+fn is_workspace_member_path(p : String) -> Bool {
+  p.length() > 0 &&
+  !p.has_prefix("node_modules/") &&
+  find_last_substr(p, "/node_modules/") < 0
+}
+
+///|
 fn resolve_npm_dep_path(
   packages : Map[String, Json],
+  link_map : Map[String, String],
   from_path : String,
   dep_name : String,
 ) -> String? {
-  if from_path.length() == 0 {
+  let eff_from = follow_link_path(link_map, from_path)
+  if eff_from.length() == 0 {
     let direct = "node_modules/" + dep_name
     if packages.contains(direct) {
-      return Some(direct)
+      return Some(follow_link_path(link_map, direct))
     }
     return None
   }
-  let mut cur = from_path
+  let mut cur = eff_from
   while true {
     let cand = cur + "/node_modules/" + dep_name
     if packages.contains(cand) {
-      return Some(cand)
+      return Some(follow_link_path(link_map, cand))
     }
-    let nm_idx = find_last_substr(cur, "node_modules/")
-    if nm_idx <= 0 {
+    let slash_idx = find_last_substr(cur, "/")
+    if slash_idx <= 0 {
       break
     }
-    // Trim trailing slash before `node_modules/`
-    let parent_end = if cur.unsafe_get(nm_idx - 1) == '/' {
-      nm_idx - 1
-    } else {
-      nm_idx
-    }
-    cur = cur.clamped_view(start=0, end=parent_end).to_owned()
+    cur = cur.clamped_view(start=0, end=slash_idx).to_owned()
   }
   let top = "node_modules/" + dep_name
   if packages.contains(top) {
-    Some(top)
+    Some(follow_link_path(link_map, top))
   } else {
     None
   }
@@ -357,11 +568,10 @@ fn ingest_package_lock(
   let top_name = str_field(doc, "name", "app-root")
   let top_ver = str_field(doc, "version", "1.0.0")
 
-  // Pass 1: build canonical `pkg_id` per lockfile path & merge `is_dev` (prod wins)
-  let path_to_id : Map[String, String] = Map([])
-  let pkg_meta : Map[String, (String, String, Bool)] = Map([])
-  let pkg_lics : Map[String, Map[String, Bool]] = Map([])
-  let mut root_id = "\{top_name}@\{top_ver}"
+  // Pass 0: collect workspace symlink entries (`link: true` + `resolved`) so
+  // ghost `@0.0.0` nodes are never emitted and link targets keep real names.
+  let link_map : Map[String, String] = Map([])
+  let reverse_link_name : Map[String, String] = Map([])
 
   let paths : Array[String] = []
   packages.each((k, _) => paths.push(k))
@@ -369,12 +579,40 @@ fn ingest_package_lock(
 
   for p in paths {
     guard packages[p] is Object(entry) else { continue }
+    if bool_field(entry, "link", false) {
+      match entry.get("resolved") {
+        Some(String(target)) if target.length() > 0 && packages.contains(target) => {
+          link_map[p] = target
+          if !reverse_link_name.contains(target) {
+            reverse_link_name[target] = extract_npm_pkg_name(p)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+
+  // Pass 1: build canonical `pkg_id` per non-link lockfile path & merge `is_dev` (prod wins)
+  let path_to_id : Map[String, String] = Map([])
+  let pkg_meta : Map[String, (String, String, Bool)] = Map([])
+  let pkg_lics : Map[String, Map[String, Bool]] = Map([])
+  let mut root_id = "\{top_name}@\{top_ver}"
+
+  for p in paths {
+    if link_map.contains(p) {
+      continue
+    }
+    guard packages[p] is Object(entry) else { continue }
     let (pname, pver, is_dev) = if p.length() == 0 {
       let n = str_field(entry, "name", top_name)
       let v = str_field(entry, "version", top_ver)
       (n, v, false)
     } else {
-      let n = str_field(entry, "name", extract_npm_pkg_name(p))
+      let fallback_name = match reverse_link_name.get(p) {
+        Some(rn) => rn
+        None => extract_npm_pkg_name(p)
+      }
+      let n = str_field(entry, "name", fallback_name)
       let v = str_field(entry, "version", "0.0.0")
       let d = bool_field(entry, "dev", false) ||
         bool_field(entry, "devOptional", false)
@@ -446,37 +684,50 @@ fn ingest_package_lock(
   ignore(eng.load_json_rows("Pkg", Json::array(pkg_rows)))
   ignore(eng.load_json_rows("PkgLic", Json::array(lic_rows)))
 
-  // Pass 2: resolve dependency edges (`dependencies`, `optionalDependencies`, `devDependencies`)
+  // Pass 2: resolve dependency edges (`dependencies`, `optionalDependencies`,
+  // non-optional `peerDependencies`, `devDependencies`, and Monorepo workspace roots)
   let dep_rows : Array[Json] = []
   let prod_edges : Array[(String, String)] = []
   let seen_edge : Map[String, Bool] = Map([])
+  let record_edge = fn(
+    src_id : String,
+    dst_id : String,
+    is_dev_edge : Bool,
+  ) -> Unit {
+    let ek = "\{src_id}=>\{dst_id}:\{is_dev_edge}"
+    if !seen_edge.contains(ek) {
+      seen_edge[ek] = true
+      let eo : Map[String, Json] = Map([])
+      eo["src"] = Json::string(src_id)
+      eo["dst"] = Json::string(dst_id)
+      eo["is_dev_edge"] = Json::boolean(is_dev_edge)
+      dep_rows.push(Json::object(eo))
+      if !is_dev_edge {
+        prod_edges.push((src_id, dst_id))
+      }
+    }
+  }
   let add_dep_map = fn(
     from_path : String,
     src_id : String,
     dmap : Map[String, Json],
     is_dev_edge : Bool,
+    peer_meta : Map[String, Json]?,
   ) -> Unit {
     let dkeys : Array[String] = []
     dmap.each((k, _) => dkeys.push(k))
     dkeys.sort_by((a, b) => a.lexical_compare(b))
     for dn in dkeys {
-      match resolve_npm_dep_path(packages, from_path, dn) {
+      if peer_meta is Some(pm) {
+        if pm.get(dn) is Some(Object(pentry)) &&
+          bool_field(pentry, "optional", false) {
+          continue
+        }
+      }
+      match resolve_npm_dep_path(packages, link_map, from_path, dn) {
         Some(target_path) =>
           match path_to_id.get(target_path) {
-            Some(dst_id) => {
-              let ek = "\{src_id}=>\{dst_id}:\{is_dev_edge}"
-              if !seen_edge.contains(ek) {
-                seen_edge[ek] = true
-                let eo : Map[String, Json] = Map([])
-                eo["src"] = Json::string(src_id)
-                eo["dst"] = Json::string(dst_id)
-                eo["is_dev_edge"] = Json::boolean(is_dev_edge)
-                dep_rows.push(Json::object(eo))
-                if !is_dev_edge {
-                  prod_edges.push((src_id, dst_id))
-                }
-              }
-            }
+            Some(dst_id) => record_edge(src_id, dst_id, is_dev_edge)
             None => ()
           }
         None => ()
@@ -484,17 +735,30 @@ fn ingest_package_lock(
     }
   }
   for p in paths {
+    if link_map.contains(p) {
+      continue
+    }
     guard packages[p] is Object(entry) else { continue }
     let src_id = path_to_id[p]
     let src_dev = pkg_meta[src_id].2
+    if is_workspace_member_path(p) && !src_dev && src_id != root_id {
+      record_edge(root_id, src_id, false)
+    }
     if entry.get("dependencies") is Some(Object(dm)) {
-      add_dep_map(p, src_id, dm, src_dev)
+      add_dep_map(p, src_id, dm, src_dev, None)
     }
     if entry.get("optionalDependencies") is Some(Object(om)) {
-      add_dep_map(p, src_id, om, src_dev)
+      add_dep_map(p, src_id, om, src_dev, None)
+    }
+    if entry.get("peerDependencies") is Some(Object(pm)) {
+      let peer_meta = match entry.get("peerDependenciesMeta") {
+        Some(Object(meta)) => Some(meta)
+        _ => None
+      }
+      add_dep_map(p, src_id, pm, src_dev, peer_meta)
     }
     if p.length() == 0 && entry.get("devDependencies") is Some(Object(devm)) {
-      add_dep_map(p, src_id, devm, true)
+      add_dep_map(p, src_id, devm, true, None)
     }
   }
   ignore(eng.load_json_rows("Dep", Json::array(dep_rows)))
