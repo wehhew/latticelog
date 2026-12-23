@@ -3,49 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>latticelog — Offline Supply-Chain Auditor &amp; Lattice Datalog Workbench</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230ea5e9'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='800' font-size='16' fill='white'%3E%CE%BB%E2%8A%94%3C/text%3E%3C/svg%3E" />
+  <title>latticelog — Offline SBOM Auditor &amp; Lattice Datalog Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101318' stroke='%23e6edf3' stroke-width='1.5'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='700' font-size='15' fill='%23f2f4f8'%3E%CE%BB%E2%8A%94%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!-- Single crisp 46px workbench header -->
   <header class="topbar">
-    <div class="brand-group">
-      <div class="brand-logo">λ⊔</div>
-      <div>
-        <div class="brand-title">latticelog <span id="engine-version" class="pill accent">loading…</span></div>
-      </div>
-      <span id="pill-offline" class="pill ok">100% Offline · Zero Upload</span>
-      <button id="backend-toggle" class="pill clickable" title="Switch between Wasm-GC and JS ESM backend" data-testid="backend-toggle">
-        Backend: …
-      </button>
-      <button id="lang-toggle" class="pill clickable lang-toggle" title="Switch language (中文 / EN)" data-testid="lang-toggle">
-        中文 / EN
-      </button>
-      <button id="btn-show-guide" class="pill clickable" title="Show or hide the 3-step quickstart bar" data-testid="guide-restore-btn">
-        ? Guide
-      </button>
-      <nav class="nav-links" aria-label="Project links">
-        <a id="link-docs" class="nav-link" href="https://wehhew.github.io/latticelog/" target="_blank" rel="noopener noreferrer" data-testid="link-docs">Docs</a>
-        <a id="link-github" class="nav-link" href="https://github.com/wehhew/latticelog" target="_blank" rel="noopener noreferrer" data-testid="link-github">GitHub</a>
-        <a id="link-mcp" class="nav-link" href="https://github.com/wehhew/latticelog-mcp" target="_blank" rel="noopener noreferrer" data-testid="link-mcp">MCP Guardrail</a>
-      </nav>
+    <div class="topbar-left">
+      <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="20" height="20" rx="4" stroke="currentColor" stroke-width="1.5" />
+        <path d="M6.8 6.8L11.6 17.2M9.2 12L6.6 17.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M13.8 11.2V17H18V11.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span class="brand-title">latticelog</span>
+      <span id="engine-version" class="brand-version">loading…</span>
     </div>
 
     <div class="mode-switch" role="tablist">
       <button id="mode-audit-btn" class="mode-btn active" data-mode="audit" data-testid="mode-audit-btn">
-        Lockfile / SBOM Auditor
+        SBOM Audit
       </button>
       <button id="mode-playground-btn" class="mode-btn" data-mode="playground" data-testid="mode-playground-btn">
-        Datalog Playground
+        Playground
       </button>
     </div>
 
-    <div class="stats-strip" id="stats-strip" data-testid="stats-strip">
-      <span class="pill" id="stat-time">eval: —</span>
-      <span class="pill" id="stat-facts">facts: —</span>
-      <span class="pill" id="stat-iters">iters: —</span>
-      <span class="pill" id="stat-strata">strata: —</span>
-      <span class="pill" id="stat-proofs">proofs: —</span>
+    <div class="topbar-right">
+      <span id="pill-offline-wrap" class="offline-indicator" title="100% browser-local execution · Zero upload">
+        <span class="status-dot ok"></span>
+        <span id="pill-offline">Offline</span>
+      </span>
+      <button id="lang-toggle" class="hdr-btn lang-toggle" title="Switch language (中文 / EN)" data-testid="lang-toggle">
+        中文 / EN
+      </button>
+      <button id="btn-show-guide" class="hdr-btn icon-btn" title="Toggle quickstart guide" data-testid="guide-restore-btn">
+        ?
+      </button>
+      <nav class="nav-links" aria-label="Project links">
+        <a id="link-docs" class="nav-link" href="https://wehhew.github.io/latticelog/" target="_blank" rel="noopener noreferrer" data-testid="link-docs">Docs</a>
+        <a id="link-github" class="nav-link" href="https://github.com/wehhew/latticelog" target="_blank" rel="noopener noreferrer" data-testid="link-github">GitHub</a>
+        <a id="link-mcp" class="nav-link" href="https://github.com/wehhew/latticelog-mcp" target="_blank" rel="noopener noreferrer" data-testid="link-mcp">MCP</a>
+      </nav>
     </div>
   </header>
 
@@ -54,92 +53,97 @@
     <pre class="diag-pre" id="boot-error-pre" data-testid="boot-error-pre"></pre>
   </div>
 
-  <div id="onboarding-guide" class="onboarding-guide" data-testid="onboarding-guide">
+  <!-- Ultra-slim collapsible onboarding strip -->
+  <div id="onboarding-guide" class="onboarding-guide hidden" data-testid="onboarding-guide">
     <div class="onboarding-text" id="onboarding-text"></div>
-    <button class="btn sm" id="btn-hide-guide" data-testid="onboarding-hide-btn">Hide guide</button>
+    <button class="ghost-btn sm" id="btn-hide-guide" data-testid="onboarding-hide-btn">Hide</button>
   </div>
 
-  <main class="workspace">
+  <!-- Sticky mobile segmented view tabs (shown only <= 1120px) -->
+  <nav id="mobile-pane-tabs" class="mobile-pane-tabs" aria-label="Workspace views">
+    <button type="button" class="mobile-tab-btn active" data-mobile-pane="primary" id="mobile-tab-primary">Results</button>
+    <button type="button" class="mobile-tab-btn" data-mobile-pane="dag" id="mobile-tab-dag">Proof DAG</button>
+    <button type="button" class="mobile-tab-btn" data-mobile-pane="secondary" id="mobile-tab-secondary">What-If</button>
+  </nav>
+
+  <main class="workspace" id="workspace" data-mobile-active="primary">
+    <!-- Full-pane drag-drop overlay -->
+    <div id="drop-overlay" class="drop-overlay" aria-hidden="true">
+      <div class="drop-overlay-inner" id="drop-overlay-title">Drop JSON file to audit locally offline</div>
+    </div>
+
     <!-- LEFT PANE -->
-    <section class="left-pane">
+    <section class="left-pane" id="left-pane">
+      <!-- Compact single-axis editorial scenario header -->
       <div id="scenario-card" class="scenario-card" data-testid="scenario-card">
-        <div class="scenario-head">
+        <div class="scenario-main">
           <span class="scenario-badge" id="scenario-badge"></span>
           <strong class="scenario-title" id="scenario-title"></strong>
         </div>
-        <p class="scenario-line" id="scenario-what"></p>
-        <p class="scenario-line scenario-tip" id="scenario-try"></p>
+        <p class="scenario-meta">
+          <span id="scenario-what"></span>
+          <span class="scenario-sep">·</span>
+          <span class="scenario-tip" id="scenario-try"></span>
+        </p>
       </div>
 
       <!-- ==================== AUDIT MODE ==================== -->
-      <div id="audit-view">
-        <div class="card">
-          <div class="dropzone" id="dropzone" data-testid="dropzone">
-            <div class="dropzone-top">
-              <div>
-                <strong id="dropzone-title">Drop a local <code>package-lock.json</code> (npm v2/v3) or CycloneDX SBOM JSON</strong>
-                <div class="dropzone-hint" id="loaded-source-label">
-                  Analyzed purely inside your browser via <code>wehhew/latticelog</code> — no network calls.
-                </div>
-              </div>
-              <label class="btn">
-                <span id="choose-file-text">Choose JSON File…</span>
-                <input id="file-input" type="file" accept=".json,application/json" class="hidden" />
-              </label>
-            </div>
-            <div class="dropzone-actions">
-              <button class="btn primary" id="btn-sample-npm" data-testid="btn-sample-npm">
-                Sample: npm package-lock.json
-              </button>
-              <button class="btn" id="btn-sample-cdx" data-testid="btn-sample-cdx">
-                Sample: CycloneDX SBOM
-              </button>
-              <button class="btn" id="btn-sample-520" data-testid="btn-sample-520">
-                Stress Sample: 524-Pkg Lockfile
-              </button>
-              <button class="btn" id="btn-open-audit-rules" title="Inspect the underlying Datalog rules in Playground">
-                Inspect Rules →
-              </button>
-            </div>
+      <div id="audit-view" class="audit-view">
+        <!-- Single-row 42px sample/import toolbar (still acts as dropzone!) -->
+        <div class="sample-toolbar" id="dropzone" data-testid="dropzone">
+          <div class="sample-group">
+            <button class="seg-btn active-sample" id="btn-sample-npm" data-testid="btn-sample-npm">npm sample</button>
+            <button class="seg-btn" id="btn-sample-cdx" data-testid="btn-sample-cdx">CycloneDX</button>
+            <button class="seg-btn" id="btn-sample-520" data-testid="btn-sample-520">524-pkg</button>
           </div>
-          <div id="audit-error" class="diag-box" style="margin-top: 10px;" data-testid="audit-error">
-            <div class="diag-header"><span id="audit-error-title">Audit Engine Error</span></div>
-            <pre class="diag-pre" id="audit-error-pre" data-testid="audit-error-pre"></pre>
+          <div class="sample-meta" id="loaded-source-label">In-browser evaluation · zero uploads</div>
+          <div class="sample-actions">
+            <button class="ghost-btn sm" id="btn-open-audit-rules" title="Inspect and edit underlying Datalog rules">Rules</button>
+            <label class="btn primary sm">
+              <span id="choose-file-text">Import JSON</span>
+              <input id="file-input" type="file" accept=".json,application/json" class="hidden" />
+            </label>
           </div>
         </div>
 
-        <div class="kpi-grid" style="margin-top: 12px;">
-          <div class="kpi">
-            <div class="kpi-label" id="kpi-prod-label">Prod Reachable</div>
-            <div class="kpi-val accent" id="kpi-prod" data-testid="kpi-prod">—</div>
-            <div class="kpi-sub" id="kpi-prod-sub">dev deps filtered</div>
+        <div id="audit-error" class="diag-box" data-testid="audit-error">
+          <div class="diag-header"><span id="audit-error-title">Audit Error</span></div>
+          <pre class="diag-pre" id="audit-error-pre" data-testid="audit-error-pre"></pre>
+        </div>
+
+        <!-- Swiss stacked hairline metric strip -->
+        <div class="metric-strip">
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="metric-label" id="kpi-prod-label">Reachable</span></span>
+            <span class="metric-val" id="kpi-prod" data-testid="kpi-prod">—</span>
+            <span class="metric-sub" id="kpi-prod-sub">dev filtered</span>
           </div>
-          <div class="kpi">
-            <div class="kpi-label" id="kpi-vuln-label">Active CVE Impacts</div>
-            <div class="kpi-val danger" id="kpi-vuln" data-testid="kpi-vuln">—</div>
-            <div class="kpi-sub" id="kpi-vuln-sub">transitive prod paths</div>
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="status-dot crit"></span><span class="metric-label" id="kpi-vuln-label">CVE Impacts</span></span>
+            <span class="metric-val" id="kpi-vuln" data-testid="kpi-vuln">—</span>
+            <span class="metric-sub" id="kpi-vuln-sub">prod paths</span>
           </div>
-          <div class="kpi">
-            <div class="kpi-label" id="kpi-lic-label">License Conflicts</div>
-            <div class="kpi-val warn" id="kpi-lic" data-testid="kpi-lic">—</div>
-            <div class="kpi-sub" id="kpi-lic-sub">copyleft in permissive root</div>
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="status-dot warn"></span><span class="metric-label" id="kpi-lic-label">Lic Conflicts</span></span>
+            <span class="metric-val" id="kpi-lic" data-testid="kpi-lic">—</span>
+            <span class="metric-sub" id="kpi-lic-sub">copyleft risk</span>
           </div>
-          <div class="kpi">
-            <div class="kpi-label" id="kpi-time-label">Last Engine Eval</div>
-            <div class="kpi-val good" id="kpi-time" data-testid="kpi-time">—</div>
-            <div class="kpi-sub" id="kpi-time-sub">strata evaluated</div>
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="metric-label" id="kpi-time-label">Eval</span></span>
+            <span class="metric-val mono-val" id="kpi-time" data-testid="kpi-time">—</span>
+            <span class="metric-sub" id="kpi-time-sub">—</span>
           </div>
         </div>
 
-        <div class="delta-banner" id="whatif-banner" data-testid="whatif-banner" style="margin-top: 10px;">
+        <div class="delta-banner" id="whatif-banner" data-testid="whatif-banner">
           <span id="whatif-banner-text"></span>
-          <button class="btn sm" id="btn-reset-whatif" data-testid="btn-reset-whatif">Reset What-If</button>
+          <button class="ghost-btn sm" id="btn-reset-whatif" data-testid="btn-reset-whatif">Reset</button>
         </div>
 
         <!-- Audit Result Tables -->
-        <div class="card" style="margin-top: 12px;">
-          <div class="card-title-row">
-            <div class="tab-bar" style="border:none;padding:0;margin:0;" id="audit-tabs">
+        <section class="pane-section audit-results-section">
+          <div class="section-bar">
+            <div class="tab-bar" id="audit-tabs">
               <button class="tab-btn active" data-tab="vuln" data-testid="tab-vuln">
                 <span id="tab-vuln-label">CVE Impacts</span> <span class="tab-count" id="cnt-vuln">0</span>
               </button>
@@ -150,13 +154,10 @@
                 <span id="tab-hops-label">Prod Hops</span> <span class="tab-count" id="cnt-hops">0</span>
               </button>
               <button class="tab-btn" data-tab="translic" data-testid="tab-translic">
-                <span id="tab-translic-label">Transitive Licenses</span> <span class="tab-count" id="cnt-translic">0</span>
+                <span id="tab-translic-label">Transitive Lic</span> <span class="tab-count" id="cnt-translic">0</span>
               </button>
             </div>
-            <input id="audit-search" class="input" type="search" placeholder="Filter rows…" style="width: 170px;" />
-          </div>
-          <div class="dropzone-hint" id="audit-click-hint" style="margin-bottom: 8px;">
-            Click any row below to call <code>engine.explain(rel, key)</code> and render its Proof DAG →
+            <input id="audit-search" class="input sm-input" type="search" placeholder="Filter…" />
           </div>
           <div class="table-wrap">
             <table class="data-table" id="audit-table" data-testid="audit-table">
@@ -164,22 +165,22 @@
               <tbody id="audit-tbody"></tbody>
             </table>
           </div>
-        </div>
+        </section>
 
-        <!-- Interactive What-If Repair Simulator -->
-        <div class="card" style="margin-top: 12px;">
-          <div class="card-title-row">
-            <span class="card-title" id="whatif-title">Interactive What-If Repair Simulator (Incremental <code>retract</code> / <code>add_fact</code>)</span>
-            <div style="display:flex;gap:6px;">
-              <button class="tab-btn active" id="whatif-tab-edges" data-testid="whatif-tab-edges">Dependency Edges</button>
-              <button class="tab-btn" id="whatif-tab-vex" data-testid="whatif-tab-vex">VEX Exemptions &amp; Custom CVE</button>
+        <!-- De-boxed What-If Repair Simulator -->
+        <section class="pane-section audit-whatif-section">
+          <div class="section-bar">
+            <span class="section-label" id="whatif-title">What-If Simulator</span>
+            <div class="tab-bar compact-tabs">
+              <button class="tab-btn active" id="whatif-tab-edges" data-testid="whatif-tab-edges">Edges</button>
+              <button class="tab-btn" id="whatif-tab-vex" data-testid="whatif-tab-vex">VEX &amp; Custom CVE</button>
             </div>
           </div>
 
           <div id="whatif-edges-pane">
-            <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center;">
-              <input id="edge-filter" class="input" type="search" placeholder="Filter edges (e.g. crypto-utils, font-shaper)…" style="flex:1;" />
-              <span class="pill" id="edge-count-pill">0 edges</span>
+            <div class="filter-row">
+              <input id="edge-filter" class="input sm-input" type="search" placeholder="Filter edges…" style="flex:1;" />
+              <span class="count-meta" id="edge-count-pill">0 edges</span>
             </div>
             <div class="whatif-list" id="edge-list" data-testid="edge-list"></div>
           </div>
@@ -187,126 +188,136 @@
           <div id="whatif-vex-pane" class="hidden">
             <div class="whatif-list" id="vex-list" data-testid="vex-list"></div>
             <form id="custom-cve-form" class="cve-form">
-              <input id="cve-pkg" class="input" placeholder="pkg@ver (e.g. jwt-lite@1.2.0)" required />
-              <input id="cve-id" class="input" placeholder="CVE-2026-9999" required />
-              <select id="cve-sev" class="input">
+              <input id="cve-pkg" class="input sm-input" placeholder="pkg@ver (e.g. jwt-lite@1.2.0)" required />
+              <input id="cve-id" class="input sm-input" placeholder="CVE-2026-9999" required />
+              <select id="cve-sev" class="input sm-input">
                 <option value="critical">critical</option>
                 <option value="high" selected>high</option>
                 <option value="medium">medium</option>
               </select>
-              <input id="cve-sum" class="input" placeholder="Summary" value="Custom injected advisory" />
-              <button class="btn primary sm" id="btn-add-cve" type="submit">+ Add CVE</button>
+              <input id="cve-sum" class="input sm-input" placeholder="Summary" value="Custom advisory" />
+              <button class="btn primary sm" id="btn-add-cve" type="submit">Add CVE</button>
             </form>
           </div>
-        </div>
+        </section>
       </div>
 
       <!-- ==================== PLAYGROUND MODE ==================== -->
-      <div id="playground-view" class="hidden">
-        <div class="card">
-          <div class="card-title-row">
-            <span class="card-title" id="presets-title">Presets</span>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn sm active-preset" data-preset="sbom" data-testid="preset-sbom">SBOM Audit</button>
-              <button class="btn sm" data-preset="guard" data-testid="preset-guard">Agent Workspace Guard</button>
-              <button class="btn sm" data-preset="rbac" data-testid="preset-rbac">Enterprise RBAC</button>
-              <button class="btn sm" data-preset="mesh" data-testid="preset-mesh">Microservice Mesh</button>
-              <button class="btn sm" data-preset="ssa" data-testid="preset-ssa">SSA + Interval Widening</button>
-              <button class="btn sm danger" id="btn-inject-e006" data-testid="btn-inject-e006">Inject E006 Error</button>
-            </div>
+      <div id="playground-view" class="playground-view hidden">
+        <!-- Preset strip (E006 separated cleanly on the right) -->
+        <div class="section-bar preset-bar">
+          <div class="preset-group">
+            <button class="seg-btn active-preset" data-preset="sbom" data-testid="preset-sbom">SBOM Audit</button>
+            <button class="seg-btn" data-preset="guard" data-testid="preset-guard">Agent Guard</button>
+            <button class="seg-btn" data-preset="rbac" data-testid="preset-rbac">RBAC</button>
+            <button class="seg-btn" data-preset="mesh" data-testid="preset-mesh">Service Mesh</button>
+            <button class="seg-btn" data-preset="ssa" data-testid="preset-ssa">SSA Intervals</button>
           </div>
+          <button class="ghost-btn sm diag-demo-btn" id="btn-inject-e006" data-testid="btn-inject-e006">E006 Demo</button>
+        </div>
 
-          <textarea id="dsl-editor" class="dsl-editor" spellcheck="false" data-testid="dsl-editor"></textarea>
+        <!-- Syntax-highlighted IDE editor with line-number gutter -->
+        <div class="editor-shell">
+          <div class="editor-gutter" id="editor-gutter" aria-hidden="true"></div>
+          <div class="editor-stage">
+            <div class="editor-error-band" id="editor-error-band" aria-hidden="true"></div>
+            <pre class="editor-highlight" id="editor-highlight" aria-hidden="true"></pre>
+            <textarea id="dsl-editor" class="dsl-editor" spellcheck="false" autocomplete="off" autocapitalize="off" data-testid="dsl-editor"></textarea>
+          </div>
+        </div>
 
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;flex-wrap:wrap;">
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text-dim);">
+        <!-- Editor execution bar -->
+        <div class="editor-toolbar">
+          <div class="editor-opts">
+            <label class="inline-opt">
               <input id="pg-prov-toggle" type="checkbox" checked />
-              <span id="pg-prov-label">Why-Provenance</span>
+              <span id="pg-prov-label">Proofs</span>
             </label>
-            <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text-dim);font-size:12px;">
-              <span id="pg-narrow-label">Narrowing:</span>
-              <input id="pg-narrow-iters" class="input" type="number" min="0" max="16" value="4" style="width:56px;padding:3px 6px;" data-testid="pg-narrow-iters" />
+            <label class="inline-opt">
+              <span id="pg-narrow-label">Narrow</span>
+              <input id="pg-narrow-iters" class="input tiny-input" type="number" min="0" max="16" value="4" data-testid="pg-narrow-iters" />
             </label>
-            <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text-dim);font-size:12px;">
-              <span id="pg-thresh-label">Thresholds:</span>
-              <input id="pg-thresholds" class="input" type="text" value="0,8,64,128" style="width:110px;padding:3px 6px;" data-testid="pg-thresholds" />
+            <label class="inline-opt">
+              <span id="pg-thresh-label">Thresholds</span>
+              <input id="pg-thresholds" class="input thresh-input" type="text" value="0,8,64,128" data-testid="pg-thresholds" />
             </label>
-            <button class="btn primary" id="btn-pg-run" data-testid="btn-pg-run">▶ Run Program (Ctrl+Enter)</button>
           </div>
-
-          <details id="dsl-cheatsheet" class="dsl-cheatsheet" data-testid="dsl-cheatsheet">
-            <summary id="dsl-cheatsheet-summary">10-Second Syntax Cheatsheet</summary>
-            <div id="dsl-cheatsheet-body" class="cheatsheet-grid"></div>
-          </details>
-
-          <!-- Diagnostic Output (verbatim err.format_diagnostic()) -->
-          <div id="pg-diag-box" class="diag-box" style="margin-top:10px;" data-testid="pg-diag-box">
-            <div class="diag-header">
-              <span id="pg-diag-title">Diagnostic</span>
-            </div>
-            <pre class="diag-pre" id="pg-diag-pre" data-testid="pg-diag-pre"></pre>
-          </div>
+          <button class="btn primary sm" id="btn-pg-run" data-testid="btn-pg-run">Run ⌘↵</button>
         </div>
 
-        <!-- Quick Relation Query Bar (demonstrates UnknownRelation `did you mean`) -->
-        <div class="card" style="margin-top: 12px;">
-          <div class="card-title-row">
-            <span class="card-title" id="pg-query-title">Direct Relation Query (<code>query_json</code> — try typo e.g. <code>Allowd</code>)</span>
+        <!-- Diagnostic Output (wraps cleanly, zero horizontal clipping) -->
+        <div id="pg-diag-box" class="diag-box" data-testid="pg-diag-box">
+          <div class="diag-header">
+            <span id="pg-diag-title">Diagnostic</span>
+            <button type="button" class="ghost-btn sm hidden" id="btn-diag-jump"></button>
           </div>
-          <div class="query-bar">
-            <input id="pg-rel-input" class="input" placeholder="Relation name (e.g. Allowed or Allowd)" style="flex:1;" data-testid="pg-rel-input" />
-            <button class="btn" id="btn-pg-query-rel" data-testid="btn-pg-query-rel">Query Relation</button>
-          </div>
-          <div id="pg-query-diag" class="diag-box" style="margin-top:8px;" data-testid="pg-query-diag">
-            <pre class="diag-pre" id="pg-query-diag-pre" data-testid="pg-query-diag-pre"></pre>
-          </div>
+          <pre class="diag-pre" id="pg-diag-pre" data-testid="pg-diag-pre"></pre>
         </div>
 
-        <!-- Playground Results -->
-        <div class="card" style="margin-top: 12px;">
-          <div class="card-title-row">
-            <span class="card-title" id="pg-derived-title">Derived Relations (click any row to explain →)</span>
+        <!-- Compact collapsible cheatsheet -->
+        <details id="dsl-cheatsheet" class="dsl-cheatsheet" data-testid="dsl-cheatsheet">
+          <summary id="dsl-cheatsheet-summary">Syntax cheatsheet (4 constructs)</summary>
+          <div id="dsl-cheatsheet-body" class="cheatsheet-grid"></div>
+        </details>
+
+        <!-- Derived Relations IMMEDIATELY below editor -->
+        <section class="pane-section pg-results-section">
+          <div class="section-bar">
+            <span class="section-label" id="pg-derived-title">Relations</span>
           </div>
-          <div class="tab-bar" id="pg-rel-tabs" data-testid="pg-rel-tabs"></div>
-          <div class="table-wrap">
+          <div class="pg-rel-groups" id="pg-rel-tabs" data-testid="pg-rel-tabs"></div>
+          <div class="table-wrap pg-table-wrap">
             <table class="data-table" id="pg-table" data-testid="pg-table">
               <thead id="pg-thead"></thead>
               <tbody id="pg-tbody"></tbody>
             </table>
           </div>
-        </div>
+        </section>
+
+        <!-- Subtle relation query bar moved below output table -->
+        <section class="pane-section pg-query-section">
+          <div class="query-bar">
+            <span class="query-label" id="pg-query-title">Query relation</span>
+            <input id="pg-rel-input" class="input sm-input" placeholder="e.g. DenyReason (try typo Allowd)" style="flex:1;" data-testid="pg-rel-input" />
+            <button class="ghost-btn sm" id="btn-pg-query-rel" data-testid="btn-pg-query-rel">Query</button>
+          </div>
+          <div id="pg-query-diag" class="diag-box query-diag" data-testid="pg-query-diag">
+            <pre class="diag-pre" id="pg-query-diag-pre" data-testid="pg-query-diag-pre"></pre>
+          </div>
+        </section>
       </div>
     </section>
 
     <!-- RIGHT PANE: PERSISTENT PROOF DAG VIEWER -->
-    <aside class="dag-pane">
+    <aside class="dag-pane" id="dag-pane">
       <div class="dag-header">
         <div class="dag-title-line">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <strong id="dag-heading">Why-Provenance Proof DAG</strong>
-            <span class="pill" id="dag-meta" data-testid="dag-meta">idle</span>
+          <div class="dag-title-group">
+            <strong id="dag-heading">Proof DAG</strong>
+            <span class="dag-meta-text" id="dag-meta" data-testid="dag-meta">idle</span>
           </div>
-          <div style="display:flex;gap:5px;align-items:center;">
-            <button class="btn sm" id="btn-dag-zoom-out" title="Zoom out">−</button>
-            <button class="btn sm" id="btn-dag-fit" title="Fit to view">Fit</button>
-            <button class="btn sm" id="btn-dag-zoom-in" title="Zoom in">+</button>
-            <button class="btn sm" id="btn-dag-toggle-json" data-testid="btn-dag-toggle-json">Raw JSON</button>
+          <div class="dag-controls" id="dag-controls">
+            <button class="ghost-btn sm" id="btn-dag-focus" title="Focus on ROOT conclusion and immediate premises">Focus</button>
+            <button class="ghost-btn sm icon-only" id="btn-dag-zoom-out" title="Zoom out">−</button>
+            <button class="ghost-btn sm" id="btn-dag-fit" title="Zoom to fit full graph">Fit all</button>
+            <button class="ghost-btn sm icon-only" id="btn-dag-zoom-in" title="Zoom in">+</button>
+            <button class="ghost-btn sm" id="btn-dag-toggle-json" data-testid="btn-dag-toggle-json">JSON</button>
           </div>
         </div>
-        <div class="dag-target" id="dag-target" data-testid="dag-target">Select any derived row to inspect its causal proof.</div>
+        <div class="dag-target" id="dag-target" data-testid="dag-target">Select any row to trace its proof</div>
         <div class="legend-row" id="dag-legend">
-          <span class="legend-chip" data-legend-type="EdbFact"><span class="legend-dot" style="background:#38bdf8"></span><span class="legend-text">Base Fact (EdbFact)</span></span>
-          <span class="legend-chip" data-legend-type="RuleDerivation"><span class="legend-dot" style="background:#2dd4bf"></span><span class="legend-text">Rule Step (RuleDerivation)</span></span>
-          <span class="legend-chip" data-legend-type="LatticeJoin"><span class="legend-dot" style="background:#a78bfa"></span><span class="legend-text">Lattice Merge (LatticeJoin)</span></span>
-          <span class="legend-chip" data-legend-type="Widened"><span class="legend-dot" style="background:#fb923c"></span><span class="legend-text">Widened</span></span>
-          <span class="legend-chip" data-legend-type="Narrowed"><span class="legend-dot" style="background:#34d399"></span><span class="legend-text">Narrowed</span></span>
-          <span class="legend-chip" data-legend-type="NegatedAbsence"><span class="legend-dot" style="background:#fb7185"></span><span class="legend-text">Absent (not)</span></span>
+          <span class="legend-chip" data-legend-type="EdbFact"><span class="legend-dot" style="background:#58A6FF"></span><span class="legend-text">Fact</span></span>
+          <span class="legend-chip" data-legend-type="RuleDerivation"><span class="legend-dot" style="background:#6E7F91"></span><span class="legend-text">Rule</span></span>
+          <span class="legend-chip" data-legend-type="LatticeJoin"><span class="legend-dot" style="background:#A371F7"></span><span class="legend-text">Join</span></span>
+          <span class="legend-chip" data-legend-type="Widened"><span class="legend-dot" style="background:#D9822B"></span><span class="legend-text">Widen</span></span>
+          <span class="legend-chip" data-legend-type="Narrowed"><span class="legend-dot" style="background:#3FB950"></span><span class="legend-text">Narrow</span></span>
+          <span class="legend-chip" data-legend-type="NegatedAbsence"><span class="legend-dot" style="background:#DB61A2"></span><span class="legend-text">Absent</span></span>
         </div>
       </div>
 
       <div class="dag-stage">
-        <div id="dag-svg-container" style="width:100%;height:100%;" data-testid="dag-svg-container">
-          <div class="dag-empty">Click any table row to inspect its causal Proof DAG.</div>
+        <div id="dag-svg-container" class="dag-svg-container" data-testid="dag-svg-container">
+          <div class="dag-empty">Select a row on the left to inspect its Proof DAG.</div>
         </div>
         <div id="dag-json-wrap" class="dag-json-wrap" data-testid="dag-json-wrap">
           <pre id="dag-json-pre" class="dag-json-pre" data-testid="dag-json-pre"></pre>
@@ -314,10 +325,26 @@
       </div>
 
       <div id="dag-inspector" class="inspector" data-testid="dag-inspector">
-        <div class="inspector-empty">Click a node in the Proof DAG to inspect rule, values, negation reason, or widening bounds.</div>
+        <div class="inspector-empty">No node selected</div>
       </div>
     </aside>
   </main>
+
+  <!-- Quiet 26px IDE Status Bar -->
+  <footer class="statusbar" id="stats-strip" data-testid="stats-strip">
+    <div class="status-left">
+      <span class="status-item" id="stat-time">eval —</span>
+      <span class="status-item" id="stat-facts">facts —</span>
+      <span class="status-item" id="stat-iters">iters —</span>
+      <span class="status-item" id="stat-strata">strata —</span>
+      <span class="status-item" id="stat-proofs">proofs —</span>
+    </div>
+    <div class="status-right">
+      <button id="backend-toggle" class="status-btn" title="Switch Wasm-GC / minified JS ESM backend" data-testid="backend-toggle">
+        …
+      </button>
+    </div>
+  </footer>
 
   <script type="module" src="./app.js"></script>
 </body>
