@@ -92,6 +92,31 @@ function isResponse(value: unknown): value is Response {
   return typeof Response !== 'undefined' && value instanceof Response;
 }
 
+const REMOTE_SCHEME_RE = /^(?:https?|data|blob):/i;
+const FILE_SCHEME_RE = /^file:/i;
+
+type FsPromisesLike = {
+  readFile(p: URL | string): Promise<ArrayBufferView>;
+};
+
+async function loadNodeFsPromises(): Promise<FsPromisesLike> {
+  const fsSpec = ['node', 'fs/promises'].join(':');
+  const proc = (
+    globalThis as {
+      process?: { getBuiltinModule?: (id: string) => unknown };
+    }
+  ).process;
+  if (typeof proc?.getBuiltinModule === 'function') {
+    const builtin = proc.getBuiltinModule(fsSpec) as FsPromisesLike | undefined;
+    if (builtin && typeof builtin.readFile === 'function') {
+      return builtin;
+    }
+  }
+  const dynamicImport = (specifier: string) =>
+    import(/* @vite-ignore */ specifier) as Promise<FsPromisesLike>;
+  return dynamicImport(fsSpec);
+}
+
 async function resolveWasmBytes(
   source?: WasmBytesSource,
 ): Promise<BufferSource> {
@@ -115,18 +140,15 @@ async function resolveWasmBytes(
 
   const isLocalFile =
     (target instanceof URL && target.protocol === 'file:') ||
-    (typeof target === 'string' &&
-      !target.startsWith('http://') &&
-      !target.startsWith('https://') &&
-      !target.startsWith('data:') &&
-      !target.startsWith('blob:'));
+    (typeof target === 'string' && !REMOTE_SCHEME_RE.test(target));
 
   if (isNodeLike() && isLocalFile) {
-    const fsSpec = 'node:fs/promises';
-    const fsMod = (await import(/* @vite-ignore */ fsSpec)) as {
-      readFile(p: URL | string): Promise<ArrayBufferView>;
-    };
-    return toExactArrayBuffer(await fsMod.readFile(target));
+    const fsMod = await loadNodeFsPromises();
+    const fsTarget =
+      typeof target === 'string' && FILE_SCHEME_RE.test(target)
+        ? new URL(target)
+        : target;
+    return toExactArrayBuffer(await fsMod.readFile(fsTarget));
   }
 
   const resp = await fetch(target);

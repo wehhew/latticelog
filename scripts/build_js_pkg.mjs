@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -288,7 +289,228 @@ function verifyPackManifest() {
   );
 }
 
-function runTests(requireWasm) {
+function verifyIsolatedConsumer(requireWasm) {
+  console.log(
+    '[test] Running isolated npm pack + dual moduleResolution tsc (nodenext & bundler) consumer check...',
+  );
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const tsc = resolveTool('TSC_BIN', 'tsc', 'tsc', 'typescript@5.9.3');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'latticelog-consumer-'));
+  try {
+    const packOut = execFileSync(
+      npmCmd,
+      ['pack', '--pack-destination', tmpRoot, '--json'],
+      {
+        cwd: PKG_DIR,
+        encoding: 'utf8',
+        shell: needsWindowsShell(npmCmd),
+      },
+    );
+    const packInfo = JSON.parse(packOut)[0];
+    const tgzPath = path.join(tmpRoot, packInfo.filename);
+    const tgzBytes = fs.statSync(tgzPath).size;
+    console.log(
+      `  packed tarball: ${packInfo.filename} (${tgzBytes.toLocaleString('en-US')} B / ${(tgzBytes / 1000).toFixed(1)} KB, ${packInfo.files.length} files)`,
+    );
+
+    const appDir = path.join(tmpRoot, 'app');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(appDir, 'package.json'),
+      JSON.stringify(
+        { name: 'latticelog-consumer-smoke', private: true, type: 'module' },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    runCmd(
+      npmCmd,
+      ['install', '--offline', '--no-audit', '--no-fund', '--no-package-lock', tgzPath],
+      { cwd: appDir },
+    );
+
+    const consumerTs = `import {
+  LatticeEngine,
+  LatticeError,
+  VERSION,
+  activeHandles,
+  validateProgram,
+  type EngineConfig,
+  type PlanSummary,
+  type ProofDag,
+  type RunStats,
+} from '@latticelog/core';
+import {
+  WASM_COMPILE_OPTIONS,
+  createWasmEngine,
+  isWasmGcSupported,
+  loadWasmRuntime,
+  type WasmRuntime,
+} from '@latticelog/core/wasm';
+import {
+  expr,
+  rule,
+  shredRule,
+  shredSpec,
+  step,
+  type ShredSpec,
+} from '@latticelog/core/shred';
+
+const cfg: EngineConfig = { enableProvenance: true, widenThresholds: [0, '8', 64n] };
+const plan: PlanSummary = validateProgram('rel Edge(a: Str, b: Str).');
+const spec: ShredSpec = shredSpec([
+  shredRule()
+    .path(step.field('edges'), step.eachElem())
+    .rel('Edge')
+    .cols(expr.field('a'), expr.coalesce(expr.field('b'), expr.const('x'))),
+  rule({ rel: 'Edge', cols: [expr.const('p'), expr.const('q')] }),
+]);
+
+{
+  using eng = new LatticeEngine(cfg);
+  eng.loadProgram('rel Edge(a: Str, b: Str).');
+  eng.loadJsonShred({ edges: [{ a: 'u', b: 'v' }] }, spec);
+  const stats: RunStats = eng.run();
+  const fork: LatticeEngine = eng.fork();
+  const proof: ProofDag | null = fork.explain('Edge', ['u', 'v']);
+  fork.close();
+  void stats;
+  void proof;
+}
+
+async function checkWasm(): Promise<WasmRuntime | null> {
+  if (!(await isWasmGcSupported())) return null;
+  const rt = await loadWasmRuntime();
+  const we = await createWasmEngine(cfg);
+  we.close();
+  return rt;
+}
+
+void VERSION;
+void LatticeError;
+void activeHandles;
+void plan;
+void WASM_COMPILE_OPTIONS;
+void checkWasm;
+`;
+    fs.writeFileSync(path.join(appDir, 'check.ts'), consumerTs, 'utf8');
+
+    // 1) moduleResolution: "nodenext" with strict + skipLibCheck: false
+    fs.writeFileSync(
+      path.join(appDir, 'tsconfig.nodenext.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'ES2022',
+            module: 'NodeNext',
+            moduleResolution: 'NodeNext',
+            strict: true,
+            noEmit: true,
+            skipLibCheck: false,
+          },
+          include: ['check.ts'],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    runCmd(tsc.cmd, [...tsc.prefixArgs, '-p', path.join(appDir, 'tsconfig.nodenext.json')], {
+      cwd: appDir,
+    });
+    console.log('  tsc --noEmit (moduleResolution: nodenext, skipLibCheck: false): PASSED');
+
+    // 2) moduleResolution: "bundler" with strict + skipLibCheck: false
+    fs.writeFileSync(
+      path.join(appDir, 'tsconfig.bundler.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'ES2022',
+            module: 'ESNext',
+            moduleResolution: 'Bundler',
+            strict: true,
+            noEmit: true,
+            skipLibCheck: false,
+          },
+          include: ['check.ts'],
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+    runCmd(tsc.cmd, [...tsc.prefixArgs, '-p', path.join(appDir, 'tsconfig.bundler.json')], {
+      cwd: appDir,
+    });
+    console.log('  tsc --noEmit (moduleResolution: bundler,  skipLibCheck: false): PASSED');
+
+    // 3) Live runtime import from installed @latticelog/core, /wasm, /shred
+    const runtimeSmoke = `import assert from 'node:assert/strict';
+import { LatticeEngine, VERSION, activeHandles } from '@latticelog/core';
+import { isWasmGcSupported, createWasmEngine } from '@latticelog/core/wasm';
+import { shredSpec, shredRule, step, expr } from '@latticelog/core/shred';
+
+assert.strictEqual(VERSION, '${EXPECTED_VERSION}');
+const spec = shredSpec([
+  shredRule().path(step.field('edges'), step.eachElem()).rel('Edge').cols(expr.field('a'), expr.field('b')),
+]);
+const eng = new LatticeEngine({ enableProvenance: true });
+eng.loadProgram('rel Edge(a: Str, b: Str). rel Reach(a: Str, b: Str). Reach(a,b):-Edge(a,b). Reach(a,c):-Reach(a,b),Edge(b,c).');
+eng.loadJsonShred({ edges: [{ a: 'x', b: 'y' }, { a: 'y', b: 'z' }] }, spec);
+eng.run();
+const jsRows = eng.query('Reach');
+assert.strictEqual(jsRows.length, 3);
+assert.ok(eng.explain('Reach', ['x', 'z']) !== null);
+eng.close();
+assert.strictEqual(activeHandles(), 0);
+
+const wasmOk = await isWasmGcSupported();
+if (${requireWasm ? 'true' : 'false'} && !wasmOk) {
+  throw new Error('Wasm-GC required in isolated consumer check');
+}
+if (wasmOk) {
+  const we = await createWasmEngine({ enableProvenance: true });
+  we.loadProgram('rel Edge(a: Str, b: Str). rel Reach(a: Str, b: Str). Reach(a,b):-Edge(a,b). Reach(a,c):-Reach(a,b),Edge(b,c).');
+  we.loadJsonShred({ edges: [{ a: 'x', b: 'y' }, { a: 'y', b: 'z' }] }, spec);
+  we.run();
+  assert.deepStrictEqual(we.query('Reach'), jsRows);
+  we.close();
+}
+console.log('  isolated consumer ESM runtime (js-esm' + (wasmOk ? ' + wasm-gc' : '') + '): PASSED');
+`;
+    fs.writeFileSync(path.join(appDir, 'smoke.mjs'), runtimeSmoke, 'utf8');
+    runCmd(process.execPath, [path.join(appDir, 'smoke.mjs')], { cwd: appDir });
+
+    // 4) Browser/Workers bundler compatibility (zero Node-builtin resolution failures)
+    const esbuild = resolveTool('ESBUILD_BIN', 'esbuild', 'esbuild', 'esbuild@0.28.2');
+    fs.writeFileSync(
+      path.join(appDir, 'browser-entry.mjs'),
+      `export { LatticeEngine, validateProgram } from '@latticelog/core';\n` +
+        `export { isWasmGcSupported, loadWasmRuntime, createWasmEngine } from '@latticelog/core/wasm';\n` +
+        `export { shredSpec, shredRule, step, expr } from '@latticelog/core/shred';\n`,
+      'utf8',
+    );
+    runCmd(
+      esbuild.cmd,
+      [
+        ...esbuild.prefixArgs,
+        path.join(appDir, 'browser-entry.mjs'),
+        '--bundle',
+        '--platform=browser',
+        '--format=esm',
+        '--outfile=' + path.join(appDir, 'browser-bundle.mjs'),
+      ],
+      { cwd: appDir },
+    );
+    console.log('  esbuild --bundle --platform=browser (@latticelog/core + /wasm + /shred): PASSED');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+function runTests(requireWasm, runConsumerCheck) {
   console.log('[test] Running dual-backend node:test suite...');
   runCmd(process.execPath, ['--test', path.join(PKG_DIR, 'tests', 'core.test.mjs')], {
     env: {
@@ -305,16 +527,23 @@ function runTests(requireWasm) {
   }
 
   verifyPackManifest();
+  if (runConsumerCheck) {
+    verifyIsolatedConsumer(requireWasm);
+  }
 }
 
 function main() {
   const args = new Set(process.argv.slice(2));
   const doTest = args.has('--test');
   const requireWasm = args.has('--require-wasm');
+  const consumerOnly = args.has('--consumer-check');
 
   buildPackage();
   if (doTest) {
-    runTests(requireWasm);
+    runTests(requireWasm, true);
+  } else if (consumerOnly) {
+    verifyPackManifest();
+    verifyIsolatedConsumer(requireWasm);
   }
 }
 

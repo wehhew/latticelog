@@ -32,3 +32,6 @@ Thumbs.db
 # Playground compiled artifacts
 playground/web/dist/
 
+# JS/TS npm binding compiled artifacts & local devDependencies
+bindings/js/dist/
+bindings/js/node_modules/

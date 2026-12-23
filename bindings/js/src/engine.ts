@@ -84,8 +84,10 @@ function serializeJsonValue(value: unknown): string {
   if (value === undefined) {
     return 'null';
   }
-  return JSON.stringify(value, (_k, v) =>
-    typeof v === 'bigint' ? v.toString() : v,
+  return (
+    JSON.stringify(value, (_k, v) =>
+      typeof v === 'bigint' ? v.toString() : v,
+    ) ?? 'null'
   );
 }
 
@@ -93,8 +95,10 @@ function serializeConfig(config?: EngineConfig): string {
   if (config === undefined) {
     return '{}';
   }
-  return JSON.stringify(config, (_k, v) =>
-    typeof v === 'bigint' ? v.toString() : v,
+  return (
+    JSON.stringify(config, (_k, v) =>
+      typeof v === 'bigint' ? v.toString() : v,
+    ) ?? 'null'
   );
 }
 
@@ -102,7 +106,7 @@ function serializeQueryOptions(options?: QueryOptions): string {
   if (options === undefined) {
     return '{}';
   }
-  return JSON.stringify(options);
+  return JSON.stringify(options) ?? 'null';
 }
 
 function parseEnvelope<T extends { readonly ok: true }>(raw: string): T {
@@ -214,8 +218,8 @@ export class CoreLatticeEngine implements Disposable {
   }
 
   /**
-   * Ingests structured JSON rows (`[{...}]` or `[[...]]`) into relation `rel`.
-   * Accepts either a pre-serialized RFC 8259 JSON string or a JS array.
+   * Ingests structured JSON row objects (`[{...}]`) into relation `rel`.
+   * Accepts either a pre-serialized RFC 8259 JSON string or a JS array of objects.
    */
   loadJsonRows(
     rel: string,
@@ -252,19 +256,32 @@ export class CoreLatticeEngine implements Disposable {
   }
 
   /**
-   * Loads a lossless 4-table JSON document graph (`<prefix>JNode`, `JField`, `JElem`, `JPrim`)
+   * Loads a lossless 4-table JSON document graph (`<prefix>j_node`, `<prefix>j_prop`, `<prefix>j_elem`, `<prefix>j_val`)
    * and returns the root node ID as an exact decimal `Int64` string.
    */
   loadJsonDoc(doc: string | unknown, options?: LoadDocOptions): string {
     const h = this._requireHandle('loadJsonDoc');
     const prefix = options?.prefix ?? '';
     const maxDepth = options?.maxDepth ?? 256;
+    if (
+      typeof maxDepth !== 'number' ||
+      !Number.isInteger(maxDepth) ||
+      maxDepth < -2147483648 ||
+      maxDepth > 2147483647
+    ) {
+      throw new LatticeError({
+        code: 'E014',
+        kind: 'JsonPrecisionError',
+        message: `loadJsonDoc maxDepth must be a 32-bit signed integer, got ${String(maxDepth)}`,
+        diagnostic: `error[E014]: loadJsonDoc maxDepth must be a 32-bit signed integer, got ${String(maxDepth)}`,
+      });
+    }
     const res = parseEnvelope<OkRootIdEnvelope>(
       this._runtime.abi_engine_load_json_doc(
         h,
         serializeJsonValue(doc),
         String(prefix),
-        maxDepth | 0,
+        maxDepth,
       ),
     );
     return res.rootId;
@@ -404,7 +421,7 @@ export class CoreLatticeEngine implements Disposable {
     parseEnvelope<OkUnitEnvelope>(this._runtime.abi_engine_clear_derived(h));
   }
 
-  /** Clears all EDB facts, derived facts, proofs, and aborted state while keeping the program. */
+  /** Clears all schemas, rules, facts, proofs, and aborted state while preserving `EngineConfig`. */
   reset(): void {
     const h = this._requireHandle('reset');
     parseEnvelope<OkUnitEnvelope>(this._runtime.abi_engine_reset(h));

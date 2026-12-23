@@ -273,3 +273,30 @@ jobs:
 
       - name: Run non-blocking moon prove pilot on datalog/lattice
         run: moon -C datalog prove lattice
+
+  verify-js-binding:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Set up Node.js 24 (Wasm-GC js-string builtins)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install pinned esbuild@0.28.2 and typescript@5.9.3 outside repo
+        run: |
+          TOOLS_DIR="${RUNNER_TEMP}/latticelog-js-tools"
+          mkdir -p "${TOOLS_DIR}"
+          npm --prefix "${TOOLS_DIR}" install --no-audit --no-fund --no-save \
+            esbuild@0.28.2 typescript@5.9.3
+          echo "ESBUILD_BIN=${TOOLS_DIR}/node_modules/.bin/esbuild" >> "${GITHUB_ENV}"
+          echo "TSC_BIN=${TOOLS_DIR}/node_modules/.bin/tsc" >> "${GITHUB_ENV}"
+
+      - name: Build @latticelog/core, run dual-backend tests, examples, and isolated consumer tsc checks
+        run: node scripts/build_js_pkg.mjs --test --require-wasm
+

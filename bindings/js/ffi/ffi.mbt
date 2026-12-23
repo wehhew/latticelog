@@ -513,8 +513,8 @@ pub fn abi_engine_clear_derived(handle : Int32) -> String {
 }
 
 ///|
-/// Fully resets an engine (clears EDB facts, derived facts, proofs, and aborted state)
-/// while keeping the loaded program schema/rules and configuration.
+/// Fully resets an engine (clears schemas, rules, facts, proofs, and aborted state)
+/// while preserving `EngineConfig`.
 #export_name("abi_engine_reset")
 pub fn abi_engine_reset(handle : Int32) -> String {
   let eng = match engine_handles.get(handle) {
@@ -583,7 +583,7 @@ pub fn abi_engine_load_program(handle : Int32, dsl : String) -> String {
 }
 
 ///|
-/// Ingests structured JSON rows (`[{...}]` or `[[...]]`) into relation `rel`.
+/// Ingests structured JSON row objects (`[{...}]`) into relation `rel`.
 /// `strict_keys` is `1` for strict key validation and `0` to ignore extra object keys.
 #export_name("abi_engine_load_json_rows")
 pub fn abi_engine_load_json_rows(
@@ -630,8 +630,8 @@ pub fn abi_engine_load_json_shred(
 }
 
 ///|
-/// Loads a lossless 4-table JSON document graph (`<prefix>JNode`, `JField`, `JElem`, `JPrim`)
-/// and returns `{ ok: true, rootId: "<Int64 string>" }`.
+/// Loads a lossless 4-table JSON document graph (`<prefix>j_node`, `<prefix>j_prop`,
+/// `<prefix>j_elem`, `<prefix>j_val`) and returns `{ ok: true, rootId: "<Int64 string>" }`.
 #export_name("abi_engine_load_json_doc")
 pub fn abi_engine_load_json_doc(
   handle : Int32,

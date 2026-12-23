@@ -158,7 +158,7 @@ export interface LoadRowsOptions {
 
 /** Options for `loadJsonDoc()`. */
 export interface LoadDocOptions {
-  /** Prefix prepended to the 4 document-graph tables (`JNode`, `JField`, `JElem`, `JPrim`). */
+  /** Prefix prepended to the 4 document-graph tables (`j_node`, `j_prop`, `j_elem`, `j_val`). */
   prefix?: string;
   /** Explicit iterative nesting depth limit (must be positive, default `256`). */
   maxDepth?: number;
