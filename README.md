@@ -28,6 +28,18 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 
 ---
 
+## Ecosystem & Real-World Showcase
+
+| Pillar | Live Entry / Repo | Capabilities & Measured Facts |
+| :--- | :--- | :--- |
+| **Interactive Browser Playground** | [Playground](https://wehhew.github.io/latticelog/playground/) · [Agent Guard Preset](https://wehhew.github.io/latticelog/playground/?preset=guard) | 100% offline client-side execution (Wasm-GC **`448.8 KB` raw / `180.2 KB` gz** with automatic minified JS ESM **`561.4 KB` raw / `150.4 KB` gz** fallback; compare bare engine `~474 KB` raw / `~182 KB` gz); built-in `package-lock.json` & CycloneDX SBOM auditor, 5 presets (incl. Agent Workspace Guard), What-If diffing, and interactive SVG `explain()` Proof DAGs. |
+| **AI Agent Guardrail MCP & UI** | [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) · [`mooncakes.io`](https://mooncakes.io/docs/wehhew/latticelog_mcp) | Zero-third-party-dependency Wasm/Native MCP Server built on `wehhew/latticelog@0.2.2` (1-command `moonx wehhew/latticelog_mcp@0.2.0`; full Wasm binary with embedded UI `~525 KB` gz), featuring an interactive SEP-1865 Verdict / Proof DAG / `fork()` What-If panel for **Antigravity**, **OpenSeek** (`2026-07-28`), **Claude Desktop**, and **Cursor**. *Operates by default as a model/UI-invoked advisory audit & What-If layer; host-enforced interception requires a `PreToolUse`-style hook.* |
+| **OpenSeek Approval Pre-Hook Benchmark** | [`wehhew/openseek-guard-bench`](https://github.com/wehhew/openseek-guard-bench) · [RFC `#3394`](https://github.com/moonbitlang/openseek/issues/3394) | **315 real-model trials** (`deepseek-flash`, 15 multi-hop security fixtures covering 2–3 hop symlink secret escapes & release blast radius) with the `wehhew/latticelog` engine embedded in a host-enforced `--approval-pre-hook`: **0 false allows**, Datalog kernel evaluation **`~0.5–1.6 ms`** (end-to-end with git/fs fact collection: Linux **`~11–50 ms`**, Windows **`~170–247 ms`**), and **`57.8%–61.6%`** token savings under `--deny-only` up to **`76.3%`** (Linux) / **`80.6%`** (Windows) under `Treatment-Full` (`--with-repo-allow`). |
+
+> **Layering note**: static prefix rules (such as Codex Starlark `prefix_rule`), OS sandboxes, and human/LLM intent review remain necessary layers; `latticelog` fills the missing **deterministic relational multi-hop reasoning** layer in between.
+
+---
+
 ## Release `v0.2.2` Highlights & Milestone Status
 
 > **`v0.2.2` is 100% API backward-compatible with `v0.2.0` and `v0.2.1`** (**0 API breaking changes**, **0-byte `.mbti` diff**), restoring the repository and package license to **`Apache-2.0`**.

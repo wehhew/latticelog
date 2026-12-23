@@ -29,6 +29,18 @@
 
 ---
 
+## 生态应用与实测展示
+
+| 生态支柱 | 在线入口 / 仓库 | 能力与实测口径 |
+| :--- | :--- | :--- |
+| **浏览器离线 Playground** | [在线演练场](https://wehhew.github.io/latticelog/playground/) · [Agent Guard 预设](https://wehhew.github.io/latticelog/playground/?preset=guard) | 100% 浏览器本地离线运行（Wasm-GC **`448.8 KB` raw / `180.2 KB` gz**，自动探针回退至压缩 JS ESM **`561.4 KB` raw / `150.4 KB` gz**；裸引擎对比为 `~474 KB` raw / `~182 KB` gz）；内置 `package-lock.json` / CycloneDX SBOM 审计、5 大预设（含 Agent Workspace Guard）、What-If 推演与交互式 SVG `explain()` Proof DAG。 |
+| **AI Agent 护栏 MCP 与交互面板** | [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) · [`mooncakes.io`](https://mooncakes.io/docs/wehhew/latticelog_mcp) | 基于 `wehhew/latticelog@0.2.2` 的零第三方依赖 Wasm/Native MCP Server（`moonx wehhew/latticelog_mcp@0.2.0` 一键启动；含内嵌 UI 完整 Wasm 约 `~525 KB` gz），内置 SEP-1865 交互式 Verdict / Proof DAG / `fork()` What-If 面板，兼容 **Antigravity**、**OpenSeek**（`2026-07-28`）、**Claude Desktop** 与 **Cursor**。*默认属模型/UI 调用的辅助审计与 What-If 推演层，宿主强制拦截需接入 `PreToolUse` 类钩子。* |
+| **OpenSeek Approval Pre-Hook 基准** | [`wehhew/openseek-guard-bench`](https://github.com/wehhew/openseek-guard-bench) · [RFC `#3394`](https://github.com/moonbitlang/openseek/issues/3394) | 将 `wehhew/latticelog` 引擎嵌入宿主强制 `--approval-pre-hook` 的 **315 场真实模型对照**（单模型 `deepseek-flash`，15 条多跳安全夹具，覆盖 2–3 跳软链接密钥逃逸与发布包爆破半径）：**0 误放行**，Datalog 内核推理 **`~0.5–1.6 ms`**（含真实仓库 git/fs 事实采集端到端：Linux **`~11–50 ms`**，Windows **`~170–247 ms`**），Token 消耗降低 **`57.8%–61.6%`**（`--deny-only`）至 **`76.3%`**（Linux）/ **`80.6%`**（Windows，`Treatment-Full` / `--with-repo-allow`）。 |
+
+> **分层边界说明**：静态前缀规则（如 Codex Starlark `prefix_rule`）、OS 沙箱与人类/LLM 意图理解仍是必需层；`latticelog` 补齐的是中间缺失的**关系型多跳确定性推理层**。
+
+---
+
 ## `v0.2.2` 核心亮点与里程碑进度
 
 > **`v0.2.2` 对 `v0.2.0` 与 `v0.2.1` 100% API 向后兼容**（**0 API 破坏性变更**、**0 字节 `.mbti` diff**），将仓库与发布包许可证正式恢复为 **`Apache-2.0`**。
