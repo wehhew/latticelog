@@ -81,10 +81,15 @@ const WASM_COMPILE_OPTS = {
   importedStringConstants: '_',
 };
 
+function needsWindowsShell(cmd) {
+  return process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd);
+}
+
 function runCmd(cmd, args, opts = {}) {
   execFileSync(cmd, args, {
     cwd: REPO_ROOT,
     stdio: 'inherit',
+    shell: needsWindowsShell(cmd),
     ...opts,
   });
 }
@@ -96,7 +101,10 @@ function resolveEsbuild() {
   }
   const direct = process.platform === 'win32' ? 'esbuild.cmd' : 'esbuild';
   try {
-    execFileSync(direct, ['--version'], { stdio: 'ignore' });
+    execFileSync(direct, ['--version'], {
+      stdio: 'ignore',
+      shell: needsWindowsShell(direct),
+    });
     return { cmd: direct, prefixArgs: [] };
   } catch {
     const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
