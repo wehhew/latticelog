@@ -28,6 +28,7 @@ lat Score(u: Str; Max<Float>).                 // Omitted value name defaults to
 
 Input facts can use constant expressions — they are evaluated immediately when loaded:
 
+<!-- doc-test: skip reason="fact literal snippet referencing section 1 tables" -->
 ```datalog
 Edge("a", "b", 4).
 Edge("b", "c", -9223372036854775808).      // Direct INT64_MIN literal supported
@@ -44,6 +45,7 @@ ConstVal("k"; Top).                        // `Top` valid strictly in `Flat<T>` 
 
 ### 3. Rules, `not` vs `!`, and `let` Bindings
 
+<!-- doc-test: skip reason="abstract rule grammar template" -->
 ```datalog
 Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str_starts_with(k1, "tmp_"), y > 0.
 ```

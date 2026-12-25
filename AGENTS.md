@@ -82,8 +82,9 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 Run before opening a PR to `dev` (mirrors [CONTRIBUTING.md](CONTRIBUTING.md) and `.github/workflows/ci.yml`):
 
 ```bash
-# 1. Hygiene, package purity, and 4-target warning-free check
+# 1. Hygiene, version sync, package purity, and 4-target warning-free check
 python3 scripts/check_repo_hygiene.py
+python3 scripts/check_version_sync.py
 moon -C datalog package --list
 moon check --deny-warn --target wasm-gc
 moon check --deny-warn --target wasm
@@ -96,11 +97,12 @@ moon test --target wasm
 moon test --target js
 moon test --target native
 
-# 3. Playground, JS binding, dogfood CI self-audit, standalone tools, docs assembly, and Python test suites
+# 3. Playground, JS binding, doc-tests, dogfood CI self-audit, standalone tools, docs assembly, and Python suites
 moon -C playground check --target wasm-gc --deny-warn
 moon -C playground check --target js --deny-warn
 node scripts/build_playground.mjs --smoke
 node scripts/build_npm_core.mjs --test --require-wasm --templates --verify-pack
+python3 scripts/check_doc_codeblocks.py
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/analysis_kit test --target wasm-gc
@@ -119,8 +121,8 @@ python3 scripts/lattice_diff.py --seed 42 --rounds 200
 # Directed semantic mutation suite (requires clean git worktree)
 python3 scripts/verify_mutations.py --target wasm-gc
 
-# Release Wasm binary size probe
-python3 scripts/measure_wasm_size.py
+# Release Wasm binary size probe & budget check
+python3 scripts/measure_wasm_size.py --max-wasm-gc-raw-kb 550 --max-wasm-gc-gz-kb 200
 ```
 
 ## 6. Reference Pointers (Single Sources of Truth)
