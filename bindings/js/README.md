@@ -12,14 +12,14 @@ Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloud
 
 ## Subpath Exports & Bundle Sizes
 
-Measured on `v0.2.2` (`esbuild@0.28.2`, pure `ES2022` `.d.ts` with `types: []` and `skipLibCheck: false`):
+Measured on `v0.2.2` (`moonc v1.0.0-rc3`, `esbuild@0.28.2`, pure `ES2022` `.d.ts` with `types: []` and `skipLibCheck: false`):
 
 | Entrypoint | Purpose | Measured Output Size | Tree-Shakes `bridge-js.js`? |
 | :--- | :--- | :--- | :---: |
-| `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601.9 KB` raw / **`155.1 KiB` gz9** | Uses JS bridge |
-| `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `473.0 KB` raw / **`184.7 KiB` gz9** + `~15–19 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
+| `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601,906 B` (`587.8 KiB`) raw / **`154.9 KiB` gz9** | Uses JS bridge |
+| `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `472,979 B` (`461.9 KiB`) raw / **`184.4 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.6–3.5 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
-| `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundler / Workers static Wasm imports | `472,984 B` (`461.9 KiB`) | Asset only |
+| `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundler / Workers static Wasm imports | `472,979 B` (`461.9 KiB`) | Asset only |
 
 ---
 

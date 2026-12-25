@@ -127,6 +127,9 @@ test("SPDX DNF parser handles nested OR/AND/WITH expressions exactly", () => {
   assert.deepEqual(parseSpdxExpression("Apache-2.0 WITH LLVM-exception"), {
     branches: [["Apache-2.0 WITH LLVM-exception"]],
   });
+  assert.throws(() => parseSpdxExpression("MIT Apache-2.0"), /trailing token/);
+  assert.throws(() => parseSpdxExpression("(MIT OR Apache-2.0"), /missing closing/);
+  assert.throws(() => parseSpdxExpression("MIT OR )"), /unexpected/);
 });
 
 test("Template 01: package-lock v3 link:true + optional peer + nested SPDX + OSV + VEX What-If + Step Summary", () => {

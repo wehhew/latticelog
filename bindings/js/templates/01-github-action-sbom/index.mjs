@@ -175,21 +175,37 @@ export function parseSpdxExpression(raw) {
   }
 
   function parsePrimary() {
-    if (pos >= tokens.length) return [];
+    if (pos >= tokens.length) {
+      throw new Error(`Invalid SPDX expression "${raw}": unexpected end of input`);
+    }
+    if (tokens[pos] === ")") {
+      throw new Error(`Invalid SPDX expression "${raw}": unexpected ")"`);
+    }
+    if (tokens[pos] === "AND" || tokens[pos] === "OR" || tokens[pos] === "WITH") {
+      throw new Error(`Invalid SPDX expression "${raw}": unexpected operator "${tokens[pos]}"`);
+    }
     if (tokens[pos] === "(") {
       pos += 1;
       const inner = parseOr();
-      if (pos < tokens.length && tokens[pos] === ")") pos += 1;
+      if (pos >= tokens.length || tokens[pos] !== ")") {
+        throw new Error(`Invalid SPDX expression "${raw}": missing closing ")"`);
+      }
+      pos += 1;
       return inner;
     }
     let id = tokens[pos++];
-    if (
-      pos + 1 < tokens.length &&
-      tokens[pos] === "WITH" &&
-      tokens[pos + 1] !== "(" &&
-      tokens[pos + 1] !== ")"
-    ) {
+    if (pos < tokens.length && tokens[pos] === "WITH") {
       pos += 1;
+      if (
+        pos >= tokens.length ||
+        tokens[pos] === "(" ||
+        tokens[pos] === ")" ||
+        tokens[pos] === "AND" ||
+        tokens[pos] === "OR" ||
+        tokens[pos] === "WITH"
+      ) {
+        throw new Error(`Invalid SPDX expression "${raw}": missing exception identifier after WITH`);
+      }
       const exc = tokens[pos++];
       id = `${id} WITH ${exc}`;
     }
@@ -197,6 +213,11 @@ export function parseSpdxExpression(raw) {
   }
 
   const branches = parseOr().filter((b) => b.length > 0);
+  if (pos !== tokens.length) {
+    throw new Error(
+      `Invalid SPDX expression "${raw}": unexpected trailing token "${tokens[pos]}"`,
+    );
+  }
   return { branches };
 }
 
