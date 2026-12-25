@@ -18,7 +18,7 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 - `tools/analysis_kit/` — standalone static-analysis rule templates (taint, constant propagation, interval bounds).
 - `tools/codegen/` — deterministic MoonBit `FromRow` struct and wrapper generator consuming `validate_program_with`.
 - `playground/` — standalone browser Offline SBOM Auditor & Lattice Datalog Playground (Wasm-GC + minified JS ESM `foreign_library`; `playground/web/dist/` is gitignored and built by `scripts/build_playground.mjs`).
-- `bindings/js/` — zero-runtime-dependency npm package `@latticelog/core` (MoonBit `bindings/js/ffi/` handle-table `foreign_library` + sync JS ESM & optional Wasm-GC TypeScript wrapper + 3 runnable templates; `bindings/js/dist/` and `bindings/js/node_modules/` are gitignored and built by `scripts/build_js_pkg.mjs`).
+- `bindings/js/` — zero-runtime-dependency npm package `@latticelog/core` (MoonBit `bindings/js/bridge/` 21-export handle-table `foreign_library` + sync JS ESM, `/proof`, & tree-shakable Wasm-GC TypeScript SDK + 4 production templates; `bindings/js/dist/` and `bindings/js/node_modules/` are gitignored and built by `scripts/build_npm_core.mjs`).
 - `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Playground and JS binding builders, Wasm size probe, mutation & diff harnesses.
 - `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, Playground/JS binding CI contracts, and VS Code grammar parity.
 - `editors/vscode/` — static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`).
@@ -74,7 +74,7 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | Change `Value` variants or JSON codec sentinels | Update `datalog/value.mbt`, `datalog/value_ops.mbt`, `datalog/json_codec.mbt`, `datalog/provenance.mbt`, `tools/souffle_diff/eval.mbt`, and `scripts/lattice_diff.py`. |
 | Change `PlanOp` or join/optimizer behavior | Update `datalog/plan.mbt`, `datalog/exec.mbt`, `datalog/stage8_wbtest.mbt`, and `test/stage8_test.mbt`. |
 | Change public APIs or trait `extend`s | Update `datalog/extends.mbt` / `datalog/lattice/extends.mbt`, regenerate `.mbti` via `moon -C datalog info`, and run `moon check --deny-warn`. |
-| Bump `wehhew/latticelog` version | Synchronize version and `wehhew/latticelog@...` imports in `playground/moon.mod`, `bindings/js/ffi/moon.mod`, `bindings/js/package.json`, `bindings/js/src/index.ts`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_js_pkg.mjs`. |
+| Bump `wehhew/latticelog` version | Synchronize version and `wehhew/latticelog@...` imports in `playground/moon.mod`, `bindings/js/bridge/moon.mod`, `bindings/js/package.json`, `bindings/js/src/index.ts`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs`. |
 | Edit `docs/`, `docs/zh/`, `README*.md`, or `datalog/*/README.md` | Keep EN/ZH doc parity (`BilingualDrift`), reachability from home/`mkdocs.yml` nav (`OrphanDoc`), and `scripts/prepare_docs_site.py`. Never put relative links escaping `datalog/` in `datalog/README.md` or `datalog/lattice/README.md` (`BrokenPackageReadmeLink`), and always use absolute HTTPS URLs for the GitHub Pages Playground. |
 
 ## 5. Standard Local Verification Gate
@@ -100,7 +100,7 @@ moon test --target native
 moon -C playground check --target wasm-gc --deny-warn
 moon -C playground check --target js --deny-warn
 node scripts/build_playground.mjs --smoke
-node scripts/build_js_pkg.mjs --test
+node scripts/build_npm_core.mjs --test --require-wasm --templates --verify-pack
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/analysis_kit test --target wasm-gc
