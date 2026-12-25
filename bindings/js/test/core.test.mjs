@@ -615,4 +615,122 @@ for (const b of BACKENDS) {
       e.dispose();
     }
   });
+
+  test(`[${b.label}] Any column double retractKey is idempotent without cross-type collateral delete`, () => {
+    const e = b.createEngine();
+    try {
+      e.loadProgram("rel Box(v: Any).");
+      assert.equal(e.addFact("Box", [42n]), true);
+      assert.equal(e.addFact("Box", ["42"]), true);
+      e.run();
+      assert.equal(e.query("Box", { intEncoding: "bigint" }).length, 2);
+
+      // 1st retractKey removes Str("42"); 2nd MUST return false and NEVER touch Int(42n)
+      assert.equal(e.retractKey("Box", ["42"]), true);
+      assert.equal(e.retractKey("Box", ["42"]), false);
+      e.run();
+
+      const remaining = e.query("Box", { intEncoding: "bigint" });
+      assert.deepEqual(remaining, [{ v: 42n }]);
+    } finally {
+      e.dispose();
+    }
+  });
 }
+
+test("dual-backend parity: queried Set and Any integer-valued Float(1.0) fed verbatim into explain() & retractKey()", () => {
+  const dsl = `
+    rel AnyKey(k: Any, tag: Str).
+    lat AnyLat(k: Any; v: Max<Int>).
+    rel SetKey(s: Set, tag: Str).
+    lat SetLat(s: Set; v: Max<Int>).
+    AnyLat(k; 1) :- AnyKey(k, _).
+    SetLat(s; 1) :- SetKey(s, _).
+  `;
+
+  function runRoundTrip(b) {
+    const e = b.createEngine({ enableProvenance: true });
+    try {
+      e.loadProgram(dsl);
+      e.addFacts("AnyKey", [
+        [float(1), "f1"],
+        [1n, "i1"],
+        ["1", "s1"],
+        ["01234", "z"],
+      ]);
+      e.addFacts("SetKey", [
+        [valSet([1n, "1", float(1)]), "mixed"],
+        [valSet([1n, "1"]), "subset"],
+      ]);
+      e.run();
+
+      const anyRows = e.query("AnyKey", { intEncoding: "bigint" });
+      const anyLatRows = e.query("AnyLat", { intEncoding: "bigint" });
+      const setRows = e.query("SetKey", { intEncoding: "bigint" });
+      const setLatRows = e.query("SetLat", { intEncoding: "bigint" });
+      assert.equal(anyRows.length, 4);
+      assert.equal(anyLatRows.length, 4);
+      assert.equal(setRows.length, 2);
+      assert.equal(setLatRows.length, 2);
+
+      // Verify queried `row.k` / `row.s` work verbatim in explain() (both 2-col rel and 1-key lat)
+      const anyProofs = [];
+      for (const row of anyRows) {
+        const pRel = e.explain("AnyKey", [row.k, row.tag]);
+        const pLat = e.explain("AnyLat", [row.k]);
+        assert.ok(pRel !== null && Object.keys(pRel.nodes).length > 0);
+        assert.ok(pLat !== null && Object.keys(pLat.nodes).length > 0);
+        anyProofs.push({ tag: row.tag, pRel, pLat });
+      }
+      const setProofs = [];
+      for (const row of setRows) {
+        const pRel = e.explain("SetKey", [row.s, row.tag]);
+        const pLat = e.explain("SetLat", [row.s]);
+        assert.ok(pRel !== null && Object.keys(pRel.nodes).length > 0);
+        assert.ok(pLat !== null && Object.keys(pLat.nodes).length > 0);
+        setProofs.push({ tag: row.tag, pRel, pLat });
+      }
+
+      // Retract ONLY float(1) ("f1") using the verbatim queried `row.k` value; other 3 rows stay intact
+      const f1Row = anyRows.find((r) => r.tag === "f1");
+      assert.ok(f1Row !== undefined);
+      assert.equal(isFloatValue(f1Row.k), true, "queried Any Float(1.0) must retain FloatValue tag");
+      assert.equal(e.retractKey("AnyKey", [f1Row.k, f1Row.tag]), true);
+      assert.equal(e.retractKey("AnyKey", [f1Row.k, f1Row.tag]), false);
+
+      // Retract ONLY the mixed Set row using verbatim queried `row.s`; subset row stays intact
+      const mixedRow = setRows.find((r) => r.tag === "mixed");
+      assert.ok(mixedRow !== undefined);
+      assert.equal(isValSet(mixedRow.s), true, "queried Set must retain ValSet tag");
+      assert.equal(e.retractKey("SetKey", [mixedRow.s, mixedRow.tag]), true);
+      assert.equal(e.retractKey("SetKey", [mixedRow.s, mixedRow.tag]), false);
+
+      e.run();
+      const remainingAnyTags = e.query("AnyKey", { intEncoding: "bigint" }).map((r) => r.tag);
+      const remainingAnyLatCount = e.query("AnyLat", { intEncoding: "bigint" }).length;
+      const remainingSetTags = e.query("SetKey", { intEncoding: "bigint" }).map((r) => r.tag);
+      const remainingSetLatCount = e.query("SetLat", { intEncoding: "bigint" }).length;
+      assert.deepEqual(remainingAnyTags.sort(), ["i1", "s1", "z"]);
+      assert.equal(remainingAnyLatCount, 3);
+      assert.deepEqual(remainingSetTags, ["subset"]);
+      assert.equal(remainingSetLatCount, 1);
+
+      return JSON.stringify({
+        anyProofs,
+        setProofs,
+        remainingAnyTags,
+        remainingAnyLatCount,
+        remainingSetTags,
+        remainingSetLatCount,
+      });
+    } finally {
+      e.dispose();
+    }
+  }
+
+  const outputs = BACKENDS.map((b) => ({ label: b.label, out: runRoundTrip(b) }));
+  if (outputs.length > 1) {
+    assert.equal(outputs[1].out, outputs[0].out, "JS ESM vs Wasm-GC round-trip proof/retract diff!");
+  }
+});
+
