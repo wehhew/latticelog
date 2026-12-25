@@ -24,6 +24,7 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 | [04. Provenance, JSON & `FromRow`](docs/04-provenance-json-rowview.md) | Step-by-step `explain()` JSON graph (6 node kinds), `ShredSpec` + `Coalesce`, 4-table `load_json_doc`, exact `Int64`, zero-JSON `RowView` | [04. 溯源与 JSON](docs/zh/04-provenance-json-rowview.md) |
 | [05. Industrial Cookbook](docs/05-cookbook.md) | Complete recipes: Enterprise RBAC, CycloneDX SBOM CVE/license audit, microservice failover, SSA + loop bounds | [05. 实战范例](docs/zh/05-cookbook.md) |
 | [06. Architecture & Budgets](docs/06-architecture-and-budgets.md) | Engine internals, tuning the 6 Wasm32 memory/loop limits, and recovering from `aborted` locks | [06. 架构与预算](docs/zh/06-architecture-and-budgets.md) |
+| [07. Ecosystem Overview](docs/07-ecosystem-overview.md) | "One Kernel, Three Shells" map (`datalog/`, Playground, `@latticelog/core`, `latticelog-mcp`), dataflow anatomy & 15-min tour | [07. 生态全景导读](docs/zh/07-ecosystem-overview.md) |
 | [`datalog/lattice/README.md`](datalog/lattice/README.md) | Standalone `wehhew/latticelog/lattice` subpackage guide | [独立格包指南](docs/zh/lattice-reference.md) |
 
 ---

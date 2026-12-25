@@ -27,7 +27,7 @@ Covers standalone MoonBit modules under `tools/`, `playground/`, and `bindings/j
 | `tests/test_playground_build.py`, `tests/test_js_binding.py` | CI contract suites for Playground (`docs-pages.yml`) and `@latticelog/core` (`bindings/js/bridge/`, 4 templates, `js-sdk` / `js-sdk-node22`). |
 | `tests/test_version_sync.py`, `tests/test_doc_codeblocks.py`, `tests/test_pr_governance.py`, `tests/test_measure_wasm_size.py` | Unit tests for version lock, doc-block directives, SOP v2.2 PR governance, and Wasm-GC budget thresholds. |
 | `editors/vscode/` | Static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`), `language-configuration.json`, `package.json`, `README.md`. |
-| `docs/`, `docs/zh/`, `mkdocs.yml` | Bilingual guides (`docs/01-getting-started.md`, `docs/02-dsl-and-lattices.md`, `docs/03-e006-and-diagnostics.md`, `docs/04-provenance-json-rowview.md`, `docs/05-cookbook.md`, `docs/06-architecture-and-budgets.md` + `docs/zh/` mirrors) and MkDocs Material config. |
+| `docs/`, `docs/zh/`, `mkdocs.yml` | Bilingual guides (`docs/01-getting-started.md`, `docs/02-dsl-and-lattices.md`, `docs/03-e006-and-diagnostics.md`, `docs/04-provenance-json-rowview.md`, `docs/05-cookbook.md`, `docs/06-architecture-and-budgets.md`, `docs/07-ecosystem-overview.md` + `docs/zh/` mirrors) and MkDocs Material config. |
 | `.githooks/pre-push`, `.github/workflows/` | Local pre-push hook and GitHub Actions workflows (`ci.yml`, `docs-pages.yml`, `verify-mutations.yml`, `cursor-agent-grok.yml`). |
 
 ## 2. Core Workflows & Architecture
