@@ -1,10 +1,10 @@
-name = "wehhew/latticelog_js_ffi"
+name = "wehhew/latticelog_js_bridge"
 
 version = "0.2.2"
 
 license = "Apache-2.0"
 
-description = "Zero-dependency handle-table JS ESM & Wasm-GC FFI bridge for @latticelog/core."
+description = "Zero-dependency MoonBit JS ESM and Wasm-GC foreign_library bridge for @latticelog/core."
 
 import {
   "wehhew/latticelog@0.2.2",

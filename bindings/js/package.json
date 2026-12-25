@@ -1,60 +1,65 @@
 {
   "name": "@latticelog/core",
   "version": "0.2.2",
-  "description": "Zero-runtime-dependency Lattice Datalog engine with monotone fixed-point evaluation, static E006 loop-safety, and Why-Provenance DAGs (JS ESM + optional Wasm-GC).",
+  "description": "Zero-dependency Lattice Datalog engine with monotone fixed-point evaluation, static E006 loop-safety checking, and Why-Provenance Proof DAGs for Node.js, Edge Workers, and Browsers.",
   "license": "Apache-2.0",
-  "type": "module",
-  "sideEffects": false,
-  "engines": {
-    "node": ">=18.0.0"
-  },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./wasm": {
-      "types": "./dist/wasm.d.ts",
-      "import": "./dist/wasm.js"
-    },
-    "./shred": {
-      "types": "./dist/shred.d.ts",
-      "import": "./dist/shred.js"
-    },
-    "./latticelog_core.wasm": "./dist/latticelog_core.wasm",
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "dist/",
-    "README.md",
-    "LICENSE"
-  ],
-  "keywords": [
-    "datalog",
-    "lattice",
-    "static-analysis",
-    "provenance",
-    "policy-engine",
-    "sbom",
-    "rbac",
-    "wasm-gc",
-    "moonbit",
-    "zero-dependencies"
-  ],
+  "author": "wehhew",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wehhew/latticelog.git",
+    "url": "git+https://github.com/wehhew/latticelog.git",
     "directory": "bindings/js"
   },
   "homepage": "https://wehhew.github.io/latticelog/",
   "bugs": {
     "url": "https://github.com/wehhew/latticelog/issues"
   },
+  "keywords": [
+    "datalog",
+    "lattice",
+    "static-analysis",
+    "provenance",
+    "sbom",
+    "rbac",
+    "policy-engine",
+    "wasm-gc",
+    "moonbit"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": ["./dist/index.js"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./proof": {
+      "types": "./dist/proof.d.ts",
+      "import": "./dist/proof.js",
+      "default": "./dist/proof.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "workerd": "./dist/wasm-browser.js",
+      "browser": "./dist/wasm-browser.js",
+      "node": "./dist/wasm-node.js",
+      "import": "./dist/wasm-browser.js",
+      "default": "./dist/wasm-browser.js"
+    },
+    "./latticelog.wasm": "./dist/latticelog_core.wasm"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "node ../../scripts/build_js_pkg.mjs",
-    "test": "node ../../scripts/build_js_pkg.mjs --test"
+    "build": "node ../../scripts/build_npm_core.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {},
   "devDependencies": {

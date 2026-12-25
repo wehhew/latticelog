@@ -11,18 +11,18 @@ Covers standalone MoonBit modules under `tools/`, `playground/`, and `bindings/j
 | `tools/analysis_kit/` (`templates.mbt`, `analysis_wbtest.mbt`) | Standalone static-analysis rule templates (taint `SetUnion`, constant propagation `Flat<Int>`, bounded loop `Interval` with narrowing). |
 | `tools/codegen/` (`codegen.mbt`, `codegen_wbtest.mbt`) | Deterministic MoonBit `FromRow` struct and typed engine-wrapper generator consuming `@latticelog.validate_program_with`. |
 | `playground/` (`bridge.mbt`, `web/`) | Standalone browser Offline SBOM Auditor & Lattice Datalog Playground (`wehhew/latticelog_playground`, Wasm-GC + JS ESM `foreign_library`, zero CDN deps). |
-| `bindings/js/` (`ffi/`, `src/`, `examples/`, `tests/`) | Standalone zero-runtime-dep npm package `@latticelog/core` (`wehhew/latticelog_js_ffi` 19-fn handle-table FFI + sync JS ESM, optional Wasm-GC, typed `ShredSpec`, 3 runnable examples). |
+| `bindings/js/` (`bridge/`, `src/`, `test/`, `templates/`) | Standalone zero-runtime-dep npm package `@latticelog/core` (`wehhew/latticelog_js_bridge` 21-export handle-table bridge + sync JS ESM, `/proof`, tree-shakable `/wasm` SDK, and 4 production templates). |
 | `scripts/build_playground.mjs` | Builds `playground/` Wasm-GC + JS ESM release targets, minifies JS via pinned `esbuild@0.28.2`, reports raw/gzip-9 sizes, and runs `--smoke` / `--require-wasm` parity checks. |
-| `scripts/build_js_pkg.mjs` | Checks/builds `bindings/js/ffi/` (JS ESM + Wasm-GC), bundles via `esbuild@0.28.2`, emits strict `.d.ts` via `typescript@5.9.3`, and runs `--test` (dual-backend `node:test`, 3 examples, `npm pack` purity, isolated `nodenext`/`bundler` `tsc`). |
+| `scripts/build_npm_core.mjs` | Checks/builds `bindings/js/bridge/` (JS ESM + Wasm-GC), bundles via `esbuild@0.28.2` `--splitting`, emits pure `ES2022` `.d.ts` via `typescript@5.9.3`, and runs `--test`, `--templates`, and `--verify-pack` (`publint`, `attw`, isolated `tsc`, esbuild/Vite/Webpack tree-shaking). |
 | `scripts/ci_self_audit.py` | Fact extractor (`FILE_LAYER_RANKS`, manifest/import/symbol/doc-link scanner) driving `run_ci_audit.mjs`. |
 | `scripts/run_ci_audit.mjs` | Node ESM runner invoking compiled `tools/ci_audit` `run_ci_audit`. |
-| `scripts/check_repo_hygiene.py` | Enforces UTF-8 without BOM, Unix LF (`\n`), and zero stray artifacts (including `playground/web/dist/*`, `bindings/js/dist/*`, `bindings/js/node_modules/*`) across tracked files. |
+| `scripts/check_repo_hygiene.py` | Enforces UTF-8 without BOM, Unix LF (`\n`), and zero stray artifacts (including `playground/web/dist/*`, `bindings/js/dist/*`, `node_modules/*`, `*.tgz`, `*.tsbuildinfo`) across tracked files. |
 | `scripts/prepare_docs_site.py` | Stages bilingual docs and `.mbti` reference pages into `_build/docs_src` for `mkdocs build --strict`. |
 | `scripts/measure_wasm_size.py` | Reproducible `--release --strip` `.wasm` raw + deterministic gzip-9 size probe (`probe_with_typed` & `probe_no_i64_fromjson`). |
 | `scripts/lattice_diff.py`, `scripts/souffle_diff.py`, `scripts/run_latticelog_eval.mjs` | Pure-Python heterogeneous lattice/Proof-DAG verifier, 64-bit Souffle cross-engine harness, and Node runner. |
 | `scripts/verify_mutations.py` | Clean-worktree directed semantic mutation verifier with isolated `--target-dir` and byte-exact restoration. |
 | `tests/test_playground_build.py` | Verifies `docs-pages.yml` Node 24 / `esbuild@0.28.2` / PR concurrency / post-MkDocs copy ordering, hygiene dist guard, and absolute Playground URLs. |
-| `tests/test_js_binding.py` | Verifies `bindings/js/` workspace isolation, zero runtime dependencies, `package.json` `exports` ordering (`types` before `import`), version sync, hygiene guards, and `verify-js-binding` in `ci.yml`. |
+| `tests/test_js_binding.py` | Verifies `bindings/js/bridge/` workspace isolation, zero runtime deps, `package.json` `exports` ordering, 4 templates, version sync, hygiene guards, and `js-sdk` / `js-sdk-node22` in `ci.yml`. |
 | `editors/vscode/` | Static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`), `language-configuration.json`, `package.json`, `README.md`. |
 | `docs/`, `docs/zh/`, `mkdocs.yml` | Bilingual user guides (`01`–`06` + Chinese reference mirrors) and MkDocs Material site config. |
 | `.githooks/pre-push`, `.github/workflows/` | Local pre-push hook and GitHub Actions workflows (`ci.yml`, `docs-pages.yml`, `verify-mutations.yml`, `cursor-agent-grok.yml`). |
@@ -67,12 +67,13 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
 ### Bilingual MkDocs Assembly & GitHub Actions Workflows
 
 - **`scripts/prepare_docs_site.py` + `mkdocs.yml`**: stages `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `docs/*.md`, `docs/zh/*.md`, `datalog/README.md`, `datalog/lattice/README.md`, and wrapped `.mbti` snapshots into `_build/docs_src/` (gitignored), rewriting GitHub package README URLs to local site links for `mkdocs build --strict`.
-- **`.github/workflows/ci.yml`** (8 jobs; `tools/analysis_kit` and `tools/codegen` are standalone and run locally rather than in `ci.yml`):
+- **`.github/workflows/ci.yml`** (9 jobs; `tools/analysis_kit` and `tools/codegen` are standalone and run locally rather than in `ci.yml`):
   - `verify-linux` / `verify-windows`: strict `moon check --package-path ... --deny-warn` (`datalog/lattice`, `datalog`, `test`), `moon -C datalog package --list`, sequential 4-target `moon test` (`wasm-gc`, `wasm`, `js`, `native`), plus `wasm-gc`/`wasm` `--release` builds on Linux.
   - `lint-and-hygiene`: `scripts/check_repo_hygiene.py`, installs `pyyaml`, and runs all `tests/test_*.py` suites via `unittest discover`.
   - `self-audit-dogfood`: builds/tests `tools/ci_audit` and runs `scripts/ci_self_audit.py`.
   - `lattice-diff` / `souffle-diff`: builds/tests `tools/souffle_diff`, runs `scripts/lattice_diff.py` and real 64-bit Souffle `scripts/souffle_diff.py`.
-  - `verify-js-binding`: Node 24 + MoonBit + pinned `esbuild@0.28.2` & `typescript@5.9.3`, running `node scripts/build_js_pkg.mjs --test --require-wasm` (dual-backend parity tests, 3 examples, `npm pack` purity, isolated `nodenext`/`bundler` `tsc`).
+  - `js-sdk`: Node 24 + MoonBit + pinned `esbuild@0.28.2`, `typescript@5.9.3`, `publint`, `attw`, `vite`, `webpack`, running `node scripts/build_npm_core.mjs --test --require-wasm --templates --verify-pack`.
+  - `js-sdk-node22`: Node 22 + MoonBit verifying `supportsWasmRuntime() === false` graceful fallback, JS ESM tests, and sync `createRequire`.
   - `prove-pilot`: `workflow_dispatch`-only (`continue-on-error: true`) pilot for `datalog/lattice/laws.mbtp`.
 - **Other workflows**:
   - `.github/workflows/docs-pages.yml`: runs MoonBit + Node 24 + pinned `esbuild@0.28.2` (`moon -C playground check --deny-warn`, `node scripts/build_playground.mjs --smoke --require-wasm`), builds MkDocs (`mkdocs build --strict`), then copies `playground/web/` into `_build/site/playground/` before uploading the Pages artifact (PRs use `pages-pr-<number>` concurrency so PR builds never block `main` deploys).
@@ -80,8 +81,8 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
 
 ## 3. Hard Invariants & Subtle Pitfalls
 
-- **Standalone `tools/*`, `playground/`, & `bindings/js/` isolation**: every `tools/*` module, `playground/`, and `bindings/js/ffi/` maintains its own `moon.mod`, `moon.work`, and `moon.pkg` outside root `moon.work` so dev/CI/browser/npm dependencies never pollute `datalog/moon.mod` or `moon -C datalog package --list`; `playground/web/dist/`, `bindings/js/dist/`, and `bindings/js/node_modules/` are gitignored and blocked by `scripts/check_repo_hygiene.py`.
-- **Playground link discipline**: `playground/web/` is copied into `_build/site/playground/` AFTER `mkdocs build --strict`, so all Markdown files and `mkdocs.yml` MUST use absolute HTTPS GitHub Pages URLs (`wehhew.github.io/latticelog/playground/`), never relative `playground/` links.
+- **Standalone `tools/*`, `playground/`, & `bindings/js/` isolation**: every `tools/*` module, `playground/`, and `bindings/js/bridge/` maintains its own `moon.mod`, `moon.work`, and `moon.pkg` outside root `moon.work` so dev/CI/browser/npm dependencies never pollute `datalog/moon.mod` or `moon -C datalog package --list`; `playground/web/dist/`, `bindings/js/dist/`, `node_modules/`, `*.tgz`, and `*.tsbuildinfo` are gitignored and blocked by `scripts/check_repo_hygiene.py`.
+- **Playground & JS link discipline**: `playground/web/` is copied into `_build/site/playground/` AFTER `mkdocs build --strict`, and `bindings/js/` stays outside `_build/docs_src/`, so all root Markdown files and `mkdocs.yml` MUST use absolute HTTPS URLs for Playground and `bindings/js/` links.
 - **Never place extra `.md` files in `docs/` or `datalog/`**: untracked/unlisted docs under `docs/` trigger blocking `OrphanDoc` and `BilingualDrift`; any file under `datalog/` leaks into the `mooncakes.io` release archive.
 - **VS Code grammar parity (`tests/test_vscode_grammar.py`)**: `editors/vscode/syntaxes/latticelog.tmLanguage.json` must list every builtin returned by `all_builtin_fn_names()` (`datalog/builtins.mbt`), sorted longest-first so shorter prefixes (e.g., `iv`) never shadow longer names (`iv_meet`).
 - **Local pre-push hook (`.githooks/pre-push`)**: opt-in local branch-protection hook (`git config core.hooksPath .githooks`, see `CONTRIBUTING.md`) blocking direct pushes, force-pushes, and deletions targeting `refs/heads/main` or `refs/heads/dev`.
@@ -89,7 +90,7 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
 ## 4. Cross-Module Coupling
 
 - Adding or renaming any production `datalog/*.mbt` file MUST update `FILE_LAYER_RANKS` in `scripts/ci_self_audit.py`.
-- Bumping `wehhew/latticelog` version MUST synchronize `playground/moon.mod`, `bindings/js/ffi/moon.mod`, `bindings/js/package.json`, `bindings/js/src/index.ts`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_js_pkg.mjs`.
+- Bumping `wehhew/latticelog` version MUST synchronize `playground/moon.mod`, `bindings/js/bridge/moon.mod`, `bindings/js/package.json`, `bindings/js/src/index.ts`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs`.
 - Editing `datalog/README.md`, `datalog/lattice/README.md`, `docs/`, `docs/zh/`, or `mkdocs.yml` requires running both `python3 scripts/ci_self_audit.py` and `python3 scripts/prepare_docs_site.py`.
 - `tools/ci_audit` and `tools/souffle_diff` compile to JS ESM (`"format": "esm"`); rebuild with `moon -C tools/<name> build --target js` after editing `datalog/` before running `ci_self_audit.py` or `lattice_diff.py`.
 
@@ -100,7 +101,7 @@ python3 scripts/check_repo_hygiene.py
 moon -C datalog package --list
 moon -C playground check --target wasm-gc --deny-warn && moon -C playground check --target js --deny-warn
 node scripts/build_playground.mjs --smoke
-node scripts/build_js_pkg.mjs --test
+node scripts/build_npm_core.mjs --test --require-wasm --templates --verify-pack
 moon -C tools/ci_audit build --target js && moon -C tools/ci_audit test --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/analysis_kit test --target wasm-gc && moon -C tools/codegen test --target wasm-gc

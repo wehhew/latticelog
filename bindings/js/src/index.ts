@@ -1,89 +1,76 @@
-import * as jsFfi from '#latticelog-ffi-js';
-import { CoreLatticeEngine, validateProgramWithRuntime } from './engine.js';
-import type { EngineConfig, PlanSummary } from './types.js';
+import * as rawJsBridge from "./bridge-js.js";
+import { createBridgeAdapter } from "./bridge-types.js";
+import {
+  DatalogError,
+  Engine,
+  registerDefaultBridge,
+  validateProgramWithBridge,
+  versionWithBridge,
+} from "./engine.js";
+import type { PlanSummary } from "./types.js";
 
-/** Underlying `wehhew/latticelog` core version (`0.2.2`). */
-export const VERSION: string = '0.2.2';
+const jsBridge = createBridgeAdapter(rawJsBridge, "js");
+registerDefaultBridge(jsBridge);
 
-let pendingForkHandle: number | undefined;
+/** Package version string synchronized with `wehhew/latticelog`. */
+export const VERSION: string = "0.2.2";
 
-/**
- * Synchronous, zero-dependency Lattice Datalog engine backed by the compiled
- * pure-JS ESM kernel. Works identically in Node.js, Bun, Deno, Cloudflare Workers,
- * and every modern browser without async initialization.
- */
-export class LatticeEngine extends CoreLatticeEngine {
-  constructor(config?: EngineConfig) {
-    if (pendingForkHandle !== undefined) {
-      const h = pendingForkHandle;
-      pendingForkHandle = undefined;
-      super(jsFfi, 'js', undefined, h);
-    } else {
-      super(jsFfi, 'js', config);
-    }
-  }
-
-  /** Deep-clones this engine for isolated counterfactual What-If evaluation. */
-  override fork(): LatticeEngine {
-    pendingForkHandle = this._forkRawHandle();
-    try {
-      return new LatticeEngine();
-    } finally {
-      pendingForkHandle = undefined;
-    }
-  }
+/** Returns the underlying `wehhew/latticelog` core engine version string. */
+export function version(): string {
+  return versionWithBridge(jsBridge);
 }
 
-/**
- * Statically validates a Datalog program (syntax, types, stratification, and
- * E006 loop-safety) and returns its compiled `PlanSummary`.
- */
-export function validateProgram(dsl: string): PlanSummary {
-  return validateProgramWithRuntime(jsFfi, dsl);
+/** Statically lexes, parses, typechecks, and E006-validates a Lattice Datalog program. */
+export function validateProgram(src: string): PlanSummary {
+  return validateProgramWithBridge(jsBridge, src);
 }
 
-/** Returns the number of live engine handles held by the default JS ESM backend. */
-export function activeHandles(): number {
-  return jsFfi.abi_active_handles();
-}
-
-export { LatticeError } from './types.js';
+export { DatalogError, Engine };
+export {
+  custom,
+  float,
+  int,
+  interval,
+  intervalEmpty,
+  isCustomValue,
+  isFloatValue,
+  isIntervalValue,
+  isTopValue,
+  isValSet,
+  top,
+  valSet,
+} from "./values.js";
 export type {
-  AggProofSummary,
-  BackendKind,
-  ColSchema,
   CustomValue,
-  EdbFactProofNode,
+  DatalogValue,
+  FloatValue,
+  IntervalValue,
+  TopValue,
+  ValSet,
+} from "./values.js";
+export { shredExpr, shredRule, shredSpec, shredStep } from "./shred.js";
+export type {
+  ColType,
   EngineConfig,
   ErrorKind,
-  FfiRuntime,
-  IntervalValue,
-  JsonIntEncoding,
+  ErrorKindName,
+  IntEncoding,
   KeyOptions,
-  LatticeErrorPayload,
-  LatticeJoinProofNode,
-  LatticeSchema,
-  LoadDocOptions,
-  LoadRowsOptions,
-  NarrowedProofNode,
-  NegatedAbsenceProofNode,
+  LatticeKind,
+  LoadJsonDocOptions,
+  LoadJsonRowsOptions,
   PlanSummary,
+  ProofAggregate,
   ProofDag,
+  ProofHead,
   ProofNode,
-  ProofValue,
   QueryOptions,
   RelSchema,
-  RuleDerivationProofNode,
   RunStats,
-  Span,
-  StratumPlan,
-  TopValue,
-  WidenedProofNode,
-} from './types.js';
-export type {
-  ShredConstValue,
   ShredExpr,
   ShredRule,
   ShredSpec,
   ShredStep,
-} from './shred.js';
+  Span,
+  StratumPlan,
+} from "./types.js";

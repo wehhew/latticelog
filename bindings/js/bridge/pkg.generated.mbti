@@ -1,0 +1,53 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "wehhew/latticelog_js_bridge"
+
+// Values
+pub fn ll_engine_add_fact(Int32, String, String) -> String
+
+pub fn ll_engine_add_facts(Int32, String, String) -> String
+
+pub fn ll_engine_clear_derived(Int32) -> String
+
+pub fn ll_engine_dispose(Int32) -> Unit
+
+pub fn ll_engine_explain(Int32, String, String, Bool) -> String
+
+pub fn ll_engine_explain_plan(Int32) -> String
+
+pub fn ll_engine_fork(Int32) -> String
+
+pub fn ll_engine_is_aborted(Int32) -> String
+
+pub fn ll_engine_load_json_doc(Int32, String, String, Int32) -> String
+
+pub fn ll_engine_load_json_rows(Int32, String, String, Bool) -> String
+
+pub fn ll_engine_load_json_shred(Int32, String, String) -> String
+
+pub fn ll_engine_load_program(Int32, String) -> String
+
+pub fn ll_engine_new(String) -> String
+
+pub fn ll_engine_query(Int32, String, String, String) -> String
+
+pub fn ll_engine_reset(Int32) -> String
+
+pub fn ll_engine_retract(Int32, String, String) -> String
+
+pub fn ll_engine_retract_key(Int32, String, String, Bool) -> String
+
+pub fn ll_engine_run(Int32) -> String
+
+pub fn ll_engine_stats(Int32) -> String
+
+pub fn ll_validate_program(String) -> String
+
+pub fn ll_version() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

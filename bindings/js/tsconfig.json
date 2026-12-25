@@ -1,17 +1,31 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "lib": ["ES2022", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": [],
     "strict": true,
-    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false,
     "declaration": true,
     "emitDeclarationOnly": true,
-    "stripInternal": true,
     "outDir": "./dist",
     "rootDir": "./src",
-    "skipLibCheck": true
+    "skipLibCheck": false,
+    "isolatedModules": true,
+    "noEmitOnError": true
   },
-  "include": ["src/**/*.ts"]
+  "include": [
+    "src/index.ts",
+    "src/proof.ts",
+    "src/wasm.ts",
+    "src/engine.ts",
+    "src/errors.ts",
+    "src/values.ts",
+    "src/shred.ts",
+    "src/types.ts",
+    "src/bridge-types.ts",
+    "src/wasm-shared.ts",
+    "src/bridge-js.d.ts"
+  ]
 }
