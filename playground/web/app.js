@@ -375,6 +375,11 @@ function applyLanguage(lang, { persist = false } = {}) {
   const docsLink = $('link-docs');
   docsLink.href = DOCS_URL[state.lang] || DOCS_URL.en;
   docsLink.textContent = d.navDocs;
+  const npmLink = $('link-npm');
+  if (npmLink) {
+    npmLink.textContent = d.navNpm;
+    npmLink.title = d.navNpmTitle;
+  }
   $('link-github').textContent = d.navGithub;
   $('link-mcp').textContent = d.navMcp;
 
