@@ -1,6 +1,6 @@
 {
   "name": "@latticelog/core",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Zero-dependency Lattice Datalog engine with monotone fixed-point evaluation, static E006 loop-safety checking, and Why-Provenance Proof DAGs for Node.js, Edge Workers, and Browsers.",
   "license": "Apache-2.0",
   "author": "wehhew",

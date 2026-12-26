@@ -77,13 +77,22 @@ class JsBindingContractTests(unittest.TestCase):
         self.assertIn(f'"wehhew/latticelog@{core_ver}"', bridge_mod)
 
         pkg = json.loads((JS_DIR / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], core_ver)
+        js_ver = pkg["version"]
+        m_core_sv = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", core_ver)
+        m_js_sv = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", js_ver)
+        self.assertIsNotNone(m_core_sv)
+        self.assertIsNotNone(m_js_sv)
+        assert m_core_sv is not None and m_js_sv is not None
+        self.assertEqual(int(m_js_sv.group(1)), int(m_core_sv.group(1)))
+        self.assertEqual(int(m_js_sv.group(2)), int(m_core_sv.group(2)))
+        self.assertGreaterEqual(int(m_js_sv.group(3)), int(m_core_sv.group(3)))
 
         index_ts = (JS_DIR / "src" / "index.ts").read_text(encoding="utf-8")
-        self.assertIn(f'VERSION: string = "{core_ver}"', index_ts)
+        self.assertIn(f'VERSION: string = "{js_ver}"', index_ts)
 
         build_mjs = (REPO_ROOT / "scripts" / "build_npm_core.mjs").read_text(encoding="utf-8")
         self.assertIn(f'EXPECTED_VERSION = "{core_ver}"', build_mjs)
+        self.assertIn(f'EXPECTED_PACKAGE_VERSION = "{js_ver}"', build_mjs)
 
     def test_package_json_zero_runtime_deps_exports_and_templates(self) -> None:
         pkg = json.loads((JS_DIR / "package.json").read_text(encoding="utf-8"))

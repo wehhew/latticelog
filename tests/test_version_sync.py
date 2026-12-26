@@ -20,7 +20,8 @@ def _write_lf(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8", newline="\n")
 
 
-def _build_fixture_repo(root: Path, ver: str = "0.2.2") -> None:
+def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = None) -> None:
+    pkg_ver = ver if js_ver is None else js_ver
     _write_lf(root / "datalog" / "moon.mod", f'name = "wehhew/latticelog"\nversion = "{ver}"\n')
     for mod_rel in (
         "playground/moon.mod",
@@ -36,11 +37,11 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2") -> None:
         )
     _write_lf(
         root / "bindings/js/package.json",
-        json.dumps({"name": "@latticelog/core", "version": ver}, indent=2) + "\n",
+        json.dumps({"name": "@latticelog/core", "version": pkg_ver}, indent=2) + "\n",
     )
     _write_lf(
         root / "bindings/js/src/index.ts",
-        f'export const VERSION: string = "{ver}";\n',
+        f'export const VERSION: string = "{pkg_ver}";\n',
     )
     _write_lf(
         root / "scripts/build_playground.mjs",
@@ -48,16 +49,27 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2") -> None:
     )
     _write_lf(
         root / "scripts/build_npm_core.mjs",
-        f'export const EXPECTED_VERSION = "{ver}";\n',
+        f'export const EXPECTED_VERSION = "{ver}";\nexport const EXPECTED_PACKAGE_VERSION = "{pkg_ver}";\n',
     )
 
 
 class VersionSyncTests(unittest.TestCase):
     def test_real_repo_passes(self) -> None:
         expected, errors = check_version_sync.check_version_sync(REPO_ROOT)
-        self.assertIsNotNone(expected)
+        self.assertEqual(expected, "0.2.2")
         self.assertEqual(errors, [])
         self.assertEqual(check_version_sync.main(["--repo-root", str(REPO_ROOT)]), 0)
+
+    def test_equal_and_decoupled_patch_versions_pass(self) -> None:
+        for js_ver in ("0.2.2", "0.2.3", "0.2.10"):
+            with self.subTest(js_ver=js_ver):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _build_fixture_repo(root, ver="0.2.2", js_ver=js_ver)
+                    expected, errors = check_version_sync.check_version_sync(root)
+                    self.assertEqual(expected, "0.2.2")
+                    self.assertEqual(errors, [])
+                    self.assertEqual(check_version_sync.main(["--repo-root", str(root)]), 0)
 
     def test_tampering_each_target_triggers_nonzero_and_exact_path(self) -> None:
         tamper_cases = [
@@ -70,16 +82,29 @@ class VersionSyncTests(unittest.TestCase):
                 "bindings/js/bridge/moon.mod",
                 lambda s: s.replace('version = "0.2.2"', 'version = "0.9.9"'),
             ),
-            ("bindings/js/package.json", lambda s: s.replace('"0.2.2"', '"0.2.3"')),
-            ("bindings/js/src/index.ts", lambda s: s.replace('"0.2.2"', '"0.2.0"')),
+            ("bindings/js/package.json", lambda s: s.replace('"0.2.3"', '"0.2.4"')),
+            ("bindings/js/src/index.ts", lambda s: s.replace('"0.2.3"', '"0.2.2"')),
             ("scripts/build_playground.mjs", lambda s: s.replace("'0.2.2'", "'0.2.1'")),
-            ("scripts/build_npm_core.mjs", lambda s: s.replace('"0.2.2"', '"0.2.1"')),
+            (
+                "scripts/build_npm_core.mjs",
+                lambda s: s.replace('EXPECTED_VERSION = "0.2.2"', 'EXPECTED_VERSION = "0.2.1"'),
+            ),
+            (
+                "scripts/build_npm_core.mjs",
+                lambda s: s.replace(
+                    'EXPECTED_PACKAGE_VERSION = "0.2.3"', 'EXPECTED_PACKAGE_VERSION = "0.2.4"'
+                ),
+            ),
+            (
+                "scripts/build_npm_core.mjs",
+                lambda s: s.replace('export const EXPECTED_PACKAGE_VERSION = "0.2.3";\n', ""),
+            ),
         ]
         for rel, mutator in tamper_cases:
             with self.subTest(target=rel):
                 with tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
-                    _build_fixture_repo(root)
+                    _build_fixture_repo(root, ver="0.2.2", js_ver="0.2.3")
                     target = root / rel
                     target.write_text(
                         mutator(target.read_text(encoding="utf-8")),
@@ -91,6 +116,90 @@ class VersionSyncTests(unittest.TestCase):
                     self.assertTrue(
                         any(rel in e for e in errors),
                         f"expected exact path {rel} in errors: {errors}",
+                    )
+                    self.assertEqual(check_version_sync.main(["--repo-root", str(root)]), 1)
+
+    def test_incompatible_or_non_strict_js_semver_rejected_even_when_aligned(self) -> None:
+        bad_js_versions = [
+            ("0.2.1", "semver-compat"),
+            ("0.3.0", "semver-compat"),
+            ("1.2.2", "semver-compat"),
+            ("0.2.3-rc1", "invalid-semver"),
+            ("0.2.3+meta", "invalid-semver"),
+            ("v0.2.3", "invalid-semver"),
+            ("0.2", "invalid-semver"),
+            ("0.2.03", "invalid-semver"),
+            ("00.2.3", "invalid-semver"),
+            ("０.２.３", "invalid-semver"),
+        ]
+        for bad_ver, expected_tag in bad_js_versions:
+            with self.subTest(js_ver=bad_ver):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _build_fixture_repo(root, ver="0.2.2", js_ver=bad_ver)
+                    _, errors = check_version_sync.check_version_sync(root)
+                    self.assertTrue(errors, f"expected rejection for js_ver={bad_ver!r}")
+                    self.assertTrue(
+                        any(expected_tag in e for e in errors),
+                        f"expected {expected_tag} in errors for {bad_ver!r}: {errors}",
+                    )
+                    self.assertEqual(check_version_sync.main(["--repo-root", str(root)]), 1)
+
+    def test_non_object_package_json_and_leading_zero_core_and_comment_shadow_rejected(
+        self,
+    ) -> None:
+        for raw_json in ("[]\n", "null\n", '"0.2.3"\n'):
+            with self.subTest(raw_json=raw_json.strip()):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _build_fixture_repo(root, ver="0.2.2", js_ver="0.2.3")
+                    _write_lf(root / "bindings/js/package.json", raw_json)
+                    _, errors = check_version_sync.check_version_sync(root)
+                    self.assertTrue(
+                        any("invalid-json" in e and "bindings/js/package.json" in e for e in errors),
+                        f"expected invalid-json error for {raw_json!r}, got {errors}",
+                    )
+                    self.assertEqual(check_version_sync.main(["--repo-root", str(root)]), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_fixture_repo(root, ver="0.2.02", js_ver="0.2.03")
+            _, errors = check_version_sync.check_version_sync(root)
+            self.assertTrue(
+                any("invalid-semver" in e and "datalog/moon.mod" in e for e in errors),
+                f"expected invalid-semver on leading-zero core version, got {errors}",
+            )
+            self.assertEqual(check_version_sync.main(["--repo-root", str(root)]), 1)
+
+        comment_shadow_cases = [
+            (
+                "scripts/build_npm_core.mjs",
+                '// EXPECTED_PACKAGE_VERSION = "0.2.3"\n'
+                'export const EXPECTED_VERSION = "0.2.2";\n'
+                'export const EXPECTED_PACKAGE_VERSION = "0.2.9";\n',
+            ),
+            (
+                "scripts/build_npm_core.mjs",
+                '// EXPECTED_VERSION = "0.2.2"\n'
+                'export const EXPECTED_VERSION = "0.2.9";\n'
+                'export const EXPECTED_PACKAGE_VERSION = "0.2.3";\n',
+            ),
+            (
+                "bindings/js/src/index.ts",
+                '// export const VERSION = "0.2.3";\n'
+                'export const VERSION: string = "0.2.9";\n',
+            ),
+        ]
+        for rel, content in comment_shadow_cases:
+            with self.subTest(comment_shadow=rel):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _build_fixture_repo(root, ver="0.2.2", js_ver="0.2.3")
+                    _write_lf(root / rel, content)
+                    _, errors = check_version_sync.check_version_sync(root)
+                    self.assertTrue(
+                        any(rel in e for e in errors),
+                        f"comment line shadowed real mismatch in {rel}: {errors}",
                     )
                     self.assertEqual(check_version_sync.main(["--repo-root", str(root)]), 1)
 

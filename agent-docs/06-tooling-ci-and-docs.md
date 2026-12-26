@@ -17,7 +17,7 @@ Covers standalone MoonBit modules under `tools/`, `playground/`, and `bindings/j
 | `scripts/ci_self_audit.py` | Fact extractor (`FILE_LAYER_RANKS`, manifest/import/symbol/doc-link scanner) driving `run_ci_audit.mjs`. |
 | `scripts/run_ci_audit.mjs` | Node ESM runner invoking compiled `tools/ci_audit` `run_ci_audit`. |
 | `scripts/check_repo_hygiene.py` | Enforces UTF-8 without BOM, Unix LF (`\n`), and zero stray artifacts (including `playground/web/dist/*`, `bindings/js/dist/*`, `node_modules/*`, `*.tgz`, `*.tsbuildinfo`) across tracked files. |
-| `scripts/check_version_sync.py` | Locks `playground/`, `tools/*`, `bindings/js/`, and build scripts to `datalog/moon.mod` version. |
+| `scripts/check_version_sync.py` | Locks all MoonBit modules & `EXPECTED_VERSION` to `datalog/moon.mod`, and enforces 3-way equality + compatible SemVer patch bound (`js_patch >= core_patch`) for `@latticelog/core` (`package.json`, `index.ts` `VERSION`, `EXPECTED_PACKAGE_VERSION`). |
 | `scripts/check_doc_codeblocks.py` | Live-validates all Markdown `datalog`/`dl` blocks via built `@latticelog/core` `validateProgram()` (`expect-error`, `skip`). |
 | `scripts/check_pr_governance.py` | SOP v2.2 Risk Tier (`0`/`1`/`2`) classifier and PR contract docs-drift hard gate + non-blocking soft reminder. |
 | `scripts/prepare_docs_site.py` | Stages bilingual docs and `.mbti` reference pages into `_build/docs_src` for `mkdocs build --strict`. |
@@ -95,7 +95,8 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
 ## 4. Cross-Module Coupling
 
 - Adding or renaming any production `datalog/*.mbt` file MUST update `FILE_LAYER_RANKS` in `scripts/ci_self_audit.py`.
-- Bumping `wehhew/latticelog` version MUST synchronize `playground/moon.mod`, `bindings/js/bridge/moon.mod`, `bindings/js/package.json`, `bindings/js/src/index.ts`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs` (enforced by `scripts/check_version_sync.py`).
+- Bumping `wehhew/latticelog` or `@latticelog/core` version MUST keep all MoonBit `moon.mod` files (`playground/`, `bindings/js/bridge/`, `tools/*/`) and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs` aligned to `datalog/moon.mod`, while keeping `bindings/js/package.json` `version`, `bindings/js/src/index.ts` `VERSION`, and `scripts/build_npm_core.mjs` `EXPECTED_PACKAGE_VERSION` 3-way equal with matching `major.minor` and `js_patch >= core_patch` (enforced by `scripts/check_version_sync.py`).
+- Changing `ProofNode` / `ProofAggregate` JSON fields in `datalog/provenance.mbt` MUST update `bindings/js/src/types.ts`, `bindings/js/src/proof.ts`, `bindings/js/test/core.test.mjs`, and isolated `tsc` checks in `scripts/build_npm_core.mjs`.
 - Editing `datalog/README.md`, `datalog/lattice/README.md`, `docs/`, `docs/zh/`, or `mkdocs.yml` requires running both `python3 scripts/ci_self_audit.py` and `python3 scripts/prepare_docs_site.py`.
 - `tools/ci_audit` and `tools/souffle_diff` compile to JS ESM (`"format": "esm"`); rebuild with `moon -C tools/<name> build --target js` after editing `datalog/` before running `ci_self_audit.py` or `lattice_diff.py`.
 

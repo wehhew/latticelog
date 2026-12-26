@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 
 export const EXPECTED_VERSION = "0.2.2";
+export const EXPECTED_PACKAGE_VERSION = "0.2.3";
 const ESBUILD_VERSION = "0.28.2";
 const TSC_VERSION = "5.9.3";
 
@@ -238,8 +239,10 @@ async function runSmoke(requireWasm) {
   const wasmMod = await import(wasmUrl);
   const proofMod = await import(proofUrl);
 
-  if (core.VERSION !== EXPECTED_VERSION) {
-    throw new Error(`VERSION mismatch: ${core.VERSION} !== ${EXPECTED_VERSION}`);
+  if (core.VERSION !== EXPECTED_PACKAGE_VERSION) {
+    throw new Error(
+      `VERSION mismatch: ${core.VERSION} !== ${EXPECTED_PACKAGE_VERSION}`,
+    );
   }
   if (core.version() !== EXPECTED_VERSION) {
     throw new Error(`JS version() mismatch: ${core.version()} !== ${EXPECTED_VERSION}`);
@@ -248,10 +251,17 @@ async function runSmoke(requireWasm) {
   // Verify synchronous createRequire loading (Node >= 20.19, zero top-level await)
   const req = createRequire(import.meta.url);
   const syncCore = req(path.join(DIST_DIR, "index.js"));
+  if (syncCore.VERSION !== EXPECTED_PACKAGE_VERSION) {
+    throw new Error(
+      `createRequire sync load returned unexpected VERSION: ${syncCore.VERSION} !== ${EXPECTED_PACKAGE_VERSION}`,
+    );
+  }
   if (syncCore.version() !== EXPECTED_VERSION) {
     throw new Error("createRequire sync load returned unexpected version");
   }
-  console.log(`  [OK] createRequire sync load passed (version=${syncCore.version()})`);
+  console.log(
+    `  [OK] createRequire sync load passed (package=${syncCore.VERSION}, core=${syncCore.version()})`,
+  );
 
   const dsl = `
     rel Edge(a: Str, b: Str, w: Int).
@@ -284,8 +294,9 @@ async function runSmoke(requireWasm) {
   try {
     jsOut = runScenario(jsEng);
     const p = jsEng.explain("Dist", ["c"]);
-    if (!p || !proofMod.summarizeProofDag(p).includes("Dist")) {
-      throw new Error("proof.ts summarizeProofDag failed");
+    const summary = p ? proofMod.summarizeProofDag(p) : "";
+    if (!p || !summary.includes("Dist(c; 7)") || summary.includes("null")) {
+      throw new Error(`proof.ts summarizeProofDag failed: ${summary}`);
     }
   } finally {
     jsEng.dispose();
@@ -427,15 +438,21 @@ function runVerifyPack() {
   valSet,
   top,
   custom,
+  type ProofNode as CoreProofNode,
 } from "@latticelog/core";
 import {
   summarizeProofDag,
   formatProofTree,
+  formatProofNodeLine,
+  formatProofValue,
   collectProofLeaves,
+  type ProofAggregate,
+  type ProofNode,
 } from "@latticelog/core/proof";
 import {
   supportsWasmRuntime,
   loadWasmRuntime,
+  type ProofNode as WasmProofNode,
   type WasmSource,
   type WasmRuntime,
 } from "@latticelog/core/wasm";
@@ -451,6 +468,111 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
   const summary = proof
     ? summarizeProofDag(proof) + formatProofTree(proof) + String(collectProofLeaves(proof).length)
     : "";
+  const aggFull: ProofAggregate = {
+    op: "count",
+    rel: "A",
+    group_key: ["1"],
+    matched_count: 1,
+    result: "1",
+  };
+  const aggMin: ProofAggregate = { op: "count", rel: "A", result: "1" };
+  const edbNode: Extract<ProofNode, { type: "EdbFact" }> = {
+    type: "EdbFact",
+    rel: "A",
+    key: ["1"],
+    value: "1",
+    epoch: 0,
+  };
+  const ruleNode: Extract<ProofNode, { type: "RuleDerivation" }> = {
+    type: "RuleDerivation",
+    rule_id: 0,
+    rule_name: "A",
+    head: { rel: "A", key: ["1"], value: "1" },
+    premises: [0],
+    negations: [1],
+    aggregates: [aggFull, aggMin],
+  };
+  const joinNode: Extract<ProofNode, { type: "LatticeJoin" }> = {
+    type: "LatticeJoin",
+    rel: "Bag",
+    key: ["k"],
+    value: ["1", "2"],
+    inputs: [0, 1],
+  };
+  const widenedNode: Extract<ProofNode, { type: "Widened" }> = {
+    type: "Widened",
+    rel: "Counter",
+    key: ["i"],
+    prev_node: 0,
+    trigger_node: 1,
+    prev_value: { $interval: { lo: "0", hi: "1" } },
+    trigger_value: { $interval: { lo: "0", hi: "2" } },
+    joined_value: { $interval: { lo: "0", hi: "2" } },
+    widened_value: { $interval: { lo: "0", hi: "64" } },
+    upgrades_count: 2,
+    threshold_k: 2,
+  };
+  const narrowedNode: Extract<ProofNode, { type: "Narrowed" }> = {
+    type: "Narrowed",
+    rel: "Counter",
+    key: ["i"],
+    prior_node: 2,
+    rhs_node: 3,
+    prior_value: { $interval: { lo: "0", hi: "1024" } },
+    rhs_value: { $interval: { lo: "0", hi: "100" } },
+    narrowed_value: { $interval: { lo: "0", hi: "100" } },
+    step: 1,
+  };
+  const negFullNode: Extract<ProofNode, { type: "NegatedAbsence" }> = {
+    type: "NegatedAbsence",
+    rel: "Score",
+    key_pattern: ["hit"],
+    val_pattern: "99",
+    stratum: 0,
+    epoch: 1,
+    reason: "value_mismatch",
+    expected: "99",
+    actual: "10",
+  };
+  const negMinNode: Extract<ProofNode, { type: "NegatedAbsence" }> = {
+    type: "NegatedAbsence",
+    rel: "Ban",
+    key_pattern: ["a"],
+  };
+  const negBotNode: Extract<ProofNode, { type: "NegatedAbsence" }> = {
+    type: "NegatedAbsence",
+    rel: "Score",
+    key_pattern: ["miss"],
+    val_pattern: "99",
+    stratum: 1,
+    epoch: 1,
+    reason: "bottom_value",
+  };
+  const asCoreProof: CoreProofNode = joinNode;
+  const asWasmProof: WasmProofNode = narrowedNode;
+  // @ts-expect-error phantom field \`result\` removed from LatticeJoin
+  void joinNode.result;
+  // @ts-expect-error phantom field \`before\` removed from Widened
+  void widenedNode.before;
+  // @ts-expect-error phantom field \`after\` removed from Widened
+  void widenedNode.after;
+  // @ts-expect-error phantom field \`before\` removed from Narrowed
+  void narrowedNode.before;
+  // @ts-expect-error phantom field \`after\` removed from Narrowed
+  void narrowedNode.after;
+  const formattedLines = [
+    edbNode,
+    ruleNode,
+    joinNode,
+    widenedNode,
+    narrowedNode,
+    negFullNode,
+    negMinNode,
+    negBotNode,
+    asCoreProof,
+    asWasmProof,
+  ].map((n, idx) => formatProofNodeLine(idx, n));
+  const formattedVal = formatProofValue(joinNode.value);
   const spec = shredSpec([
     shredRule({
       rel: "A",
@@ -464,7 +586,7 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
     rtVer = rt.version();
   }
   eng.dispose();
-  void [plan, rows, spec, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
+  void [plan, rows, spec, formattedLines, formattedVal, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
   return summary + rtVer + DatalogError.name;
 }
 `;
@@ -553,13 +675,17 @@ export function verifyUsing(): number {
       process.execPath,
       [
         "-e",
-        'const { createRequire } = require("node:module"); const r = createRequire(process.cwd() + "/index.cjs"); const m = r("@latticelog/core"); if (m.version() !== "' +
+        'const { createRequire } = require("node:module"); const r = createRequire(process.cwd() + "/index.cjs"); const m = r("@latticelog/core"); if (m.VERSION !== "' +
+          EXPECTED_PACKAGE_VERSION +
+          '") throw new Error("bad package VERSION: " + m.VERSION); if (m.version() !== "' +
           EXPECTED_VERSION +
-          '") throw new Error("bad version"); console.log(m.version());',
+          '") throw new Error("bad core version: " + m.version()); console.log(m.VERSION + " / " + m.version());',
       ],
       { cwd: consumerDir, encoding: "utf8" },
     ).trim();
-    console.log(`  [OK] isolated createRequire('@latticelog/core') passed (version=${cjsRes})`);
+    console.log(
+      `  [OK] isolated createRequire('@latticelog/core') passed (package/core=${cjsRes})`,
+    );
 
     // 7c. Real bundler tree-shaking + runtime execution proof: esbuild + Vite + Webpack 5
     // Deliberately import ONLY `{ Engine }` (NOT `VERSION`) to prove `sideEffects: ["./dist/index.js"]`

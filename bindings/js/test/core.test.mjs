@@ -88,13 +88,13 @@ function assertDatalogError(fn, expectedCode, expectedKind) {
 }
 
 test("version, createRequire sync load, shared Engine class, and WasmSource variants", async () => {
-  assert.equal(VERSION, "0.2.2");
+  assert.equal(VERSION, "0.2.3");
   assert.equal(version(), "0.2.2");
 
   // Synchronous createRequire load (proves zero top-level await)
   const req = createRequire(import.meta.url);
   const syncCore = req(path.join(DIST_DIR, "index.js"));
-  assert.equal(syncCore.VERSION, "0.2.2");
+  assert.equal(syncCore.VERSION, "0.2.3");
   assert.equal(syncCore.version(), "0.2.2");
 
   // Memoized supportsWasmRuntime()
@@ -731,6 +731,362 @@ test("dual-backend parity: queried Set and Any integer-valued Float(1.0) fed ver
   const outputs = BACKENDS.map((b) => ({ label: b.label, out: runRoundTrip(b) }));
   if (outputs.length > 1) {
     assert.equal(outputs[1].out, outputs[0].out, "JS ESM vs Wasm-GC round-trip proof/retract diff!");
+  }
+});
+
+test("dual-backend parity: all 6 live kernel ProofNode variants + ProofAggregate schema & proof.ts formatters", () => {
+  const dsl = `
+    rel Edge(u: Str, v: Str).
+    rel Ban(x: Str).
+    rel Seed(x: Str).
+    lat Bag(k: Str; s: SetUnion).
+    lat ZeroBag(; s: SetUnion).
+    lat FlatC(k: Str; v: Flat<Int>).
+    lat Score(x: Str; s: Min<Int>).
+    lat Counter(var_name: Str; range: Interval).
+    lat Unbounded(var_name: Str; range: Interval).
+    rel NegRel(x: Str).
+    rel NegMis(x: Str).
+    rel NegBotVal(x: Str).
+    rel NegBotNoVal(x: Str).
+    rel Deg(u: Str, n: Int).
+
+    Edge("a", "b").
+    Edge("a", "c").
+    Seed("miss").
+    Bag("k"; set[1]).
+    Bag("k"; set[2]).
+    Bag("k"; set[3]).
+    ZeroBag(; set[1]).
+    ZeroBag(; set[2]).
+    FlatC("k"; 1).
+    FlatC("k"; 2).
+    Score("hit"; 10).
+    Counter("i"; iv(0, 0)).
+    Counter("i"; iv_add(iv_meet(r, iv_le(99)), iv(1, 1))) :- Counter("i"; r).
+    Unbounded("u"; iv(0, 0)).
+    Unbounded("u"; iv_add(r, iv(1, 1))) :- Unbounded("u"; r).
+
+    NegRel(x) :- Edge(x, _), not Ban(x).
+    NegMis(x) :- Score(x; _), not Score(x; 99).
+    NegBotVal(x) :- Seed(x), not Score(x; 99).
+    NegBotNoVal(x) :- Seed(x), not Score(x; _).
+    Deg(u, n) :- Edge(u, _), let n = agg count() over Edge(u, _).
+  `;
+
+  function runProofSuite(b) {
+    const e = b.createEngine({
+      enableProvenance: true,
+      widenDelay: 2,
+      narrowIterations: 4,
+      widenThresholds: [0, 64, 1024],
+    });
+    try {
+      e.loadProgram(dsl);
+      const st = e.run();
+      assert.ok(st.widening_applied > 0, "expected widening_applied > 0");
+      assert.ok(st.narrowing_applied >= 1, "expected narrowing_applied >= 1");
+
+      // 1. LatticeJoin (SetUnion, 0-key ZeroBag, & Flat<Int> -> $top) + EdbFact leaves
+      const bagDag = e.explain("Bag", ["k"]);
+      assert.ok(bagDag !== null);
+      const bagLeaves = proof.collectProofLeaves(bagDag);
+      assert.equal(bagLeaves.length, 3, "expected 3 EdbFact leaves in Bag DAG");
+      for (const leaf of bagLeaves) {
+        assert.equal(leaf.node.type, "EdbFact");
+        assert.equal(typeof leaf.node.epoch, "number");
+        assert.deepEqual(proof.getProofNodeDeps(leaf.node), []);
+        assert.ok(
+          proof.formatProofNodeLine(leaf.id, leaf.node).startsWith(`#${leaf.id} [EdbFact] Bag(k; {`),
+        );
+      }
+      const bagJoins = proof.findProofNodes(bagDag, (n) => n.type === "LatticeJoin");
+      assert.ok(bagJoins.length >= 1, "expected LatticeJoin node in Bag DAG");
+      const bagJoin = bagJoins[0];
+      assert.equal("value" in bagJoin.node, true, "LatticeJoin must carry real `value` field");
+      assert.equal("result" in bagJoin.node, false, "LatticeJoin must NOT carry phantom `result` field");
+      assert.deepEqual(bagJoin.node.value, ["1", "2", "3"]);
+      assert.equal(proof.getProofNodeDeps(bagJoin.node).length, 3);
+      assert.equal(
+        proof.formatProofNodeLine(bagJoin.id, bagJoin.node),
+        `#${bagJoin.id} [LatticeJoin] Bag(k; {1, 2, 3})`,
+      );
+      const bagTree = proof.formatProofTree(bagDag);
+      const bagSummary = proof.summarizeProofDag(bagDag);
+      assert.equal(bagTree.includes("null"), false, `Bag proof tree leaked null:\n${bagTree}`);
+      assert.equal(bagSummary.includes("null"), false, `Bag summary leaked null: ${bagSummary}`);
+
+      // 0-key lattice LatticeJoin (`ZeroBag(; {1, 2})`)
+      const zeroBagDag = e.explain("ZeroBag", []);
+      assert.ok(zeroBagDag !== null);
+      const zeroBagJoins = proof.findProofNodes(zeroBagDag, (n) => n.type === "LatticeJoin");
+      assert.equal(zeroBagJoins.length, 1);
+      assert.deepEqual(zeroBagJoins[0].node.key, []);
+      assert.equal(
+        proof.formatProofNodeLine(zeroBagJoins[0].id, zeroBagJoins[0].node),
+        `#${zeroBagJoins[0].id} [LatticeJoin] ZeroBag(; {1, 2})`,
+      );
+
+      const flatDag = e.explain("FlatC", ["k"]);
+      assert.ok(flatDag !== null);
+      const flatJoins = proof.findProofNodes(flatDag, (n) => n.type === "LatticeJoin");
+      assert.ok(flatJoins.length >= 1);
+      assert.equal(
+        proof.formatProofNodeLine(flatJoins[0].id, flatJoins[0].node),
+        `#${flatJoins[0].id} [LatticeJoin] FlatC(k; ⊤)`,
+      );
+
+      // 2. Widened & Narrowed (Interval loop with thresholds + narrowing, and unbounded +∞ widening)
+      const ctrDag = e.explain("Counter", ["i"]);
+      assert.ok(ctrDag !== null);
+      const widenedNodes = proof.findProofNodes(ctrDag, (n) => n.type === "Widened");
+      const narrowedNodes = proof.findProofNodes(ctrDag, (n) => n.type === "Narrowed");
+      assert.ok(widenedNodes.length >= 1, "expected Widened node in Counter DAG");
+      assert.ok(narrowedNodes.length >= 1, "expected Narrowed node in Counter DAG");
+
+      const w = widenedNodes[0];
+      for (const k of [
+        "prev_node",
+        "trigger_node",
+        "prev_value",
+        "trigger_value",
+        "joined_value",
+        "widened_value",
+        "upgrades_count",
+        "threshold_k",
+      ]) {
+        assert.equal(k in w.node, true, `Widened missing real kernel field ${k}`);
+      }
+      assert.equal("before" in w.node, false, "Widened must NOT carry phantom `before`");
+      assert.equal("after" in w.node, false, "Widened must NOT carry phantom `after`");
+      assert.deepEqual(w.node.prev_value, { $interval: { lo: "0", hi: "2" } });
+      assert.deepEqual(w.node.trigger_value, { $interval: { lo: "1", hi: "3" } });
+      assert.deepEqual(w.node.joined_value, { $interval: { lo: "0", hi: "3" } });
+      assert.deepEqual(w.node.widened_value, { $interval: { lo: "0", hi: "64" } });
+      assert.equal(w.node.upgrades_count, 3);
+      assert.equal(w.node.threshold_k, 2);
+      assert.equal(
+        proof.formatProofNodeLine(w.id, w.node),
+        `#${w.id} [Widened] Counter(i): [0, 2] -> [0, 64]`,
+      );
+
+      // Unbounded widening (exceeds all thresholds -> `[0, +∞]`)
+      const unbDag = e.explain("Unbounded", ["u"]);
+      assert.ok(unbDag !== null);
+      const unbWidened = proof.findProofNodes(unbDag, (n) => n.type === "Widened");
+      assert.ok(unbWidened.length >= 1);
+      const unbInf = unbWidened.find(
+        (x) =>
+          x.node.widened_value &&
+          typeof x.node.widened_value === "object" &&
+          "$interval" in x.node.widened_value &&
+          x.node.widened_value.$interval &&
+          x.node.widened_value.$interval.hi === null,
+      );
+      assert.ok(unbInf !== undefined, "expected unbounded +∞ Widened node in Unbounded DAG");
+      assert.equal(
+        proof.formatProofNodeLine(unbInf.id, unbInf.node),
+        `#${unbInf.id} [Widened] Unbounded(u): [0, 1024] -> [0, +∞]`,
+      );
+
+      const nr = narrowedNodes[0];
+      for (const k of [
+        "prior_node",
+        "rhs_node",
+        "prior_value",
+        "rhs_value",
+        "narrowed_value",
+        "step",
+      ]) {
+        assert.equal(k in nr.node, true, `Narrowed missing real kernel field ${k}`);
+      }
+      assert.equal("before" in nr.node, false, "Narrowed must NOT carry phantom `before`");
+      assert.equal("after" in nr.node, false, "Narrowed must NOT carry phantom `after`");
+      assert.equal(nr.node.step, 1);
+      assert.deepEqual(nr.node.prior_value, { $interval: { lo: "0", hi: "1024" } });
+      assert.deepEqual(nr.node.rhs_value, { $interval: { lo: "0", hi: "100" } });
+      assert.deepEqual(nr.node.narrowed_value, { $interval: { lo: "0", hi: "100" } });
+      assert.equal(
+        proof.formatProofNodeLine(nr.id, nr.node),
+        `#${nr.id} [Narrowed] Counter(i): [0, 1024] -> [0, 100]`,
+      );
+      const ctrTree = proof.formatProofTree(ctrDag);
+      const ctrSummary = proof.summarizeProofDag(ctrDag);
+      assert.equal(ctrTree.includes("null"), false, `Counter proof tree leaked null:\n${ctrTree}`);
+      assert.equal(ctrSummary.includes("null"), false, `Counter summary leaked null: ${ctrSummary}`);
+      assert.ok(ctrSummary.includes("[Narrowed] Counter(i): [0, 1024] -> [0, 100]"));
+
+      // 3. NegatedAbsence without val_pattern (relational `not Ban(x)` -> absent_in_stratum)
+      const negRelDag = e.explain("NegRel", ["a"]);
+      assert.ok(negRelDag !== null);
+      const negRelNodes = proof.findProofNodes(negRelDag, (n) => n.type === "NegatedAbsence");
+      assert.equal(negRelNodes.length, 1);
+      assert.equal(negRelNodes[0].node.val_pattern, undefined);
+      assert.equal(negRelNodes[0].node.reason, "absent_in_stratum");
+      assert.equal(typeof negRelNodes[0].node.stratum, "number");
+      assert.equal(typeof negRelNodes[0].node.epoch, "number");
+      assert.equal(
+        proof.formatProofNodeLine(negRelNodes[0].id, negRelNodes[0].node),
+        `#${negRelNodes[0].id} [NegatedAbsence] not Ban(a)`,
+      );
+
+      // 4. NegatedAbsence with val_pattern (lattice `not Score(x; 99)` -> value_mismatch)
+      const negMisDag = e.explain("NegMis", ["hit"]);
+      assert.ok(negMisDag !== null);
+      const negMisNodes = proof.findProofNodes(negMisDag, (n) => n.type === "NegatedAbsence");
+      assert.equal(negMisNodes.length, 1);
+      assert.equal(negMisNodes[0].node.val_pattern, "99");
+      assert.equal(negMisNodes[0].node.reason, "value_mismatch");
+      assert.equal(negMisNodes[0].node.expected, "99");
+      assert.equal(negMisNodes[0].node.actual, "10");
+      assert.equal(typeof negMisNodes[0].node.stratum, "number");
+      assert.equal(typeof negMisNodes[0].node.epoch, "number");
+      assert.equal(
+        proof.formatProofNodeLine(negMisNodes[0].id, negMisNodes[0].node),
+        `#${negMisNodes[0].id} [NegatedAbsence] not Score(hit; 99)`,
+      );
+
+      // 4b. NegatedAbsence live `bottom_value` (absent lattice key, both with and without val_pattern)
+      const negBotValDag = e.explain("NegBotVal", ["miss"]);
+      assert.ok(negBotValDag !== null);
+      const negBotValNodes = proof.findProofNodes(negBotValDag, (n) => n.type === "NegatedAbsence");
+      assert.equal(negBotValNodes.length, 1);
+      assert.equal(negBotValNodes[0].node.reason, "bottom_value");
+      assert.equal(negBotValNodes[0].node.val_pattern, "99");
+      assert.equal(negBotValNodes[0].node.expected, undefined);
+      assert.equal(negBotValNodes[0].node.actual, undefined);
+      assert.equal(
+        proof.formatProofNodeLine(negBotValNodes[0].id, negBotValNodes[0].node),
+        `#${negBotValNodes[0].id} [NegatedAbsence] not Score(miss; 99)`,
+      );
+
+      const negBotNoValDag = e.explain("NegBotNoVal", ["miss"]);
+      assert.ok(negBotNoValDag !== null);
+      const negBotNoValNodes = proof.findProofNodes(negBotNoValDag, (n) => n.type === "NegatedAbsence");
+      assert.equal(negBotNoValNodes.length, 1);
+      assert.equal(negBotNoValNodes[0].node.reason, "bottom_value");
+      assert.equal(negBotNoValNodes[0].node.val_pattern, undefined);
+      assert.equal(
+        proof.formatProofNodeLine(negBotNoValNodes[0].id, negBotNoValNodes[0].node),
+        `#${negBotNoValNodes[0].id} [NegatedAbsence] not Score(miss)`,
+      );
+
+      // 5. RuleDerivation with ProofAggregate (`group_key`, `matched_count`, `result`)
+      const degDag = e.explain("Deg", ["a", 2n]);
+      assert.ok(degDag !== null);
+      const degRules = proof.findProofNodes(degDag, (n) => n.type === "RuleDerivation");
+      assert.ok(degRules.length >= 1);
+      const degRule = degRules[0];
+      assert.equal(typeof degRule.node.rule_id, "number");
+      assert.equal(typeof degRule.node.rule_name, "string");
+      assert.equal(
+        proof.formatProofNodeLine(degRule.id, degRule.node),
+        `#${degRule.id} [Rule #${degRule.node.rule_id}] Deg(a, 2)`,
+      );
+      assert.ok(proof.getProofNodeDeps(degRule.node).length >= 1);
+      const aggs = degRule.node.aggregates;
+      assert.ok(Array.isArray(aggs) && aggs.length === 1);
+      assert.deepEqual(aggs[0], {
+        op: "count",
+        rel: "Edge",
+        group_key: ["a"],
+        matched_count: 2,
+        result: "2",
+      });
+      assert.deepEqual(proof.getProofNodeDeps(w.node), [w.node.prev_node, w.node.trigger_node]);
+      assert.deepEqual(proof.getProofNodeDeps(nr.node), [nr.node.prior_node, nr.node.rhs_node]);
+      assert.deepEqual(proof.getProofNodeDeps(negRelNodes[0].node), []);
+      assert.deepEqual(proof.getProofNodeDeps(negMisNodes[0].node), []);
+      assert.deepEqual(proof.getProofNodeDeps(negBotValNodes[0].node), []);
+
+      // 6. Edge-case formatProofNodeLine & formatProofValue checks:
+      //    - Narrowed with ALL THREE values distinct (`prior_value !== rhs_value !== narrowed_value`)
+      //      to ensure formatter reads `narrowed_value` and NOT `rhs_value`
+      assert.equal(
+        proof.formatProofNodeLine(6, {
+          type: "Narrowed",
+          rel: "CustomIv",
+          key: ["x"],
+          prior_node: 4,
+          rhs_node: 5,
+          prior_value: { $interval: { lo: "0", hi: null } },
+          rhs_value: { $interval: { lo: "10", hi: "50" } },
+          narrowed_value: { $interval: { lo: "0", hi: "50" } },
+          step: 1,
+        }),
+        "#6 [Narrowed] CustomIv(x): [0, +∞] -> [0, 50]",
+      );
+      //    - Widened with IntervalEmpty (`∅`) and unbounded `[-∞, +∞]`
+      assert.equal(
+        proof.formatProofNodeLine(6, {
+          type: "Widened",
+          rel: "EmptyIv",
+          key: ["x"],
+          prev_node: 1,
+          trigger_node: 2,
+          prev_value: { $interval: "empty" },
+          trigger_value: { $interval: { lo: "0", hi: "1" } },
+          joined_value: { $interval: { lo: "0", hi: "1" } },
+          widened_value: { $interval: { lo: null, hi: null } },
+          upgrades_count: 2,
+          threshold_k: 2,
+        }),
+        "#6 [Widened] EmptyIv(x): ∅ -> [-∞, +∞]",
+      );
+      //    - NegatedAbsence with falsy val_pattern (`false`, `0`, `""`)
+      assert.equal(
+        proof.formatProofNodeLine(7, {
+          type: "NegatedAbsence",
+          rel: "Flag",
+          key_pattern: ["k"],
+          val_pattern: false,
+        }),
+        "#7 [NegatedAbsence] not Flag(k; false)",
+      );
+      assert.equal(
+        proof.formatProofNodeLine(8, {
+          type: "NegatedAbsence",
+          rel: "Rank",
+          key_pattern: ["k"],
+          val_pattern: 0,
+        }),
+        "#8 [NegatedAbsence] not Rank(k; 0)",
+      );
+      assert.equal(
+        proof.formatProofNodeLine(9, {
+          type: "NegatedAbsence",
+          rel: "Tag",
+          key_pattern: ["k"],
+          val_pattern: "",
+        }),
+        "#9 [NegatedAbsence] not Tag(k; )",
+      );
+      //    - formatProofValue on BigInt & Custom sentinels
+      assert.equal(proof.formatProofValue(9007199254740993n), "9007199254740993");
+      assert.equal(proof.formatProofValue({ $custom: 7, payload: "deadbeef" }), "Custom(#7:0xdeadbeef)");
+      assert.equal(proof.formatProofValue({ $custom: 7, payload: "" }), "Custom(#7)");
+
+      return JSON.stringify({
+        bagTree,
+        bagSummary,
+        zeroBagLine: proof.formatProofNodeLine(zeroBagJoins[0].id, zeroBagJoins[0].node),
+        ctrTree,
+        ctrSummary,
+        unbInfLine: proof.formatProofNodeLine(unbInf.id, unbInf.node),
+        negRelLine: proof.formatProofNodeLine(negRelNodes[0].id, negRelNodes[0].node),
+        negMisLine: proof.formatProofNodeLine(negMisNodes[0].id, negMisNodes[0].node),
+        negBotValLine: proof.formatProofNodeLine(negBotValNodes[0].id, negBotValNodes[0].node),
+        negBotNoValLine: proof.formatProofNodeLine(negBotNoValNodes[0].id, negBotNoValNodes[0].node),
+        degAgg: aggs[0],
+      });
+    } finally {
+      e.dispose();
+    }
+  }
+
+  const outputs = BACKENDS.map((b) => ({ label: b.label, out: runProofSuite(b) }));
+  if (outputs.length > 1) {
+    assert.equal(outputs[1].out, outputs[0].out, "JS ESM vs Wasm-GC ProofNode parity diff!");
   }
 });
 
