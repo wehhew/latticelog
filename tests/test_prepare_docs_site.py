@@ -16,7 +16,7 @@ import prepare_docs_site as prep  # noqa: E402
 
 
 class PrepareDocsSiteTests(unittest.TestCase):
-    def test_assembles_all_22_bilingual_pages_with_rewritten_links(self) -> None:
+    def test_assembles_all_24_bilingual_pages_with_rewritten_links(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "docs_src"
             written = prep.prepare_docs_site(out)
@@ -29,12 +29,14 @@ class PrepareDocsSiteTests(unittest.TestCase):
                 "guides/04-provenance-json-rowview.md",
                 "guides/05-cookbook.md",
                 "guides/06-architecture-and-budgets.md",
+                "guides/07-ecosystem-overview.md",
                 "zh/guides/01-getting-started.md",
                 "zh/guides/02-dsl-and-lattices.md",
                 "zh/guides/03-e006-and-diagnostics.md",
                 "zh/guides/04-provenance-json-rowview.md",
                 "zh/guides/05-cookbook.md",
                 "zh/guides/06-architecture-and-budgets.md",
+                "zh/guides/07-ecosystem-overview.md",
                 "reference/datalog.md",
                 "reference/lattice.md",
                 "reference/api-mbti.md",

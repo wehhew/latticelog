@@ -351,7 +351,7 @@ def _write_lf(path: Path, text: str) -> None:
 def measure() -> dict[str, dict[str, int | float]]:
     version = _read_datalog_version()
     moonc_ver = subprocess.run(
-        ["moonc", "-v"], capture_output=True, text=True, check=True
+        ["moonc", "-v"], capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout.strip()
 
     with tempfile.TemporaryDirectory(prefix="latticelog_wasm_probe_") as tmp:
@@ -378,6 +378,7 @@ def measure() -> dict[str, dict[str, int | float]]:
                 ["moon", "-C", str(root), "build", "--release", "--strip", "--target", target],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             )
             if proc.returncode != 0:
                 print(proc.stdout, file=sys.stderr)
@@ -425,10 +426,51 @@ def measure() -> dict[str, dict[str, int | float]]:
     }
 
 
-def main() -> int:
+def check_wasm_gc_budgets(
+    results: dict[str, dict[str, int | float]],
+    *,
+    max_raw_kb: float | None = None,
+    max_gz_kb: float | None = None,
+    probe_key: str = "probe_with_typed:wasm-gc",
+) -> list[str]:
+    """Checks `probe_with_typed:wasm-gc` sizes against optional decimal-KB budgets."""
+    errors: list[str] = []
+    if max_raw_kb is None and max_gz_kb is None:
+        return errors
+    entry = results.get(probe_key)
+    if not entry:
+        return [f"missing expected probe entry {probe_key!r}"]
+    raw_kb = float(entry["raw_kb_dec"])
+    gz_kb = float(entry["gzip_kb_dec"])
+    if max_raw_kb is not None and raw_kb > max_raw_kb:
+        diff = raw_kb - max_raw_kb
+        errors.append(
+            f"{probe_key} raw size {raw_kb:.1f} KB exceeded budget {max_raw_kb:.1f} KB (+{diff:.1f} KB)"
+        )
+    if max_gz_kb is not None and gz_kb > max_gz_kb:
+        diff = gz_kb - max_gz_kb
+        errors.append(
+            f"{probe_key} gzip-9 size {gz_kb:.1f} KB exceeded budget {max_gz_kb:.1f} KB (+{diff:.1f} KB)"
+        )
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure bare-engine Wasm release sizes.")
     parser.add_argument("--json-out", type=Path, help="Optional path to write JSON results.")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--max-wasm-gc-raw-kb",
+        type=float,
+        default=None,
+        help="Optional decimal-KB budget ceiling for probe_with_typed:wasm-gc raw size.",
+    )
+    parser.add_argument(
+        "--max-wasm-gc-gz-kb",
+        type=float,
+        default=None,
+        help="Optional decimal-KB budget ceiling for probe_with_typed:wasm-gc gzip-9 size.",
+    )
+    args = parser.parse_args(argv)
 
     res = measure()
     meta = res["_meta"]
@@ -447,6 +489,22 @@ def main() -> int:
         )
     if args.json_out:
         args.json_out.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    budget_errors = check_wasm_gc_budgets(
+        res,
+        max_raw_kb=args.max_wasm_gc_raw_kb,
+        max_gz_kb=args.max_wasm_gc_gz_kb,
+    )
+    if budget_errors:
+        print("Wasm size budget check FAILED:", file=sys.stderr)
+        for err in budget_errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+    if args.max_wasm_gc_raw_kb is not None or args.max_wasm_gc_gz_kb is not None:
+        print(
+            f"Wasm size budget check PASSED "
+            f"(raw <= {args.max_wasm_gc_raw_kb} KB, gz <= {args.max_wasm_gc_gz_kb} KB)."
+        )
     return 0
 
 

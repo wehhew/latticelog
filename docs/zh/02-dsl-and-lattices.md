@@ -28,6 +28,7 @@ lat Score(u: Str; Max<Float>).                 // 省略格值列名时默认叫
 
 原始事实里可以直接写常量表达式，加载时会立刻算好：
 
+<!-- doc-test: skip reason="fact literal snippet referencing section 1 tables" -->
 ```datalog
 Edge("a", "b", 4).
 Edge("b", "c", -9223372036854775808).      // 支持直接写 INT64_MIN
@@ -44,6 +45,7 @@ ConstVal("k"; Top).                        // `Top` 仅可用于 `Flat<T>` 或 `
 
 ### 3. 规则、`not` 与 `!`，以及 `let` 绑定
 
+<!-- doc-test: skip reason="abstract rule grammar template" -->
 ```datalog
 Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str_starts_with(k1, "tmp_"), y > 0.
 ```
