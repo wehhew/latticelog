@@ -30,8 +30,8 @@ flowchart TB
 
 | 接入形态 | 适用场景 | 运行时 | 实测体积与依赖 | 信任与运行边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| **MoonBit 核心库（`datalog/`）** | 直接嵌入 MoonBit 应用、编译器，或宿主强制执行的 `PreToolUse` 钩子 | `wasm-gc` / `wasm` / `js` / `native` | 裸引擎 `wasm-gc --release --strip`：`473.9 KB` raw / `182.2 KB` gz9（`probe_with_typed`）；**0 外部依赖** | 确定性决策核心（PDP）；宿主负责 I/O、OS 沙箱与执行拦截 |
-| **浏览器离线 Playground**（[在线打开](https://wehhew.github.io/latticelog/playground/?lang=zh)） | 零安装上手、`package-lock.json` / CycloneDX SBOM 离线审计、SVG `explain()` 交互排查 | 任意现代浏览器（100% 本地运行，零上传） | Wasm-GC `448.8 KB` raw / `180.2 KB` gz，零下载探针自动回退至压缩 JS ESM `561.4 KB` raw / `150.4 KB` gz；**0 外部 CDN** | 仅用于交互审计与反事实 What-If 推演 |
+| **MoonBit 核心库（`datalog/`）** | 直接嵌入 MoonBit 应用、编译器，或宿主强制执行的 `PreToolUse` 钩子 | `wasm-gc` / `wasm` / `js` / `native` | 裸引擎 `wasm-gc --release --strip`（`moonc v1.0.0-rc3`）：`473.5 KB` raw / `181.8 KB` gz9（`probe_with_typed`）；**0 外部依赖** | 确定性决策核心（PDP）；宿主负责 I/O、OS 沙箱与执行拦截 |
+| **浏览器离线 Playground**（[在线打开](https://wehhew.github.io/latticelog/playground/?lang=zh)） | 零安装上手、`package-lock.json` / CycloneDX SBOM 离线审计、SVG `explain()` 交互排查 | 任意现代浏览器（100% 本地运行，零上传） | Wasm-GC `453.5 KB` raw / `181.9 KB` gz9，零下载探针自动回退至压缩 JS ESM `566.4 KB` raw / `151.7 KB` gz9；**0 外部 CDN** | 仅用于交互审计与反事实 What-If 推演 |
 | **JS/TS SDK（`@latticelog/core`）**（[`bindings/js/`](https://github.com/wehhew/latticelog/tree/main/bindings/js)） | GitHub Actions SBOM 门禁、Edge/Workers RBAC 中间件、JS/TS Agent 护栏、`.ts`/`.js` AST 静态分析 | Node `>= 20.19`（ESM 与同步 `require`）、Bun、Deno、Workers、浏览器 | 同步 JS ESM `601,906 B` raw / `154.9 KiB` gz9；可 Tree-Shake `/wasm` `472,979 B` raw / `184.4 KiB` gz9（esbuild/Vite/Webpack 5 实测泄漏 `0 B` JS 引擎）；**0 运行时依赖** | JS 层 L1b 决策层（护栏模板如实标注 `toctou_protected: false`）；强执行隔离需配合 OS/容器沙箱 |
 | **MCP 护栏服务**（[`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp)） | AI 编程代理接入（Claude Desktop、Cursor、OpenSeek `2026-07-28`、Antigravity SEP-1865 面板） | Native 原生二进制或 `moonx` 运行 Wasm（NDJSON stdio） | 零第三方 MoonBit 依赖（仅依赖 `wehhew/latticelog@0.2.2` + `moonbitlang/core`） | 默认属辅助审计与 What-If 层（L1a/L1b 快照预检 + L3 `audit_diff` 事后复核）；强制拦截需宿主 PEP 钩子 |
 
