@@ -19,7 +19,15 @@ Measured on `@latticelog/core@0.2.3` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-
 | `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601,906 B` (`587.8 KiB`) raw / **`154.9 KiB` gz9** | Uses JS bridge |
 | `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `472,979 B` (`461.9 KiB`) raw / **`184.4 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.7–3.6 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
-| `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundler / Workers static Wasm imports | `472,979 B` (`461.9 KiB`) | Asset only |
+| `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundlers or explicit byte loading (`ArrayBuffer` / `Response` / `URL`; see Workers caveat below) | `472,979 B` (`461.9 KiB`) | Asset only |
+
+---
+
+## Install
+
+```bash
+npm install @latticelog/core
+```
 
 ---
 
@@ -96,7 +104,7 @@ const whatIf = base.withFork((branch) => {
 | **Chrome / Edge 130+** | Supported | **Supported** |
 | **Firefox 134+** | Supported | **Supported** |
 | **Safari / WebKit** | Supported | Probe returns `false` before network fetch (0 wasted `.wasm` bytes) |
-| **Cloudflare Workers (`workerd`)** | Supported | Supported via static `.wasm` `WebAssembly.Module` import |
+| **Cloudflare Workers (`workerd`)** | **Supported** (zero Wasm-GC setup; recommended default) | Requires `js-string` builtins compile options (see caveat below) |
 
 ```ts
 import { Engine } from "@latticelog/core";
@@ -107,7 +115,12 @@ const engine = supportsWasmRuntime()
   : new Engine({ enableProvenance: true });
 ```
 
-On browsers or Cloudflare Workers (where the `browser` / `workerd` export condition resolves to `dist/wasm-browser.js` with zero `node:*` imports), pass a `URL`, `Response`, `ArrayBuffer`, `Uint8Array`, or pre-compiled `WebAssembly.Module` to `loadWasmRuntime(source)`.
+On **Cloudflare Workers (`workerd`)**, the synchronous JS ESM default (`@latticelog/core`) works out-of-the-box with zero Wasm-GC setup and zero `node:*` imports.
+
+On browsers or edge runtimes (where the `browser` / `workerd` export condition resolves to `dist/wasm-browser.js` with zero `node:*` imports), pass a `URL`, `Response`, `ArrayBuffer`, `Uint8Array`, or pre-compiled `WebAssembly.Module` to `loadWasmRuntime(source)`:
+
+- Passing `ArrayBuffer`, `Uint8Array`, `Response`, or `URL` compiles the `.wasm` bytes with `{ builtins: ["js-string"], importedStringConstants: "_" }` automatically.
+- **Pre-compiled `WebAssembly.Module` caveat**: passing a pre-compiled `WebAssembly.Module` (including static `.wasm` imports on runtimes such as Cloudflare Workers) requires that module to have been compiled with `{ builtins: ["js-string"], importedStringConstants: "_" }` beforehand, because `WebAssembly.instantiate(module, imports)` cannot attach compile-time string builtins after compilation. Where static `.wasm` imports do not support those compile options, use the default synchronous `@latticelog/core` JS ESM entrypoint.
 
 ---
 
@@ -215,6 +228,7 @@ All 4 templates live under [`bindings/js/templates/`](https://github.com/wehhew/
 
 ## Links
 
+- npm Package: https://www.npmjs.com/package/@latticelog/core
 - Documentation: https://wehhew.github.io/latticelog/
 - Live Browser Playground: https://wehhew.github.io/latticelog/playground/
 - Core MoonBit Repository: https://github.com/wehhew/latticelog

@@ -132,3 +132,4 @@ python3 scripts/measure_wasm_size.py --max-wasm-gc-raw-kb 550 --max-wasm-gc-gz-k
 - Public standalone lattice ABI: [datalog/lattice/pkg.generated.mbti](datalog/lattice/pkg.generated.mbti)
 - Contributor workflow & release policy: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Engine internals, Wasm32 budgets & recovery guide: [docs/06-architecture-and-budgets.md](docs/06-architecture-and-budgets.md)
+- Ecosystem overview & shell architecture: [docs/07-ecosystem-overview.md](docs/07-ecosystem-overview.md)

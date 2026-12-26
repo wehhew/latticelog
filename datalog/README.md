@@ -5,6 +5,7 @@ A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party depe
 - **`wehhew/latticelog`** — Datalog rule parser, static type & `E006` loop-safety checker, incremental fixpoint engine, `explain()` proof graphs, zero-JSON `RowView`/`FromRow`, and lossless JSON loaders.
 - **`wehhew/latticelog/lattice`** — standalone math lattices (`MinInt`, `MaxInt`, `SetUnion`, `Interval`, etc.) and law checkers you can reuse without the rule engine (see [`lattice/README.md`](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)).
 - **Bilingual Documentation Website**: [English](https://wehhew.github.io/latticelog/) | [简体中文](https://wehhew.github.io/latticelog/zh/)
+- **Live Browser Playground & JS/TS SDK**: [Online Wasm-GC Playground](https://wehhew.github.io/latticelog/playground/) (100% offline, zero upload) | [`@latticelog/core` on npm](https://www.npmjs.com/package/@latticelog/core) (`npm install @latticelog/core`)
 
 ---
 
@@ -18,6 +19,7 @@ A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party depe
 | **[04. Why-Provenance DAG, JSON Bridge & `FromRow`](https://github.com/wehhew/latticelog/blob/main/docs/04-provenance-json-rowview.md)** | All 6 `explain()` JSON node kinds (incl. `Narrowed`), `ShredSpec` + `Coalesce`, 4-table `load_json_doc`, exact `Int64` & `RowView` performance |
 | **[05. Industrial Recipes Cookbook](https://github.com/wehhew/latticelog/blob/main/docs/05-cookbook.md)** | 4 complete recipes: Enterprise RBAC, CycloneDX SBOM CVE & license audit, cyclic microservice failover, SSA `Flat<Int>` + `Interval` widening |
 | **[06. Architecture, Wasm32 Budgets & Recovery](https://github.com/wehhew/latticelog/blob/main/docs/06-architecture-and-budgets.md)** | `ValId`, SoA `Table`, `FlatHashIndex`, `EpochWindow`, `ProofArena` Mark-and-Compact GC, tuning all 6 budgets & `aborted` lock recovery |
+| **[07. Ecosystem Overview: One Kernel, Three Shells](https://github.com/wehhew/latticelog/blob/main/docs/07-ecosystem-overview.md)** | How `datalog/` powers the browser Playground, `@latticelog/core` npm SDK, `wehhew/latticelog-mcp`, and in-repo `tools/*` with zero dependency leakage |
 | **[`wehhew/latticelog/lattice` Standalone Guide](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)** | Reusing the mathematical lattices, saturating `Interval` arithmetic, and law verifiers without the Datalog engine |
 
 ---
@@ -115,7 +117,7 @@ All lattices are uniformly lifted above an internal `VAL_BOTTOM` (absent key):
 | `SetUnion` | `Set` | Subset inclusion (`union`) | None | `x in s`, `is_subset(discrete_set, s)` (`Mono(BoolOr)`), `union(s, t)`, `intersect(s, t)`, `diff(s, discrete_set)`, `size(s) >= k` monotone; `is_subset(s, _)`, `diff(_, s)`, `size(s) <= k`, `not in` require next stratum |
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top` (conflicts join to `Top`) | None | `is_top(c)`, `c == Top`, `flat_{add,sub,mul}` monotone; `flat(x)`/`flat_unwrap(c)` require next stratum |
 | `Interval` | `Interval` | `Empty < [lo, hi]` (hull join) | Cousot widening (optional `widen_thresholds` + bounded `narrow_iterations`) | `iv_{add,sub,mul,meet,join}`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` monotone; `iv`/`iv_point`/`iv_{le,ge,lt,gt}`/`iv_lo`/`iv_hi`/`iv_is_empty`/`iv_is_bounded` require next stratum |
-| `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Optional `widen` callback (checked extensive) | Custom monotone ops registered via `register_fn(..., is_monotone=true)` |
+| `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Optional `widen` (checked extensive) & `narrow` (checked `rhs <= n <= old`) callbacks | Custom monotone ops registered via `register_fn(..., is_monotone=true)` |
 
 > **Note (`SetUnion`):** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
 
@@ -271,9 +273,9 @@ Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core
 | **B7-narrow** | 50-var guarded `Interval` analysis (`narrow_iterations=4`) | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50-var guarded `Interval` (`widen_thresholds` + `narrow_iterations=4`) | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm binary size** (measured on **`v0.2.1`** via `python3 scripts/measure_wasm_size.py` with `moonc v1.0.0-rc2+ca74ebe6d`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
-- `wasm-gc --release --strip`: **473.9 KB raw** (`473,928 B`) / **182.2 KB gzip** (`182,165 B` on Linux `zlib 1.3.1`; `182,518 B` / `182.5 KB` on Windows `1.3.1.zlib-ng`); without `Int64::from_json`: **467.3 KB raw** (`467,255 B`) / **178.7 KB** (`178,736 B`, Linux `zlib 1.3.1`) or **180.2 KB** (`180,240 B`, Windows `1.3.1.zlib-ng`)
-- `wasm --release --strip`: **555.4 KB raw** (`555,384 B`) / **247.5 KB gzip** (`247,455 B` on Linux `zlib 1.3.1`; `248,314 B` / `248.3 KB` on Windows `1.3.1.zlib-ng`); without `Int64::from_json`: **547.2 KB raw** (`547,236 B`) / **243.9 KB** (`243,870 B`, Linux `zlib 1.3.1`) or **244.8 KB** (`244,798 B`, Windows `1.3.1.zlib-ng`)
+**Release Wasm binary size** (measured on **`v0.2.2`** via `python3 scripts/measure_wasm_size.py` with **`moonc v1.0.0-rc3`** on Linux `zlib 1.3.1`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
+- `wasm-gc --release --strip`: **473.5 KB raw / 181.8 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **467.2 KB raw / 178.2 KB gz9**
+- `wasm --release --strip`: **482.6 KB raw / 199.4 KB gz9** (down **`-19.4%`** gz9 from `moonc v1.0.0-rc2`: `555.4 KB / 247.5 KB`); without `Int64::from_json` (`no_i64_fromjson`): **474.0 KB raw / 195.9 KB gz9**
 
 Reproduce locally:
 

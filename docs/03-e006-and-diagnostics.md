@@ -60,7 +60,7 @@ Every `DatalogError` carries a stable code (`err.code()`), typed `ErrorKind` (`e
 | `E013` | `InvalidJson` | Malformed JSON, wrong JSON shape, unknown keys (`strict_keys=true`), missing required `ShredRule` path | Validate JSON shape or mark optional fields `ShredRule(..., optional=true)` |
 | `E014` | `JsonPrecisionError` | Fractional or out-of-range integer in JSON load, or `AsNumber` export outside `±(2^53 - 1)` | Use integer JSON values or `JsonIntEncoding::AsString` |
 | `E015` | `DecodeError` | `RowView` out-of-bounds index, type mismatch, `get_int32` overflow, or `@json.FromJson` failure | Match column index/type or use `get_int64` |
-| `E016` | `InvalidLatticeResult` | Custom `widen(old, joined)` shrank or failed to cover both inputs (`!(old <= w)` or `!(joined <= w)`) | Ensure `widen` always returns an upper bound of both inputs |
+| `E016` | `InvalidLatticeResult` | Custom `widen(old, joined)` failed to cover both inputs (`!(old <= w)` or `!(joined <= w)`), or custom `narrow(old, rhs)` violated `rhs <= n <= old` | Ensure `widen` returns an upper bound of both inputs and `narrow` stays within `[rhs, old]` |
 | `E017` | `ResourceLimitExceeded` | One of the 6 Wasm32 hard budgets tripped (`max_iterations`, `max_facts`, etc.) | Raise the limit in `EngineConfig::new(...)` or fix runaway recursion |
 | `E018` | `EngineAborted` | Operation called while the engine is locked after a runtime error in `run()` | Retract bad input facts if needed, then call `clear_derived()` or `reset()` |
 | `E019` | `ProvenanceDisabled` | `explain()` called without `enable_provenance=true` | Construct the engine with `EngineConfig::new(enable_provenance=true)` |
@@ -313,4 +313,5 @@ Both `DatalogError` and `PlanSummary` derive `@json.ToJson`, so you can log them
 - **04** · [Why-Provenance DAG, JSON Fact Bridge & FromRow](04-provenance-json-rowview.md)
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [Architecture, Wasm32 Budgets & Recovery](06-architecture-and-budgets.md)
+- **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

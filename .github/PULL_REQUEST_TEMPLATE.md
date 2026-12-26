@@ -17,5 +17,5 @@
 - [ ] Public `.mbti` interface diff reviewed via `moon -C datalog info` and `moon -C datalog fmt`.
 - [ ] Local verification passed:
   - [ ] `moon check --package-path datalog/lattice --deny-warn`
-  - [ ] `moon -C datalog test --target wasm-gc` / `wasm` / `js` / `native`
+  - [ ] `moon test --target wasm-gc` / `wasm` / `js` / `native`
   - [ ] `python3 scripts/check_repo_hygiene.py`

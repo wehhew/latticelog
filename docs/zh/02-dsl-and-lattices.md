@@ -21,7 +21,7 @@ lat Score(u: Str; Max<Float>).                 // 省略格值列名时默认叫
 ```
 
 - **合法的内置列名类型（`ColType`）**：只认 `Int`、`Float`、`Bool`、`Str`、`Set`、`Interval`、`Any` 这 7 个名字。写成 `String`、`Int?` 或小写 `set` 会直接报语法错 `E001`。
-- **每张 `lat` 表只有一个合并值列**：v0.1 中分号 `;` 右边固定只允许声明一列格值。
+- **每张 `lat` 表只有一个合并值列**：v0.2 中分号 `;` 右边固定只允许声明一列格值。
 - **命名不冲突（`E009`）**：同一张表内不能有重名列，表名也不能和 51 个内置函数或已注册的自定义函数重名。
 
 ### 2. 原始输入事实与特殊字面量
@@ -76,7 +76,7 @@ Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str
 | `BoolAnd` | `Bool` | `true` 可降为 `false`（`&&`） | “所有路径都满足校验” | `!b`、`b == false`、`&&`、`\|\|`（循环里裸用 `b` **不安全**！） |
 | `SetUnion` | `Set` | 集合只增不减（`union`） | 可达节点、指针指向集、合并角色权限 | `x in s`、`is_subset(disc, s)`、`union`、`intersect`、`diff(s, disc)`、`size(s)`（`Mono(MaxInt)`） |
 | `Flat<T>` | `T` + `Top` | 同值保持，不同值冲突变 `Top` | 常量传播、配置冲突检测 | `is_top(c)`、`c == Top`、`flat_add`、`flat_sub`、`flat_mul`（循环内仅限数值型 `Flat<Int>` / `Flat<Float>`） |
-| `Interval` | `Interval` | 外包区间只扩不缩（外包 + 防死循环截断） | 变量取值范围、循环边界、SLA 耗时区间 | `iv_add`、`iv_sub`、`iv_mul`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` |
+| `Interval` | `Interval` | 外包区间只扩不缩（外包 + 防死循环截断） | 变量取值范围、循环边界、SLA 耗时区间 | `iv_add`、`iv_sub`、`iv_mul`、`iv_meet`、`iv_join`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` |
 | `CustomName` | 用户 `Value` | 通过 `Engine::register_lattice` 注册 | 自定义阈值截断区间、安全密级、版本向量 | 注册时声明了 `is_monotone=true` 的自定义函数 |
 
 > **说明（`SetUnion`）：** `x in s` 是**布尔成员判定过滤器**（`x` 必须已由正向原子或 `let` 绑定），不是集合展开生成器——在 `let parts = str_split_set(...)` 之后对未绑定的 `t` 写 `t in parts` 会报 `E002`。
@@ -94,9 +94,9 @@ Head(k1, k2; val_expr) :- PosAtom(k1, x), not Denied(k1, _), let y = x + 1, !str
 
 自定义格和自定义函数必须在调用 `load_program(...)` **之前**注册到 `Engine` 上。
 
-- **缺键由引擎托管**：`VAL_BOTTOM` 完全由内核管理，你写的 `join`、`leq`、`widen` 回调**永远只会收到真实非空的 `Value`**。
-- **运行期自动守卫 `widen`**：每次自定义 `widen(old, joined)` 返回结果 `w`，内核都会校验 `old <= w` 且 `joined <= w`（提供了 `leq` 就用 `leq`，否则校验 `join(x, w) == w`）。一旦缩水或不合法，立刻报错 `InvalidLatticeResult`（`E016`）。
-- **MoonBit 1.0 限定 Trait 调用（`+implicit_impl_as_method`）**：复用 `wehhew/latticelog/lattice` 里的类型时，请显式写 `@lattice.Lattice::join(a, b)`、`@lattice.Lattice::leq(a, b)` 和 `@lattice.WideningLattice::widen(a, b)`。
+- **缺键由引擎托管**：`VAL_BOTTOM` 完全由内核管理，你写的 `join`、`leq`、`widen` 与可选 `narrow` 回调**永远只会收到真实非空的 `Value`**。
+- **运行期自动守卫 `widen` 与 `narrow`**：每次自定义 `widen(old, joined)` 返回结果 `w`，内核都会校验 `old <= w` 且 `joined <= w`（提供了 `leq` 就用 `leq`，否则校验 `join(x, w) == w`）；每次可选自定义 `narrow(old, rhs)` 返回结果 `n`（在 `narrow_iterations > 0` 且 `rhs <= old` 时触发），内核都会校验三明治定律 `rhs <= n <= old`。任一守卫不满足都会立刻报错 `InvalidLatticeResult`（`E016`）。
+- **MoonBit 1.0 限定 Trait 调用（`+implicit_impl_as_method`）**：复用 `wehhew/latticelog/lattice` 里的类型时，请显式写 `@lattice.Lattice::join(a, b)`、`@lattice.Lattice::leq(a, b)`、`@lattice.WideningLattice::widen(a, b)` 和 `@lattice.WideningLattice::narrow(a, b)`。
 
 ```moonbit
 fn to_iv(v : @latticelog.Value) -> @lattice.Interval raise @latticelog.DatalogError {
@@ -157,7 +157,7 @@ fn setup_threshold_engine() -> @latticelog.Engine raise @latticelog.DatalogError
 
 ### 在单测里自检自定义格定律
 
-在测试包引入 `"wehhew/latticelog/lattice"`，注册自定义格之前先跑一遍代数定律检查（确保合并结果和输入顺序、重复次数无关，且加宽不会缩水）：
+在测试包引入 `"wehhew/latticelog/lattice"`，注册自定义格之前先跑一遍代数定律检查（确保合并结果和输入顺序、重复次数无关，`widen` 不会缩水，且 `narrow` 始终落在 `[rhs, old]` 之间）：
 
 ```moonbit
 test "verify custom join and lattice laws" {
@@ -165,7 +165,7 @@ test "verify custom join and lattice laws" {
   let raw_join = fn(a : Int64, b : Int64) -> Int64 { if a < b { a } else { b } }
   assert_eq(@lattice.check_join_laws([0L, 1L, 5L, -3L], raw_join), None)
 
-  // 2) 校验完整的 `Lattice` / `BoundedLattice` / `WideningLattice` 实现
+  // 2) 校验完整的 `Lattice` / `BoundedLattice` / `WideningLattice` 与 Stage 9 定律检验器
   let ivs : Array[@lattice.Interval] = [
     @lattice.Interval::bottom(),
     @lattice.Interval::empty(),
@@ -176,10 +176,13 @@ test "verify custom join and lattice laws" {
   assert_eq(@lattice.check_lattice_laws(ivs), None)
   assert_eq(@lattice.check_bounded_lattice_laws(ivs), None)
   assert_eq(@lattice.check_widening_laws(ivs), None)
+  assert_eq(@lattice.check_narrowing_laws(ivs), None)
+  assert_eq(@lattice.check_meet_laws(ivs, @lattice.Interval::meet), None)
+  assert_eq(@lattice.check_threshold_widening_laws(ivs, [0L, 10L, 100L]), None)
 }
 ```
 
-一旦某条性质不成立，`LawViolation` 会直接指出失败样本的下标和原因（`NotIdempotent`、`NotCommutative`、`NotAssociative`、`BottomNotIdentity`、`LeqInconsistent`、`TopNotAbsorbing`、`WidenNotExtensive`）。
+一旦某条性质不成立，`LawViolation` 会直接指出失败样本的下标和原因（`NotIdempotent`、`NotCommutative`、`NotAssociative`、`BottomNotIdentity`、`LeqInconsistent`、`TopNotAbsorbing`、`WidenNotExtensive`）；Stage 9 检验器（`check_narrowing_laws` / `check_narrow_fn_laws`、`check_meet_laws`、`check_threshold_widening_laws`）则返回专用的 `NarrowLawViolation`、`MeetLawViolation` 和 `ThresholdWidenViolation` 诊断。
 
 ---
 
@@ -248,4 +251,5 @@ Peak(d, hi) :- Dept(d), let hi = agg max(amt) over Salary(d, _, amt).
 - **04** · [溯源 DAG、JSON 桥接与 FromRow](04-provenance-json-rowview.md)
 - **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)
+- **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
 - 返回 [包使用指南（`datalog-reference.md`）](datalog-reference.md)
