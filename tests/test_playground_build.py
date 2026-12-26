@@ -78,6 +78,42 @@ class PlaygroundBuildContractTests(unittest.TestCase):
             "runtime.js must probe Wasm-GC js-string support before fetching .wasm",
         )
 
+        index_html = (REPO_ROOT / "playground" / "web" / "index.html").read_text(encoding="utf-8")
+        npm_anchor_match = re.search(r'<a\b[^>]*\bid="link-npm"[^>]*>', index_html)
+        self.assertIsNotNone(
+            npm_anchor_match,
+            "playground/web/index.html must expose the topbar <a id=\"link-npm\"> link",
+        )
+        assert npm_anchor_match is not None
+        npm_tag = npm_anchor_match.group(0)
+        self.assertIn(
+            'href="https://www.npmjs.com/package/@latticelog/core"',
+            npm_tag,
+            "link-npm must point to @latticelog/core on npmjs",
+        )
+        self.assertIn('target="_blank"', npm_tag, "link-npm must open in a new tab")
+        rel_match = re.search(r'\brel="([^"]+)"', npm_tag)
+        self.assertIsNotNone(rel_match, "link-npm must declare a rel attribute")
+        assert rel_match is not None
+        rel_tokens = set(rel_match.group(1).split())
+        self.assertTrue(
+            {"noopener", "noreferrer"}.issubset(rel_tokens),
+            "link-npm rel must contain both noopener and noreferrer",
+        )
+        i18n_js = (REPO_ROOT / "playground" / "web" / "i18n.js").read_text(encoding="utf-8")
+        self.assertEqual(
+            len(re.findall(r"\bnavNpm\s*:", i18n_js)),
+            2,
+            "playground/web/i18n.js must define navNpm in both zh and en locales",
+        )
+        self.assertEqual(
+            len(re.findall(r"\bnavNpmTitle\s*:", i18n_js)),
+            2,
+            "playground/web/i18n.js must define navNpmTitle in both zh and en locales",
+        )
+        app_js = (REPO_ROOT / "playground" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("$('link-npm')", app_js, "playground/web/app.js must wire link-npm i18n")
+
     def test_docs_pages_workflow_playground_contract(self) -> None:
         wf_path = REPO_ROOT / ".github" / "workflows" / "docs-pages.yml"
         wf_text = wf_path.read_text(encoding="utf-8")
