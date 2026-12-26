@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena 证据池 (只追加 Int32 图 + 标记压缩回收 GC)"]
 ```
 
-- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`v0.2.1`，`python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2`，十进制 `1 KB = 1,000 B`：`wasm-gc --release --strip`：**473.9 KB raw** / `473,928 B`，**182.2–182.5 KB gzip**（Linux `zlib 1.3.1` / Windows `1.3.1.zlib-ng`）；`wasm --release --strip`：**555.4 KB raw** / `555,384 B`，**247.5–248.3 KB gzip**）。
+- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`v0.2.2`，`python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc3`，十进制 `1 KB = 1,000 B`，Linux `zlib 1.3.1`：`wasm-gc --release --strip`：**473.5 KB raw / 181.8 KB gz9**；`wasm --release --strip`：**482.6 KB raw / 199.4 KB gz9**，gz9 体积较 `rc2` 下降 `-19.4%`）。
 - **零引用计数循环（Zero Perceus RC Cycles）**：所有内部图结构（`ValTable`、`Table`、`FlatHashIndex`、`ProofArena`）全部用紧凑的 `UInt32` / `Int32` 数组下标互指，绝不构造循环堆指针，在引用计数目标（`wasm` / `native`）上天然零内存泄漏。
 
 ---
@@ -137,6 +137,7 @@ let _ = (
   st.iterations(),
   st.strata_evaluated(),
   st.widening_applied(),
+  st.narrowing_applied(),
 )
 ```
 
@@ -156,7 +157,7 @@ let _ = (
 
 | `is_aborted() == true` 时仍允许调用 | 被拦截并报错 `EngineAborted`（`E018`） |
 | :--- | :--- |
-| `is_aborted()`、`stats()`、`explain_plan()`、`retract()`、`retract_key()`、`clear_derived()`、`reset()` | `run()`、`query*()`、`explain()`、`load_program()`、`add_fact()`、`load_json_*()`、`register_lattice()`、`register_fn()` |
+| `is_aborted()`、`stats()`、`explain_plan()`、`retract()`、`retract_key()`、`retract_key_json[_str]()`、`clear_derived()`、`reset()` | `run()`、`query*()`、`explain()`、`explain_json[_str]()`、`fork()`、`load_program()`、`add_fact()`、`load_json_*()`、`register_lattice()`、`register_fn()` |
 
 **4 步标准解锁恢复流程**（已在 `T15` 完整验证）：
 
@@ -188,7 +189,7 @@ if eng.is_aborted() {
 
 | 变更操作 | 引擎执行策略 | 语义等价保证 |
 | :--- | :--- | :--- |
-| 向非加宽层调用 `add_fact` / `load_json_*` | 真正的 `EpochWindow` 半朴素增量传播；未受影响的低层直接 O(1) 跳过（`B3b-3` 比冷启动快 **30×–92×**） | 严格等价；碰到 `not`、`agg` 或非单调读取等跨层依赖时，仅重算受影响的下游闭包 |
+| 向非加宽层调用 `add_fact` / `load_json_*` | 真正的 `EpochWindow` 半朴素增量传播；未受影响的低层直接 O(1) 跳过（`B3b-3` 比冷启动快 **27×–96×**） | 严格等价；碰到 `not`、`agg` 或非单调读取等跨层依赖时，仅重算受影响的下游闭包 |
 | `add_fact` / `load_json_*` 触及可加宽递归层（`Interval` 或带 `widen` 的自定义格） | 自动将该层及其下游传递闭包标记为整层重播与重算 | 保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` 严格批处理等价（因为 Cousot 加宽结果与跨轮到达顺序相关） |
 | `retract` / `retract_key` | 标记被修改层及其下游传递闭包重算（`mark_recompute_closure`）；无关的低层和旁支层原封不动 | 跨越加宽、分层否定与聚合仍与从头全新计算完全一致，绝不留脏推导 |
 
@@ -202,4 +203,5 @@ if eng.is_aborted() {
 - **04** · [因果溯源图（`explain()`）、JSON 桥接与零 JSON 快速读取](04-provenance-json-rowview.md)
 - **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [引擎内部原理、Wasm32 内存预算与故障恢复](06-architecture-and-budgets.md) *（当前页面）*
+- **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
 - 返回 [核心包 API 与语法速查（`datalog-reference.md`）](datalog-reference.md)

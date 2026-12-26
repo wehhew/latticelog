@@ -294,4 +294,5 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 - **04** · [因果溯源图（`explain()`）、JSON 桥接与零 JSON 快速读取](04-provenance-json-rowview.md) *（当前页面）*
 - **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [引擎内部原理、Wasm32 内存预算与故障恢复](06-architecture-and-budgets.md)
+- **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
 - 返回 [核心包 API 与语法速查（`datalog-reference.md`）](datalog-reference.md)

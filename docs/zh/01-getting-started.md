@@ -149,7 +149,7 @@ test "validate embedded policy DSL" {
 }
 ```
 
-> **提示（使用自定义格或自定义函数时）**：`validate_program` 使用的是一个空的默认注册表。如果规则里引用了 `register_lattice` 或 `register_fn`，请在单测里先建一个 `Engine::new()`，注册好自定义扩展，再调用 `eng.load_program(POLICY_DSL)` 完成校验。
+> **提示（使用自定义格或自定义函数时）**：`validate_program` 使用的是一个空的默认注册表。如果规则里引用了自定义格（`register_lattice`）或自定义函数（`register_fn`），可以直接调用 `@latticelog.validate_program_with(POLICY_DSL, custom_lattices=[...], custom_fns=[(name, arity, is_monotone), ...])` 完成零闭包纯静态校验（也可以在单测里建一个 `Engine::new()`，注册好自定义扩展后再调用 `eng.load_program(POLICY_DSL)`）。
 
 ---
 
