@@ -5,6 +5,29 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ---
 
+## [@latticelog/core 0.2.3] - 2026-12-26
+
+> **Standalone JS/TS SDK Patch Release** — wraps unchanged MoonBit kernel **`wehhew/latticelog@0.2.2`** (**0 edits to `datalog/`**, **0-byte `.mbti` diff**).
+
+### Fixed (`@latticelog/core` Proof DAG Schema & Formatter Alignment)
+
+- **Aligned `ProofNode` & `ProofAggregate` TypeScript declarations (`bindings/js/src/types.ts`) with real kernel JSON output (`datalog/provenance.mbt`)**:
+  - Removed phantom `.d.ts` fields that were never emitted at runtime (`LatticeJoin.result`, `Widened.{before, after}`, `Narrowed.{before, after}`). TypeScript consumers who previously typed against those dead properties should migrate to the real kernel JSON fields:
+    - `LatticeJoin`: `value` (replaces phantom `result`).
+    - `Widened`: `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` (replaces phantom `before` / `after`).
+    - `Narrowed`: `prior_value`, `rhs_value`, `narrowed_value`, `step` (replaces phantom `before` / `after`).
+  - Added optional kernel fields to `ProofAggregate` (`group_key?`, `matched_count?`) and `NegatedAbsence` (`val_pattern?`, `stratum?`, `epoch?`, `expected?`, `actual?`) so both live engine DAGs and hand-constructed test DAGs type-check cleanly.
+- **Fixed `@latticelog/core/proof` formatters (`bindings/js/src/proof.ts`)**:
+  - `formatProofNodeLine` (and `formatProofTree` / `summarizeProofDag`) now reads real kernel fields instead of rendering `null`:
+    - `LatticeJoin`: `#<id> [LatticeJoin] <rel>(<key>; <value>)`
+    - `Widened`: `#<id> [Widened] <rel>(<key>): <prev_value> -> <widened_value>`
+    - `Narrowed`: `#<id> [Narrowed] <rel>(<key>): <prior_value> -> <narrowed_value>`
+    - `NegatedAbsence`: includes `; <val_pattern>` when `val_pattern !== undefined` (`#<id> [NegatedAbsence] not <rel>(<key_pattern>; <val_pattern>)`), otherwise `#<id> [NegatedAbsence] not <rel>(<key_pattern>)`.
+- **Decoupled `@latticelog/core` patch version from `wehhew/latticelog` kernel version**:
+  - `VERSION` (`"0.2.3"`) now tracks the `@latticelog/core` npm package version while `version()` (`"0.2.2"`) continues reporting the underlying MoonBit core engine version (`scripts/check_version_sync.py` enforces 3-way equality across `bindings/js/package.json`, `bindings/js/src/index.ts`, and `scripts/build_npm_core.mjs` `EXPECTED_PACKAGE_VERSION` with `js_major == core_major`, `js_minor == core_minor`, `js_patch >= core_patch`).
+
+---
+
 ## [0.2.2] - 2026-12-21
 
 > **100% API Backward-Compatible Patch Release** — **0 API Breaking Changes** and **0-byte `.mbti` diff** across both `wehhew/latticelog` and `wehhew/latticelog/lattice`.

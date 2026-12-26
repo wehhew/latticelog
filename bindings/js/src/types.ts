@@ -157,6 +157,8 @@ export interface ProofHead {
 export interface ProofAggregate {
   readonly op: string;
   readonly rel: string;
+  readonly group_key?: ReadonlyArray<unknown>;
+  readonly matched_count?: number;
   readonly result: unknown;
 }
 
@@ -181,7 +183,7 @@ export type ProofNode =
       readonly type: "LatticeJoin";
       readonly rel: string;
       readonly key: ReadonlyArray<unknown>;
-      readonly result: unknown;
+      readonly value: unknown;
       readonly inputs: ReadonlyArray<number>;
     }
   | {
@@ -190,8 +192,12 @@ export type ProofNode =
       readonly key: ReadonlyArray<unknown>;
       readonly prev_node: number;
       readonly trigger_node: number;
-      readonly before: unknown;
-      readonly after: unknown;
+      readonly prev_value: unknown;
+      readonly trigger_value: unknown;
+      readonly joined_value: unknown;
+      readonly widened_value: unknown;
+      readonly upgrades_count: number;
+      readonly threshold_k: number;
     }
   | {
       readonly type: "Narrowed";
@@ -199,14 +205,21 @@ export type ProofNode =
       readonly key: ReadonlyArray<unknown>;
       readonly prior_node: number;
       readonly rhs_node: number;
-      readonly before: unknown;
-      readonly after: unknown;
+      readonly prior_value: unknown;
+      readonly rhs_value: unknown;
+      readonly narrowed_value: unknown;
+      readonly step: number;
     }
   | {
       readonly type: "NegatedAbsence";
       readonly rel: string;
       readonly key_pattern: ReadonlyArray<unknown>;
+      readonly val_pattern?: unknown;
+      readonly stratum?: number;
+      readonly epoch?: number;
       readonly reason?: string;
+      readonly expected?: unknown;
+      readonly actual?: unknown;
     };
 
 export interface ProofDag {

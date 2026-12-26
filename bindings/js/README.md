@@ -1,6 +1,6 @@
 # `@latticelog/core`
 
-Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — compiled from pure MoonBit 1.0 (`wehhew/latticelog@0.2.2`).
+Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — package `0.2.3` (`VERSION`) compiled from pure MoonBit 1.0 kernel `wehhew/latticelog@0.2.2` (`version()`).
 
 - **Monotone fixed-point evaluation** over 9 built-in lattices (`Min<Int>`, `Max<Int>`, `Min<Float>`, `Max<Float>`, `BoolOr`, `BoolAnd`, `SetUnion`, `Flat<T>`, `Interval` with threshold widening & bounded narrowing), stratified `not`, and 6 aggregates.
 - **Static `E006` loop-safety checking** at program load time (`validateProgram` / `engine.loadProgram`).
@@ -12,13 +12,13 @@ Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloud
 
 ## Subpath Exports & Bundle Sizes
 
-Measured on `v0.2.2` (`moonc v1.0.0-rc3`, `esbuild@0.28.2`, pure `ES2022` `.d.ts` with `types: []` and `skipLibCheck: false`):
+Measured on `@latticelog/core@0.2.3` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-rc3`, `esbuild@0.28.2`, pure `ES2022` `.d.ts` with `types: []` and `skipLibCheck: false`):
 
 | Entrypoint | Purpose | Measured Output Size | Tree-Shakes `bridge-js.js`? |
 | :--- | :--- | :--- | :---: |
 | `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601,906 B` (`587.8 KiB`) raw / **`154.9 KiB` gz9** | Uses JS bridge |
 | `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `472,979 B` (`461.9 KiB`) raw / **`184.4 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
-| `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.6–3.5 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
+| `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.7–3.6 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
 | `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundler / Workers static Wasm imports | `472,979 B` (`461.9 KiB`) | Asset only |
 
 ---
@@ -108,6 +108,53 @@ const engine = supportsWasmRuntime()
 ```
 
 On browsers or Cloudflare Workers (where the `browser` / `workerd` export condition resolves to `dist/wasm-browser.js` with zero `node:*` imports), pass a `URL`, `Response`, `ArrayBuffer`, `Uint8Array`, or pre-compiled `WebAssembly.Module` to `loadWasmRuntime(source)`.
+
+---
+
+## Why-Provenance Inspection (`@latticelog/core/proof`)
+
+`@latticelog/core/proof` is a standalone, pure-JS inspection and formatting toolkit (`0 B` of engine code) for `ProofDag` objects returned by `engine.explain()` across all 6 kernel node kinds (`EdbFact`, `RuleDerivation`, `LatticeJoin`, `Widened`, `Narrowed`, `NegatedAbsence`):
+
+```text
+engine.explain(rel, key) -> ProofDag { version, root, nodes }
+  ├─ formatProofNodeLine(id, node)  -> single-line label for any of the 6 ProofNode variants
+  ├─ formatProofTree(dag)           -> indented causal tree from dag.root to base EdbFact leaves
+  ├─ summarizeProofDag(dag)         -> "<root line> (<N> nodes, <M> base facts)"
+  └─ collectProofLeaves / findProofNodes / countProofNodesByType
+```
+
+```ts
+import { Engine } from "@latticelog/core";
+import {
+  countProofNodesByType,
+  formatProofTree,
+  summarizeProofDag,
+} from "@latticelog/core/proof";
+
+using engine = new Engine({
+  enableProvenance: true,
+  widenDelay: 2,
+  narrowIterations: 4,
+  widenThresholds: [0, 64, 1024],
+});
+engine.loadProgram(`
+  lat Bag(k: Str; s: SetUnion).
+  lat Counter(name: Str; r: Interval).
+  Bag("k"; set[1]).
+  Bag("k"; set[2]).
+  Counter("i"; iv(0, 0)).
+  Counter("i"; iv_add(iv_meet(r, iv_le(99)), iv(1, 1))) :- Counter("i"; r).
+`);
+engine.run();
+
+const bagDag = engine.explain("Bag", ["k"]);
+const ctrDag = engine.explain("Counter", ["i"]);
+if (bagDag && ctrDag) {
+  console.log(summarizeProofDag(bagDag));      // #2 [LatticeJoin] Bag(k; {1, 2}) (3 nodes, 2 base facts)
+  console.log(countProofNodesByType(ctrDag));  // { EdbFact, RuleDerivation, LatticeJoin, Widened, Narrowed }
+  console.log(formatProofTree(ctrDag));        // #... [Narrowed] Counter(i): [0, 1024] -> [0, 100]
+}
+```
 
 ---
 
