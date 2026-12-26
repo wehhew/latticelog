@@ -12,10 +12,10 @@ import type { PlanSummary } from "./types.js";
 const jsBridge = createBridgeAdapter(rawJsBridge, "js");
 registerDefaultBridge(jsBridge);
 
-/** Package version string synchronized with `wehhew/latticelog`. */
-export const VERSION: string = "0.2.2";
+/** `@latticelog/core` npm package version string (may advance patch releases independently of `version()`). */
+export const VERSION: string = "0.2.3";
 
-/** Returns the underlying `wehhew/latticelog` core engine version string. */
+/** Returns the underlying `wehhew/latticelog` MoonBit core engine version string. */
 export function version(): string {
   return versionWithBridge(jsBridge);
 }

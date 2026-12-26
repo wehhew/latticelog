@@ -5,7 +5,12 @@ export type { ProofAggregate, ProofDag, ProofHead, ProofNode } from "./types.js"
 /** Formats a proof node's JSON value into concise human-readable text. */
 export function formatProofValue(v: unknown): string {
   if (v === null || v === undefined) return "null";
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+  if (
+    typeof v === "string" ||
+    typeof v === "number" ||
+    typeof v === "boolean" ||
+    typeof v === "bigint"
+  ) {
     return String(v);
   }
   if (Array.isArray(v)) {
@@ -130,19 +135,23 @@ export function formatProofNodeLine(id: number, node: ProofNode): string {
     }
     case "LatticeJoin": {
       const k = node.key.map(formatProofValue).join(", ");
-      return `#${id} [LatticeJoin] ${node.rel}(${k}; ${formatProofValue(node.result)})`;
+      return `#${id} [LatticeJoin] ${node.rel}(${k}; ${formatProofValue(node.value)})`;
     }
     case "Widened": {
       const k = node.key.map(formatProofValue).join(", ");
-      return `#${id} [Widened] ${node.rel}(${k}): ${formatProofValue(node.before)} -> ${formatProofValue(node.after)}`;
+      return `#${id} [Widened] ${node.rel}(${k}): ${formatProofValue(node.prev_value)} -> ${formatProofValue(node.widened_value)}`;
     }
     case "Narrowed": {
       const k = node.key.map(formatProofValue).join(", ");
-      return `#${id} [Narrowed] ${node.rel}(${k}): ${formatProofValue(node.before)} -> ${formatProofValue(node.after)}`;
+      return `#${id} [Narrowed] ${node.rel}(${k}): ${formatProofValue(node.prior_value)} -> ${formatProofValue(node.narrowed_value)}`;
     }
     case "NegatedAbsence": {
       const p = node.key_pattern.map(formatProofValue).join(", ");
-      return `#${id} [NegatedAbsence] not ${node.rel}(${p})`;
+      const val =
+        node.val_pattern !== undefined
+          ? `; ${formatProofValue(node.val_pattern)}`
+          : "";
+      return `#${id} [NegatedAbsence] not ${node.rel}(${p}${val})`;
     }
   }
 }

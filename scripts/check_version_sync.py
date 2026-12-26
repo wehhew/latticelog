@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Cross-module version lock verifier for `wehhew/latticelog`.
 
-Uses `datalog/moon.mod` `version` as the single source of truth and verifies
-that all standalone MoonBit modules, `@latticelog/core` JS/TS manifests, and
-build scripts stay 100% synchronized.
+Uses `datalog/moon.mod` `version` as the single source of truth for all MoonBit
+modules and build-script `EXPECTED_VERSION` checks, while enforcing a strict
+3-way equality and compatible patch SemVer lock (`js_major == core_major`,
+`js_minor == core_minor`, `js_patch >= core_patch`) across `@latticelog/core`
+(`bindings/js/package.json`, `bindings/js/src/index.ts`, and
+`scripts/build_npm_core.mjs` `EXPECTED_PACKAGE_VERSION`).
 """
 
 from __future__ import annotations
@@ -16,10 +19,21 @@ import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+_STRICT_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 _MOD_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
 _DATALOG_DEP_RE = re.compile(r'"wehhew/latticelog@([^"]+)"')
-_TS_VERSION_RE = re.compile(r'export\s+const\s+VERSION(?:\s*:\s*string)?\s*=\s*["\']([^"\']+)["\']')
-_MJS_EXPECTED_RE = re.compile(r'EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']')
+_TS_VERSION_RE = re.compile(
+    r'^export\s+const\s+VERSION(?:\s*:\s*string)?\s*=\s*["\']([^"\']+)["\']',
+    re.MULTILINE,
+)
+_MJS_EXPECTED_RE = re.compile(
+    r'^(?:export\s+)?const\s+EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']',
+    re.MULTILINE,
+)
+_MJS_EXPECTED_PKG_RE = re.compile(
+    r'^(?:export\s+)?const\s+EXPECTED_PACKAGE_VERSION\s*=\s*["\']([^"\']+)["\']',
+    re.MULTILINE,
+)
 
 
 def _read_text(path: Path) -> str:
@@ -31,10 +45,17 @@ def _extract_single(pattern: re.Pattern[str], text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _parse_strict_semver(ver: str) -> tuple[int, int, int] | None:
+    m = _STRICT_SEMVER_RE.fullmatch(ver)
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
 def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[str]]:
     """Checks all tracked manifests and build scripts against `datalog/moon.mod`.
 
-    Returns `(expected_version, errors)`.
+    Returns `(expected_core_version, errors)`.
     """
     errors: list[str] = []
     datalog_mod = repo_root / "datalog" / "moon.mod"
@@ -44,6 +65,13 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
     expected = _extract_single(_MOD_VERSION_RE, _read_text(datalog_mod))
     if not expected:
         return None, ["failed to parse version from datalog/moon.mod"]
+
+    core_semver = _parse_strict_semver(expected)
+    if core_semver is None:
+        return expected, [
+            f"[invalid-semver] datalog/moon.mod: version={expected!r} "
+            "(must be canonical SemVer MAJOR.MINOR.PATCH with ASCII digits and no leading zeros)"
+        ]
 
     # 1. Standalone MoonBit modules (module version + wehhew/latticelog@<ver> dependency)
     moon_modules: list[Path] = [
@@ -72,9 +100,27 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
                 f"[dep-mismatch] {rel}: wehhew/latticelog@{dep or '<missing>'} (expected {expected!r})"
             )
 
-    # 2. bindings/js/package.json
+    # 2. Build scripts (`EXPECTED_VERSION` strictly matches core `datalog/moon.mod`)
+    build_npm_text: str | None = None
+    for script_name in ("build_playground.mjs", "build_npm_core.mjs"):
+        script_path = repo_root / "scripts" / script_name
+        script_rel = script_path.relative_to(repo_root).as_posix()
+        if not script_path.is_file():
+            errors.append(f"[missing] {script_rel}")
+            continue
+        text = _read_text(script_path)
+        if script_name == "build_npm_core.mjs":
+            build_npm_text = text
+        s_ver = _extract_single(_MJS_EXPECTED_RE, text)
+        if s_ver != expected:
+            errors.append(
+                f"[version-mismatch] {script_rel}: EXPECTED_VERSION={s_ver!r} (expected {expected!r})"
+            )
+
+    # 3. `@latticelog/core` JS SDK 3-way package version lock + compatible SemVer patch bound
     pkg_json_path = repo_root / "bindings" / "js" / "package.json"
     pkg_rel = pkg_json_path.relative_to(repo_root).as_posix()
+    pkg_ver: str | None = None
     if not pkg_json_path.is_file():
         errors.append(f"[missing] {pkg_rel}")
     else:
@@ -83,33 +129,77 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
         except json.JSONDecodeError as exc:
             errors.append(f"[invalid-json] {pkg_rel}: {exc}")
         else:
-            if pkg.get("version") != expected:
+            if not isinstance(pkg, dict):
                 errors.append(
-                    f"[version-mismatch] {pkg_rel}: version={pkg.get('version')!r} (expected {expected!r})"
+                    f"[invalid-json] {pkg_rel}: expected JSON object, got {type(pkg).__name__}"
                 )
+            else:
+                raw_pkg_ver = pkg.get("version")
+                if isinstance(raw_pkg_ver, str) and raw_pkg_ver:
+                    pkg_ver = raw_pkg_ver
+                else:
+                    errors.append(f"[missing-version] {pkg_rel}: missing string `version`")
 
-    # 3. bindings/js/src/index.ts (`VERSION`)
     index_ts_path = repo_root / "bindings" / "js" / "src" / "index.ts"
     index_rel = index_ts_path.relative_to(repo_root).as_posix()
+    ts_ver: str | None = None
     if not index_ts_path.is_file():
         errors.append(f"[missing] {index_rel}")
     else:
         ts_ver = _extract_single(_TS_VERSION_RE, _read_text(index_ts_path))
-        if ts_ver != expected:
-            errors.append(f"[version-mismatch] {index_rel}: VERSION={ts_ver!r} (expected {expected!r})")
+        if ts_ver is None:
+            errors.append(f"[missing-version] {index_rel}: failed to parse exported `VERSION`")
 
-    # 4. Build scripts (`EXPECTED_VERSION`)
-    for script_name in ("build_playground.mjs", "build_npm_core.mjs"):
-        script_path = repo_root / "scripts" / script_name
-        script_rel = script_path.relative_to(repo_root).as_posix()
-        if not script_path.is_file():
-            errors.append(f"[missing] {script_rel}")
-            continue
-        s_ver = _extract_single(_MJS_EXPECTED_RE, _read_text(script_path))
-        if s_ver != expected:
+    npm_rel = "scripts/build_npm_core.mjs"
+    mjs_pkg_ver: str | None = None
+    if build_npm_text is not None:
+        mjs_pkg_ver = _extract_single(_MJS_EXPECTED_PKG_RE, build_npm_text)
+        if mjs_pkg_ver is None:
             errors.append(
-                f"[version-mismatch] {script_rel}: EXPECTED_VERSION={s_ver!r} (expected {expected!r})"
+                f"[missing-version] {npm_rel}: failed to parse `EXPECTED_PACKAGE_VERSION`"
             )
+
+    core_major, core_minor, core_patch = core_semver
+    for rel, field_name, val in (
+        (pkg_rel, "version", pkg_ver),
+        (index_rel, "VERSION", ts_ver),
+        (npm_rel, "EXPECTED_PACKAGE_VERSION", mjs_pkg_ver),
+    ):
+        if val is None:
+            continue
+        parsed = _parse_strict_semver(val)
+        if parsed is None:
+            errors.append(
+                f"[invalid-semver] {rel}: {field_name}={val!r} "
+                "(must be canonical SemVer MAJOR.MINOR.PATCH with ASCII digits and no leading zeros)"
+            )
+            continue
+        js_major, js_minor, js_patch = parsed
+        if js_major != core_major or js_minor != core_minor or js_patch < core_patch:
+            errors.append(
+                f"[semver-compat] {rel}: {field_name}={val!r} incompatible with datalog/moon.mod "
+                f"{expected!r} (require major=={core_major}, minor=={core_minor}, patch>={core_patch})"
+            )
+
+    if pkg_ver is not None and ts_ver is not None and ts_ver != pkg_ver:
+        errors.append(
+            f"[js-version-mismatch] {index_rel}: VERSION={ts_ver!r} != {pkg_rel} version={pkg_ver!r}"
+        )
+    if pkg_ver is not None and mjs_pkg_ver is not None and mjs_pkg_ver != pkg_ver:
+        errors.append(
+            f"[js-version-mismatch] {npm_rel}: EXPECTED_PACKAGE_VERSION={mjs_pkg_ver!r} "
+            f"!= {pkg_rel} version={pkg_ver!r}"
+        )
+    if (
+        pkg_ver is None
+        and ts_ver is not None
+        and mjs_pkg_ver is not None
+        and ts_ver != mjs_pkg_ver
+    ):
+        errors.append(
+            f"[js-version-mismatch] {npm_rel}: EXPECTED_PACKAGE_VERSION={mjs_pkg_ver!r} "
+            f"!= {index_rel} VERSION={ts_ver!r}"
+        )
 
     return expected, errors
 
@@ -124,17 +214,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    expected, errors = check_version_sync(args.repo_root.resolve())
+    root = args.repo_root.resolve()
+    expected, errors = check_version_sync(root)
     if errors:
         print(
-            f"Version sync check FAILED (expected {expected!r}, {len(errors)} issue(s)):",
+            f"Version sync check FAILED (core expected {expected!r}, {len(errors)} issue(s)):",
             file=sys.stderr,
         )
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"Version sync check PASSED (all modules & scripts aligned at {expected}).")
+    pkg_ver = json.loads(_read_text(root / "bindings" / "js" / "package.json"))["version"]
+    print(
+        f"Version sync check PASSED (core={expected}, @latticelog/core={pkg_ver})."
+    )
     return 0
 
 
