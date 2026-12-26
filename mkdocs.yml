@@ -81,6 +81,7 @@ nav:
       - 04. Provenance, JSON & FromRow: guides/04-provenance-json-rowview.md
       - 05. Industrial Cookbook: guides/05-cookbook.md
       - 06. Architecture & Budgets: guides/06-architecture-and-budgets.md
+      - 07. Ecosystem Overview: guides/07-ecosystem-overview.md
   - Reference (EN):
       - Package Guide (datalog): reference/datalog.md
       - Standalone Lattices (lattice): reference/lattice.md
@@ -94,6 +95,7 @@ nav:
       - 04. 溯源图、JSON 与 FromRow: zh/guides/04-provenance-json-rowview.md
       - 05. 四大工业实战范例: zh/guides/05-cookbook.md
       - 06. 内核架构、预算与恢复: zh/guides/06-architecture-and-budgets.md
+      - 07. 生态全景导读: zh/guides/07-ecosystem-overview.md
   - 中文参考:
       - 中文包总览 (datalog): zh/reference/datalog.md
       - 独立格包指南 (lattice): zh/reference/lattice.md

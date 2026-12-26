@@ -18,8 +18,9 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 - `tools/analysis_kit/` — standalone static-analysis rule templates (taint, constant propagation, interval bounds).
 - `tools/codegen/` — deterministic MoonBit `FromRow` struct and wrapper generator consuming `validate_program_with`.
 - `playground/` — standalone browser Offline SBOM Auditor & Lattice Datalog Playground (Wasm-GC + minified JS ESM `foreign_library`; `playground/web/dist/` is gitignored and built by `scripts/build_playground.mjs`).
-- `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Playground builder, Wasm size probe, mutation & diff harnesses.
-- `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, Playground CI contract, and VS Code grammar parity.
+- `bindings/js/` — zero-runtime-dependency npm package `@latticelog/core` (MoonBit `bindings/js/bridge/` 21-export handle-table `foreign_library` + sync JS ESM, `/proof`, & tree-shakable Wasm-GC TypeScript SDK + 4 production templates; `bindings/js/dist/` and `bindings/js/node_modules/` are gitignored and built by `scripts/build_npm_core.mjs`).
+- `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Playground and JS binding builders, Wasm size probe, mutation & diff harnesses.
+- `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, Playground/JS binding CI contracts, and VS Code grammar parity.
 - `editors/vscode/` — static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`).
 - `docs/`, `docs/zh/`, `mkdocs.yml` — bilingual user guides assembled into MkDocs Material.
 
@@ -59,7 +60,7 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | `ValId`/`ValTable`, SoA `Table`, Zone Map, `FlatHashIndex`, `PlanOp`, `eval.mbt` | [03-storage-index-plan.md](agent-docs/03-storage-index-plan.md) | `datalog/exec.mbt`, `datalog/engine.mbt`, `datalog/stage8_wbtest.mbt` | `moon test datalog/value_wbtest.mbt --target wasm-gc` |
 | `Engine`, `fork()`, `EpochWindow`, `narrow.mbt`, `ProofArena`, JSON bridge, `.mbti` | [04-engine-exec-provenance-json.md](agent-docs/04-engine-exec-provenance-json.md) | `datalog/extends.mbt`, `test/stage5_test.mbt`, `test/stage9_test.mbt` | `moon test test/engine_test.mbt --target wasm-gc` |
 | Blackbox/whitebox tests, `RefOracle`, fuzzing, diff oracles | [05-testing-and-oracles.md](agent-docs/05-testing-and-oracles.md) | `scripts/lattice_diff.py`, `scripts/souffle_diff.py`, `scripts/verify_mutations.py` | `moon test --target wasm-gc` |
-| `tools/*`, `playground/*`, `scripts/*`, CI workflows, MkDocs, VS Code grammar | [06-tooling-ci-and-docs.md](agent-docs/06-tooling-ci-and-docs.md) | `mkdocs.yml`, `docs/` <-> `docs/zh/`, `tests/test_*.py` | `python3 scripts/ci_self_audit.py` |
+| `tools/*`, `playground/*`, `bindings/js/*`, `scripts/*`, CI workflows, MkDocs, VS Code grammar | [06-tooling-ci-and-docs.md](agent-docs/06-tooling-ci-and-docs.md) | `mkdocs.yml`, `docs/` <-> `docs/zh/`, `tests/test_*.py` | `python3 scripts/ci_self_audit.py` |
 
 ## 4. High-Risk Cross-File Coupling Matrix
 
@@ -73,7 +74,7 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | Change `Value` variants or JSON codec sentinels | Update `datalog/value.mbt`, `datalog/value_ops.mbt`, `datalog/json_codec.mbt`, `datalog/provenance.mbt`, `tools/souffle_diff/eval.mbt`, and `scripts/lattice_diff.py`. |
 | Change `PlanOp` or join/optimizer behavior | Update `datalog/plan.mbt`, `datalog/exec.mbt`, `datalog/stage8_wbtest.mbt`, and `test/stage8_test.mbt`. |
 | Change public APIs or trait `extend`s | Update `datalog/extends.mbt` / `datalog/lattice/extends.mbt`, regenerate `.mbti` via `moon -C datalog info`, and run `moon check --deny-warn`. |
-| Bump `wehhew/latticelog` version | Synchronize version and `wehhew/latticelog@...` imports in `playground/moon.mod`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs`. |
+| Bump `wehhew/latticelog` version | Synchronize version and `wehhew/latticelog@...` imports in `playground/moon.mod`, `bindings/js/bridge/moon.mod`, `bindings/js/package.json`, `bindings/js/src/index.ts`, `tools/*/moon.mod`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs`. |
 | Edit `docs/`, `docs/zh/`, `README*.md`, or `datalog/*/README.md` | Keep EN/ZH doc parity (`BilingualDrift`), reachability from home/`mkdocs.yml` nav (`OrphanDoc`), and `scripts/prepare_docs_site.py`. Never put relative links escaping `datalog/` in `datalog/README.md` or `datalog/lattice/README.md` (`BrokenPackageReadmeLink`), and always use absolute HTTPS URLs for the GitHub Pages Playground. |
 
 ## 5. Standard Local Verification Gate
@@ -81,8 +82,9 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 Run before opening a PR to `dev` (mirrors [CONTRIBUTING.md](CONTRIBUTING.md) and `.github/workflows/ci.yml`):
 
 ```bash
-# 1. Hygiene, package purity, and 4-target warning-free check
+# 1. Hygiene, version sync, package purity, and 4-target warning-free check
 python3 scripts/check_repo_hygiene.py
+python3 scripts/check_version_sync.py
 moon -C datalog package --list
 moon check --deny-warn --target wasm-gc
 moon check --deny-warn --target wasm
@@ -95,10 +97,12 @@ moon test --target wasm
 moon test --target js
 moon test --target native
 
-# 3. Playground, dogfood CI self-audit, standalone tools, docs assembly, and Python test suites
+# 3. Playground, JS binding, doc-tests, dogfood CI self-audit, standalone tools, docs assembly, and Python suites
 moon -C playground check --target wasm-gc --deny-warn
 moon -C playground check --target js --deny-warn
 node scripts/build_playground.mjs --smoke
+node scripts/build_npm_core.mjs --test --require-wasm --templates --verify-pack
+python3 scripts/check_doc_codeblocks.py
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/analysis_kit test --target wasm-gc
@@ -117,8 +121,8 @@ python3 scripts/lattice_diff.py --seed 42 --rounds 200
 # Directed semantic mutation suite (requires clean git worktree)
 python3 scripts/verify_mutations.py --target wasm-gc
 
-# Release Wasm binary size probe
-python3 scripts/measure_wasm_size.py
+# Release Wasm binary size probe & budget check
+python3 scripts/measure_wasm_size.py --max-wasm-gc-raw-kb 550 --max-wasm-gc-gz-kb 200
 ```
 
 ## 6. Reference Pointers (Single Sources of Truth)

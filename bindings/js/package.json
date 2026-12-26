@@ -1,0 +1,69 @@
+{
+  "name": "@latticelog/core",
+  "version": "0.2.2",
+  "description": "Zero-dependency Lattice Datalog engine with monotone fixed-point evaluation, static E006 loop-safety checking, and Why-Provenance Proof DAGs for Node.js, Edge Workers, and Browsers.",
+  "license": "Apache-2.0",
+  "author": "wehhew",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wehhew/latticelog.git",
+    "directory": "bindings/js"
+  },
+  "homepage": "https://wehhew.github.io/latticelog/",
+  "bugs": {
+    "url": "https://github.com/wehhew/latticelog/issues"
+  },
+  "keywords": [
+    "datalog",
+    "lattice",
+    "static-analysis",
+    "provenance",
+    "sbom",
+    "rbac",
+    "policy-engine",
+    "wasm-gc",
+    "moonbit"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": ["./dist/index.js"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./proof": {
+      "types": "./dist/proof.d.ts",
+      "import": "./dist/proof.js",
+      "default": "./dist/proof.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "workerd": "./dist/wasm-browser.js",
+      "browser": "./dist/wasm-browser.js",
+      "node": "./dist/wasm-node.js",
+      "import": "./dist/wasm-browser.js",
+      "default": "./dist/wasm-browser.js"
+    },
+    "./latticelog.wasm": "./dist/latticelog_core.wasm"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build_npm_core.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

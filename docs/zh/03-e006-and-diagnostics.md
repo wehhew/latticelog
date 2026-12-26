@@ -74,6 +74,7 @@ flowchart TD
 `Min<Int>` 的数值只往**小**走（`20 -> 5`），所以 `d >= 10` 或 `d == 1` 刚成立完，下一轮找到更短路径就会反悔变成假。
 
 **报错反例（`E006`）**：
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 rel Edge(a: Str, b: Str, w: Int).
 lat Dist(a: Str, b: Str; cost: Min<Int>).
@@ -92,6 +93,8 @@ error[E006]: non-monotone or anti-monotone filter on lattice variable in the sam
 
 **正确修法**：上限过滤（`d <= 100`）随数值变小永远不会反悔，可以留在循环里；把 `d >= 10` 或 `d == 1` 挪到下一阶段的新表：
 ```datalog
+rel Edge(a: Str, b: Str, w: Int).
+lat Dist(a: Str, b: Str; cost: Min<Int>).
 rel Far(a: Str, b: Str).
 Dist(a, b; w) :- Edge(a, b, w).
 Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d <= 100.
@@ -105,6 +108,7 @@ Far(a, b) :- Dist(a, b; d), d >= 10.
 把循环里还在变的格值当主键（或者用同一个变量把两个正在变的格连接起来：`Dist(x; d), Dist(y; d)`），会把半成品数值永久写进主键空间，后续没法擦除。
 
 **报错反例（`E006`）**：
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 lat Dist(x: Int; d: Min<Int>).
 Dist(d; d + 1) :- Dist(x; d).
@@ -136,6 +140,7 @@ EqualDist(x, y) :- Dist(x; d), Dist(y; d).
 - **`Flat<Bool>`** 的方向是 `Bottom < Const(true) < Top`。一开始是 `true`，后面进来一个冲突的 `false` 就会升成 `Top`，让 `v == true` 翻成假！`Flat<T>` 循环里只有 `is_top(v)` 和 `v == Top` 不会反悔。
 
 **报错反例（`E006`）**：
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 lat AllOk(k: Str; b: BoolAnd).
 AllOk(k; false) :- AllOk(k; b), b.
@@ -170,6 +175,7 @@ DefinitelyTrue(k) :- Flag(k; v), v == true.  // 下一阶段：结果已定死�
 区间一旦加宽（`[0, 5] -> [-inf, 5]`），`iv_lo(r)` 会从 `0` 变成 `Skip`，`iv_is_bounded(r)` 也会从 `true` 翻成 `false`。因此 `iv_lo`、`iv_hi`、`iv_is_empty`、`iv_is_bounded`、`iv`、`iv_point` 都只能在循环外对已定死的区间使用。
 
 **报错反例（`E006`）**：
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 lat Bounds(x: Str; r: Interval).
 Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
@@ -200,6 +206,7 @@ Summary(x, iv_lo(r), iv_hi(r)) :- Bounds(x; r), iv_is_bounded(r).
 `not` 只能接表名，用来判断“表里不存在这一行”。把 `not` 写在函数前面会直接报 `E005`：
 
 **报错反例（`E005`）**：
+<!-- doc-test: expect-error=E005 -->
 ```datalog
 lat F(x: Str; v: Flat<Int>).
 rel Out(x: Str).
@@ -220,6 +227,7 @@ error[E005]: `is_top` is a function, not a relation; `not` is reserved for relat
 同样地，如果一张表经过 `not` 或 `agg` 又绕回了自己，两头都得等对方先算完，根本没法排阶段，会报 `E003`：
 
 **报错反例（`E003`）**：
+<!-- doc-test: expect-error=E003 -->
 ```datalog
 rel Node(x: Str).
 rel P(x: Str).
@@ -246,6 +254,7 @@ error[E003]: unstratifiable cycle through negation `not Q`: `Q` -> `P` -> `Q`
 规则表头、过滤条件、`not` 匹配和 `agg` 分组键里出现的每一个变量，都必须先从某条正向表匹配里拿到值（或者由基于正向表算出来的无环 `let`/`agg` 给出）。否则引擎根本不知道该给这个变量枚举什么值。
 
 **报错反例（`E002`）**：
+<!-- doc-test: expect-error=E002 -->
 ```datalog
 rel Node(x: Str).
 rel Edge(u: Str, v: Str).

@@ -74,6 +74,7 @@ Every `DatalogError` carries a stable code (`err.code()`), typed `ErrorKind` (`e
 In `Min<Int>`, costs only move **down** (`20 -> 5`). A check like `d >= 10` (or `d == 1`) can pass on an early round and then become false once a shorter path is found.
 
 **Rejected (`E006`)**:
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 rel Edge(a: Str, b: Str, w: Int).
 lat Dist(a: Str, b: Str; cost: Min<Int>).
@@ -92,6 +93,8 @@ error[E006]: non-monotone or anti-monotone filter on lattice variable in the sam
 
 **Fix**: Upper caps (`d <= 100`) stay true as numbers shrink, so they are safe inside the loop. Move `d >= 10` (or `d == 1`) into a separate table in the next phase:
 ```datalog
+rel Edge(a: Str, b: Str, w: Int).
+lat Dist(a: Str, b: Str; cost: Min<Int>).
 rel Far(a: Str, b: Str).
 Dist(a, b; w) :- Edge(a, b, w).
 Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d <= 100.
@@ -105,6 +108,7 @@ Far(a, b) :- Dist(a, b; d), d >= 10.
 Copying a still-changing lattice value into a primary-key column — or joining two changing lattice rows on the same variable (`Dist(x; d), Dist(y; d)`) — bakes temporary intermediate numbers into keys that can never be undone later.
 
 **Rejected (`E006`)**:
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 lat Dist(x: Int; d: Min<Int>).
 Dist(d; d + 1) :- Dist(x; d).
@@ -136,6 +140,7 @@ EqualDist(x, y) :- Dist(x; d), Dist(y; d).
 - **`Flat<Bool>`** moves `Bottom < Const(true) < Top`. A key holding `true` can upgrade to `Top` if a conflicting `false` arrives, flipping `v == true` to false! Inside a `Flat<T>` loop, only `is_top(v)` and `v == Top` stay true once triggered.
 
 **Rejected (`E006`)**:
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 lat AllOk(k: Str; b: BoolAnd).
 AllOk(k; false) :- AllOk(k; b), b.
@@ -170,6 +175,7 @@ DefinitelyTrue(k) :- Flag(k; v), v == true.  // Next stratum: Discrete read
 When an `Interval` widens (`[0, 5] -> [-inf, 5]`), `iv_lo(r)` changes from `0` to `Skip` and `iv_is_bounded(r)` flips from `true` to `false`. Because those answers can disappear mid-loop, `iv_lo`, `iv_hi`, `iv_is_empty`, `iv_is_bounded`, `iv`, and `iv_point` are only allowed on finished values (not on an active loop's `Interval`).
 
 **Rejected (`E006`)**:
+<!-- doc-test: expect-error=E006 -->
 ```datalog
 lat Bounds(x: Str; r: Interval).
 Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
@@ -200,6 +206,7 @@ Summary(x, iv_lo(r), iv_hi(r)) :- Bounds(x; r), iv_is_bounded(r).
 `not` is strictly for checking that a row is absent from a table. Putting `not` in front of a function call raises `E005`:
 
 **Rejected (`E005`)**:
+<!-- doc-test: expect-error=E005 -->
 ```datalog
 lat F(x: Str; v: Flat<Int>).
 rel Out(x: Str).
@@ -220,6 +227,7 @@ error[E005]: `is_top` is a function, not a relation; `not` is reserved for relat
 Likewise, if a table feeds back into itself through `not` or `agg`, neither side can finish first — that fails with `E003`:
 
 **Rejected (`E003`)**:
+<!-- doc-test: expect-error=E003 -->
 ```datalog
 rel Node(x: Str).
 rel P(x: Str).
@@ -246,6 +254,7 @@ error[E003]: unstratifiable cycle through negation `not Q`: `Q` -> `P` -> `Q`
 Every variable used in a rule head, filter, `not` match, or `agg` group-by key must first get its value from a positive table match (or from an acyclic `let`/`agg` built on one). Otherwise the engine wouldn't know which values to try!
 
 **Rejected (`E002`)**:
+<!-- doc-test: expect-error=E002 -->
 ```datalog
 rel Node(x: Str).
 rel Edge(u: Str, v: Str).

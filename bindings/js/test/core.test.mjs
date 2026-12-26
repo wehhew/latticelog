@@ -1,0 +1,736 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import * as core from "../dist/index.js";
+import * as proof from "../dist/proof.js";
+import * as wasmMod from "../dist/wasm-node.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DIST_DIR = path.resolve(__dirname, "..", "dist");
+const WASM_PATH = path.join(DIST_DIR, "latticelog_core.wasm");
+
+const {
+  DatalogError,
+  Engine,
+  VERSION,
+  custom,
+  float,
+  int,
+  interval,
+  intervalEmpty,
+  isCustomValue,
+  isFloatValue,
+  isIntervalValue,
+  isTopValue,
+  isValSet,
+  shredExpr,
+  shredRule,
+  shredSpec,
+  shredStep,
+  top,
+  valSet,
+  validateProgram,
+  version,
+} = core;
+
+const REQUIRE_WASM = process.env.LATTICELOG_REQUIRE_WASM === "1";
+const WASM_SUPPORTED = wasmMod.supportsWasmRuntime();
+
+/** @type {Array<{ label: string, createEngine: (cfg?: any) => any, validate: (src: string) => any, getVersion: () => string }>} */
+const BACKENDS = [
+  {
+    label: "js-esm",
+    createEngine: (cfg) => new Engine(cfg),
+    validate: (src) => validateProgram(src),
+    getVersion: () => version(),
+  },
+];
+
+let sharedWasmRuntime = null;
+if (WASM_SUPPORTED) {
+  sharedWasmRuntime = await wasmMod.loadWasmRuntime();
+  BACKENDS.push({
+    label: "wasm-gc",
+    createEngine: (cfg) => sharedWasmRuntime.createEngine(cfg),
+    validate: (src) => sharedWasmRuntime.validateProgram(src),
+    getVersion: () => sharedWasmRuntime.version(),
+  });
+} else if (REQUIRE_WASM) {
+  throw new Error(
+    `LATTICELOG_REQUIRE_WASM=1 set, but supportsWasmRuntime() is false on Node ${process.version}`,
+  );
+}
+
+function assertDatalogError(fn, expectedCode, expectedKind) {
+  let caught = null;
+  try {
+    fn();
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught !== null, `expected DatalogError(${expectedCode}), but succeeded`);
+  assert.equal(
+    DatalogError.isDatalogError(caught),
+    true,
+    `expected DatalogError.isDatalogError(err) === true, got ${String(caught)}`,
+  );
+  assert.equal(caught.name, "DatalogError");
+  assert.equal(caught.code, expectedCode, `got ${caught.code}: ${caught.message}`);
+  if (expectedKind) {
+    assert.equal(caught.kind, expectedKind);
+  }
+  return caught;
+}
+
+test("version, createRequire sync load, shared Engine class, and WasmSource variants", async () => {
+  assert.equal(VERSION, "0.2.2");
+  assert.equal(version(), "0.2.2");
+
+  // Synchronous createRequire load (proves zero top-level await)
+  const req = createRequire(import.meta.url);
+  const syncCore = req(path.join(DIST_DIR, "index.js"));
+  assert.equal(syncCore.VERSION, "0.2.2");
+  assert.equal(syncCore.version(), "0.2.2");
+
+  // Memoized supportsWasmRuntime()
+  assert.equal(wasmMod.supportsWasmRuntime(), WASM_SUPPORTED);
+
+  if (WASM_SUPPORTED && sharedWasmRuntime) {
+    assert.equal(sharedWasmRuntime.backend, "wasm-gc");
+    assert.equal(sharedWasmRuntime.version(), "0.2.2");
+    const we = sharedWasmRuntime.createEngine();
+    assert.equal(we instanceof Engine, true, "wasmEng instanceof Engine must be true");
+    assert.equal(we.backend, "wasm-gc");
+    we.dispose();
+
+    // Test every WasmSource variant: Uint8Array, ArrayBuffer, WebAssembly.Module, Response-like, URL, string path
+    const rawBytes = fs.readFileSync(WASM_PATH);
+    const u8 = new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+    const ab = u8.slice().buffer;
+    const mod = new WebAssembly.Module(u8, {
+      builtins: ["js-string"],
+      importedStringConstants: "_",
+    });
+    const respLike = { async arrayBuffer() { return ab.slice(0); } };
+    const fileUrl = pathToFileURL(WASM_PATH);
+
+    for (const src of [u8, ab, mod, respLike, fileUrl, WASM_PATH]) {
+      const rt = await wasmMod.loadWasmRuntime(src);
+      assert.equal(rt.version(), "0.2.2");
+      const eng = rt.createEngine();
+      assert.equal(eng instanceof Engine, true);
+      eng.dispose();
+    }
+
+    const convEng = await wasmMod.createWasmEngine({ enableProvenance: true });
+    assert.equal(convEng instanceof Engine, true);
+    convEng.dispose();
+  } else {
+    // Verify loadWasmRuntime rejects with E017 BEFORE attempting any network fetch or disk read
+    const wasmBrowserMod = await import("../dist/wasm-browser.js");
+    const origFetch = globalThis.fetch;
+    let fetchCalled = false;
+    globalThis.fetch = async () => {
+      fetchCalled = true;
+      throw new Error("unexpected fetch");
+    };
+    try {
+      await assert.rejects(
+        () => wasmBrowserMod.loadWasmRuntime(),
+        (err) => err instanceof DatalogError && err.code === "E017",
+      );
+      assert.equal(fetchCalled, false, "loadWasmRuntime must not fetch .wasm when unsupported");
+      await assert.rejects(
+        () => wasmMod.loadWasmRuntime(),
+        (err) => err instanceof DatalogError && err.code === "E017",
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+
+  // Prototype-key column name (`toString`) must not collide with `Object.prototype` in Engine.query()
+  const protoEng = new Engine();
+  try {
+    protoEng.loadProgram("rel Obj(id: Int, toString: Set).");
+    protoEng.addFact("Obj", [1n, ["a"]]);
+    protoEng.run();
+    const rows = protoEng.query("Obj", {
+      intEncoding: "string",
+      colEncodings: { id: "bigint" },
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, 1n);
+    assert.equal(Array.isArray(rows[0].toString), true);
+  } finally {
+    protoEng.dispose();
+  }
+});
+
+test("dual-backend 100% byte-exact parity across all 21 bridge primitives", () => {
+  const dsl = `
+    rel Edge(a: Str, b: Str, w: Int).
+    rel Flag().
+    lat Dist(n: Str; d: Min<Int>).
+    lat Tags(n: Str; t: SetUnion).
+    lat Bounds(n: Str; r: Interval).
+    Dist("a"; 0).
+    Dist(b; d + w) :- Dist(a; d), Edge(a, b, w).
+    Tags(n; set[n]) :- Dist(n; _).
+    Bounds(n; iv_point(d)) :- Dist(n; d).
+  `;
+
+  function runFullTranscript(b) {
+    const planStatic = b.validate(dsl);
+    const e = b.createEngine({
+      enableProvenance: true,
+      widenDelay: 2,
+      narrowIterations: 2,
+      widenThresholds: [0, 16n, "64"],
+    });
+    try {
+      e.loadProgram(dsl);
+      const planLive = e.explainPlan();
+      const flagAdded = e.addFact("Flag", []);
+      const flagDup = e.addFact("Flag", {});
+      const edge1 = e.addFact("Edge", ["a", "b", 3]);
+      const batchN = e.addFacts("Edge", [
+        ["b", "c", 4],
+        { a: "a", b: "c", w: 10 },
+      ]);
+      const rowsN = e.loadJsonRows(
+        "Edge",
+        [{ a: "c", b: "d", w: "2" }],
+        { strictKeys: true },
+      );
+      const stats1 = e.run();
+      const qDist = e.query("Dist", { intEncoding: "string" });
+      const qFlag = e.query("Flag");
+      const qTags = e.query("Tags", { intEncoding: "string" });
+      const qBounds = e.query("Bounds", { intEncoding: "string" });
+      const proofC = e.explain("Dist", ["c"]);
+      const proofFlag = e.explain("Flag", []);
+      const proofMissing = e.explain("Dist", ["zzz"]);
+      const wfResult = e.withFork((child) => {
+        child.addFact("Edge", ["a", "c", 1]);
+        child.run();
+        return child.query("Dist", { intEncoding: "string" });
+      });
+      const retExact = e.retract("Edge", ["a", "c", 10]);
+      const retKey = e.retractKey("Edge", { a: "c", b: "d", w: 2 });
+      const retFlag = e.retract("Flag", []);
+      e.clearDerived();
+      const stats2 = e.run();
+      const statsSnap = e.stats();
+      const aborted = e.isAborted();
+      e.reset();
+      const postResetRels = e.explainPlan().relations.length;
+      const docRoot = e.loadJsonDoc({ k: [1, true, "hi"] }, { prefix: "J", maxDepth: 16 });
+      e.loadProgram(dsl);
+      const shredN = e.loadJsonShred(
+        { items: [{ src: "x", dst: "y", w: 7 }] },
+        shredSpec([
+          shredRule({
+            path: [shredStep.field("items"), shredStep.eachElem()],
+            rel: "Edge",
+            cols: [
+              shredExpr.field("src"),
+              shredExpr.field("dst"),
+              shredExpr.field("w"),
+            ],
+          }),
+        ]),
+      );
+      return JSON.stringify({
+        ver: b.getVersion(),
+        planStatic,
+        planLive,
+        flagAdded,
+        flagDup,
+        edge1,
+        batchN,
+        rowsN,
+        stats1,
+        qDist,
+        qFlag,
+        qTags,
+        qBounds,
+        proofC,
+        proofFlag,
+        proofMissing,
+        wfResult,
+        retExact,
+        retKey,
+        retFlag,
+        stats2,
+        statsSnap,
+        aborted,
+        postResetRels,
+        docRoot,
+        shredN,
+      });
+    } finally {
+      e.dispose();
+    }
+  }
+
+  const outputs = BACKENDS.map((b) => ({ label: b.label, out: runFullTranscript(b) }));
+  if (outputs.length > 1) {
+    assert.equal(outputs[1].out, outputs[0].out, "JS ESM vs Wasm-GC parity diff!");
+  }
+  const parsed = JSON.parse(outputs[0].out);
+  assert.equal(parsed.ver, "0.2.2");
+  assert.equal(parsed.postResetRels, 0);
+  assert.equal(parsed.flagAdded, true);
+  assert.equal(parsed.flagDup, false);
+  assert.deepEqual(parsed.qDist, [
+    { n: "a", d: "0" },
+    { n: "b", d: "3" },
+    { n: "c", d: "7" },
+    { n: "d", d: "9" },
+  ]);
+  assert.equal(parsed.proofMissing, null);
+  assert.ok(parsed.proofC && parsed.proofC.nodes);
+  assert.ok(proof.summarizeProofDag(parsed.proofC).includes("Dist"));
+  assert.ok(proof.formatProofTree(parsed.proofC).includes("EdbFact"));
+  assert.ok(proof.collectProofLeaves(parsed.proofC).length >= 2);
+  assert.ok(proof.countProofNodesByType(parsed.proofC).EdbFact >= 2);
+  assert.ok(proof.findProofNodes(parsed.proofC, (n) => n.type === "EdbFact").length >= 2);
+  // Check snake_case PlanSummary matches MoonBit ToJson exactly
+  const flagSchema = parsed.planStatic.relations.find((r) => r.name === "Flag");
+  assert.deepEqual(flagSchema.key_cols, []);
+  assert.equal("lattice" in flagSchema, false);
+  const distSchema = parsed.planStatic.relations.find((r) => r.name === "Dist");
+  assert.deepEqual(distSchema.lattice, ["d", "MinInt"]);
+});
+
+for (const b of BACKENDS) {
+  test(`[${b.label}] addFacts 100% atomicity on E004 and E017`, () => {
+    const e1 = b.createEngine();
+    try {
+      e1.loadProgram("rel R(k: Str, n: Int).");
+      assertDatalogError(
+        () =>
+          e1.addFacts("R", [
+            ["a", 1],
+            ["b", 2],
+            ["c", "not-an-int"],
+          ]),
+        "E004",
+        "TypeMismatch",
+      );
+      e1.run();
+      assert.deepEqual(e1.query("R"), [], "partial commit leaked on E004!");
+    } finally {
+      e1.dispose();
+    }
+
+    const e2 = b.createEngine({ maxFacts: 2 });
+    try {
+      e2.loadProgram("rel R(k: Str, n: Int).");
+      assertDatalogError(
+        () =>
+          e2.addFacts("R", [
+            ["a", 1],
+            ["b", 2],
+            ["c", 3],
+          ]),
+        "E017",
+        "ResourceLimitExceeded",
+      );
+      assert.equal(e2.isAborted(), false);
+      e2.run();
+      assert.deepEqual(e2.query("R"), [], "partial commit leaked on E017!");
+    } finally {
+      e2.dispose();
+    }
+  });
+
+  test(`[${b.label}] strict numeric precision, Int64/Float/Set/Any/Interval/Flat/Custom lossless round-trip`, () => {
+    const e = b.createEngine({ enableProvenance: true });
+    try {
+      e.loadProgram(`
+        rel IntRel(id: Int).
+        rel FloatRel(x: Float).
+        rel AnyRel(k: Str, v: Any).
+        rel SetRel(k: Str, s: Set).
+        lat FlatInt(k: Str; v: Flat<Int>).
+        lat FlatFloat(k: Str; v: Flat<Float>).
+        lat IvRel(k: Str; r: Interval).
+      `);
+
+      // 1. Unsafe JS number 9007199254740993 (=== 9007199254740992.0) MUST throw E014 on Int column
+      const unsafeNum = 9007199254740993;
+      assertDatalogError(() => e.addFact("IntRel", [unsafeNum]), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.addFacts("IntRel", [[unsafeNum]]), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.loadJsonRows("IntRel", [{ id: unsafeNum }]), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.retract("IntRel", [unsafeNum]), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.retractKey("IntRel", [unsafeNum]), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.explain("IntRel", [unsafeNum]), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.addFact("IvRel", ["k", { $interval: { lo: unsafeNum, hi: null } }]), "E014", "JsonPrecisionError");
+
+      // 2. Explicit float(42) into Int column via addFact MUST throw E004
+      assertDatalogError(() => e.addFact("IntRel", [float(42)]), "E004", "TypeMismatch");
+      // Bare string into Int column via addFact/retract/explain MUST NOT AsString-fallback
+      assertDatalogError(() => e.addFact("IntRel", ["42"]), "E004", "TypeMismatch");
+      assertDatalogError(() => e.retract("IntRel", ["42"]), "E004", "TypeMismatch");
+      assertDatalogError(() => e.explain("IntRel", ["42"]), "E004", "TypeMismatch");
+
+      // 3. Exact bigint 9007199254740993n, INT64_MIN, INT64_MAX round-trip losslessly
+      const big = 9007199254740993n;
+      const iMin = -9223372036854775808n;
+      const iMax = 9223372036854775807n;
+      e.addFacts("IntRel", [[big], [iMin], [iMax]]);
+      assertDatalogError(() => int(9223372036854775808n), "E014", "JsonPrecisionError");
+      assertDatalogError(() => e.addFact("IntRel", [9223372036854775808n]), "E014", "JsonPrecisionError");
+
+      // 4. BigInt into Float column MUST throw E014 (no silent double rounding)
+      assertDatalogError(() => e.addFact("FloatRel", [big]), "E014", "JsonPrecisionError");
+      // NaN / Infinity MUST throw E012; string "NaN" MUST throw E013 (not E012)
+      assertDatalogError(() => e.addFact("FloatRel", [Number.NaN]), "E012", "FloatNonFinite");
+      assertDatalogError(() => e.addFact("FloatRel", [Number.POSITIVE_INFINITY]), "E012", "FloatNonFinite");
+      assertDatalogError(() => float(Number.NaN), "E012", "FloatNonFinite");
+      assertDatalogError(() => e.addFact("FloatRel", ["NaN"]), "E013", "InvalidJson");
+      e.addFacts("FloatRel", [[1.5], [float(42)], [0]]);
+
+      // 5. Set([Int(1), Str("1"), Float(1.0)]) & Any integer-valued Float(1.0) round-trip 100% losslessly
+      const customVal = custom(7, new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
+      e.addFacts("SetRel", [
+        ["mixed", valSet([1n, "1", float(1), big])],
+      ]);
+      e.addFacts("AnyRel", [
+        ["f1", float(1)],
+        ["i1", 1n],
+        ["s1", "1"],
+        ["c7", customVal],
+      ]);
+      e.addFacts("FlatInt", [["a", 10n], ["a", 20n], ["t", top()]]);
+      e.addFacts("FlatFloat", [["a", float(1)], ["t", top()]]);
+      e.addFacts("IvRel", [
+        ["r1", interval(iMin, big)],
+        ["r2", intervalEmpty()],
+      ]);
+      e.run();
+
+      // Query in default bigint/tagged mode
+      const intRows = e.query("IntRel");
+      assert.deepEqual(
+        intRows.map((r) => r.id),
+        [iMin, big, iMax],
+      );
+      // Number mode MUST fail loudly with E014 when > 2^53-1
+      assertDatalogError(() => e.query("IntRel", { intEncoding: "number" }), "E014", "JsonPrecisionError");
+
+      const setRows = e.query("SetRel", { intEncoding: "tagged" });
+      assert.equal(isValSet(setRows[0].s), true);
+      const elems = [...setRows[0].s];
+      assert.equal(elems.includes(1n), true);
+      assert.equal(elems.includes(big), true);
+      assert.equal(elems.includes("1"), true);
+      assert.equal(elems.some((x) => isFloatValue(x) && x.value === 1), true);
+
+      const anyRows = e.query("AnyRel", { intEncoding: "bigint" });
+      const byK = Object.fromEntries(anyRows.map((r) => [r.k, r.v]));
+      assert.equal(isFloatValue(byK.f1) && byK.f1.value === 1, true);
+      assert.equal(byK.i1, 1n);
+      assert.equal(byK.s1, "1");
+      assert.equal(isCustomValue(byK.c7) && byK.c7.tag === 7 && byK.c7.payload === "deadbeef", true);
+
+      const flatIntRows = Object.fromEntries(e.query("FlatInt").map((r) => [r.k, r.v]));
+      assert.equal(isTopValue(flatIntRows.a), true);
+      assert.equal(isTopValue(flatIntRows.t), true);
+
+      const ivRows = Object.fromEntries(e.query("IvRel").map((r) => [r.k, r.r]));
+      assert.equal(isIntervalValue(ivRows.r1) && !ivRows.r1.empty && ivRows.r1.lo === iMin && ivRows.r1.hi === big, true);
+      assert.equal(isIntervalValue(ivRows.r2) && ivRows.r2.empty, true);
+    } finally {
+      e.dispose();
+    }
+  });
+
+  test(`[${b.label}] aborted recovery path, E_DISPOSED -> E018 -> E019 precedence, and empty-table colEncodings E015`, () => {
+    // 1. E018 takes precedence over E019 when enableProvenance=false and aborted=true
+    const e = b.createEngine({ enableProvenance: false });
+    try {
+      e.loadProgram(`
+        rel Num(k: Str, d: Int).
+        rel Out(k: Str, q: Int).
+        Out(k, 10 / d) :- Num(k, d).
+      `);
+      // Empty-table unknown colEncodings must raise E015 deterministically (smallest unknown key)
+      const errCol = assertDatalogError(
+        () => e.query("Out", { colEncodings: { zeta: "number", alpha: "string" } }),
+        "E015",
+        "DecodeError",
+      );
+      assert.ok(errCol.message.includes("alpha"), `expected smallest key 'alpha', got: ${errCol.message}`);
+
+      // Not aborted + prov=false -> E019
+      assertDatalogError(() => e.explain("Out", ["x", 1]), "E019", "ProvenanceDisabled");
+
+      // Trigger E010 DivisionByZero -> engine becomes aborted
+      e.addFacts("Num", [
+        ["ok", 2],
+        ["bad", 0],
+      ]);
+      assertDatalogError(() => e.run(), "E010", "DivisionByZero");
+      assert.equal(e.isAborted(), true);
+
+      // While aborted: explain throws E018 (beats E019!), fork/query/run/addFact throw E018
+      assertDatalogError(() => e.explain("Out", ["ok", 5]), "E018", "EngineAborted");
+      assertDatalogError(() => e.fork(), "E018", "EngineAborted");
+      assertDatalogError(() => e.query("Out"), "E018", "EngineAborted");
+      assertDatalogError(() => e.addFact("Num", ["z", 1]), "E018", "EngineAborted");
+      assertDatalogError(() => e.run(), "E018", "EngineAborted");
+
+      // While aborted: stats, explainPlan, retract, retractKey ALL SUCCEED!
+      assert.ok(e.stats().iterations >= 0);
+      assert.ok(e.explainPlan().relations.length === 2);
+      assert.equal(e.retract("Num", ["bad", 0]), true);
+
+      // Recover via clearDerived() and run() cleanly
+      e.clearDerived();
+      assert.equal(e.isAborted(), false);
+      e.run();
+      assert.deepEqual(e.query("Out", { intEncoding: "number" }), [{ k: "ok", q: 5 }]);
+    } finally {
+      e.dispose();
+    }
+
+    // 2. E_DISPOSED takes precedence over everything; double dispose is idempotent
+    e.dispose();
+    assert.equal(e.isDisposed, true);
+    assertDatalogError(() => e.explain("Out", ["ok", 5]), "E_DISPOSED", "EngineDisposed");
+    assertDatalogError(() => e.isAborted(), "E_DISPOSED", "EngineDisposed");
+    assertDatalogError(() => e.stats(), "E_DISPOSED", "EngineDisposed");
+    assertDatalogError(() => e.fork(), "E_DISPOSED", "EngineDisposed");
+  });
+
+  test(`[${b.label}] EngineConfig strictness, lone UTF-16 surrogates, withFork/withForkAsync, and ShredSpec limits`, async () => {
+    // Unknown config key, negative int, float int rejected
+    assertDatalogError(() => b.createEngine({ unknownKey: 1 }), "E013", "InvalidJson");
+    assertDatalogError(() => b.createEngine({ maxFacts: -1 }), "E013", "InvalidJson");
+    assertDatalogError(() => b.createEngine({ maxFacts: 1.5 }), "E013", "InvalidJson");
+    assertDatalogError(() => b.createEngine({ maxFacts: 3_000_000_000 }), "E014", "JsonPrecisionError");
+
+    const e = b.createEngine({ enableProvenance: true });
+    try {
+      e.loadProgram(`
+        rel Msg(id: Str, body: Str).
+        rel Pair(a: Str, b: Str, tags: Set).
+      `);
+      // Lone UTF-16 surrogate in data and in error message safely becomes U+FFFD
+      const lone = "bad\uD800surrogate\uDC00end";
+      e.addFact("Msg", ["m1", lone]);
+      e.run();
+      const rows = e.query("Msg");
+      assert.equal(rows[0].body, "bad\uFFFDsurrogate\uFFFDend");
+      const badRelErr = assertDatalogError(
+        () => e.query(`Missing\uD800Rel`),
+        "E005",
+        "UnknownRelation",
+      );
+      assert.equal(badRelErr.message.includes("\uFFFD"), true);
+
+      // withFork rejects Promise/thenable at runtime and disposes child
+      let leakedChild = null;
+      assert.throws(() => {
+        e.withFork((child) => {
+          leakedChild = child;
+          return Promise.resolve(42);
+        });
+      }, TypeError);
+      assert.equal(leakedChild.isDisposed, true);
+
+      // withForkAsync awaits and disposes child
+      let asyncChild = null;
+      const asyncVal = await e.withForkAsync(async (child) => {
+        asyncChild = child;
+        await Promise.resolve();
+        child.addFact("Msg", ["m2", "ok"]);
+        child.run();
+        return child.query("Msg").length;
+      });
+      assert.equal(asyncVal, 2);
+      assert.equal(asyncChild.isDisposed, true);
+      assert.equal(e.query("Msg").length, 1);
+
+      // ShredSpec: ordered bind + Const(Set) + Coalesce + EachEntry
+      const added = e.loadJsonShred(
+        {
+          groups: {
+            g1: [{ name: "n1" }, { alt: "n2" }],
+          },
+        },
+        shredSpec([
+          shredRule({
+            path: [shredStep.field("groups"), shredStep.eachEntry("grp")],
+            bind: [
+              ["first", shredExpr.ctx("grp")],
+              ["constSet", shredExpr.constVal(valSet([1n, "tag"]))],
+            ],
+            children: [
+              shredRule({
+                path: [shredStep.eachElem()],
+                rel: "Pair",
+                cols: [
+                  shredExpr.ctx("first"),
+                  shredExpr.coalesce([shredExpr.field("name"), shredExpr.field("alt")]),
+                  shredExpr.ctx("constSet"),
+                ],
+              }),
+            ],
+          }),
+        ]),
+      );
+      assert.equal(added, 2);
+      e.run();
+      const pairRows = e.query("Pair");
+      assert.equal(pairRows.length, 2);
+      assert.equal(isValSet(pairRows[0].tags), true);
+
+      // ShredSpec depth > 64 rejected with E017
+      let deepRule = { rel: "Msg", cols: [shredExpr.constVal("a"), shredExpr.constVal("b")] };
+      for (let i = 0; i < 70; i += 1) {
+        deepRule = { children: [deepRule] };
+      }
+      assertDatalogError(
+        () => e.loadJsonShred({}, { rules: [deepRule] }),
+        "E017",
+        "ResourceLimitExceeded",
+      );
+
+      // Symbol.dispose support when present in runtime
+      if (typeof Symbol.dispose === "symbol") {
+        const tmp = b.createEngine();
+        tmp[Symbol.dispose]();
+        assert.equal(tmp.isDisposed, true);
+      }
+    } finally {
+      e.dispose();
+    }
+  });
+
+  test(`[${b.label}] Any column double retractKey is idempotent without cross-type collateral delete`, () => {
+    const e = b.createEngine();
+    try {
+      e.loadProgram("rel Box(v: Any).");
+      assert.equal(e.addFact("Box", [42n]), true);
+      assert.equal(e.addFact("Box", ["42"]), true);
+      e.run();
+      assert.equal(e.query("Box", { intEncoding: "bigint" }).length, 2);
+
+      // 1st retractKey removes Str("42"); 2nd MUST return false and NEVER touch Int(42n)
+      assert.equal(e.retractKey("Box", ["42"]), true);
+      assert.equal(e.retractKey("Box", ["42"]), false);
+      e.run();
+
+      const remaining = e.query("Box", { intEncoding: "bigint" });
+      assert.deepEqual(remaining, [{ v: 42n }]);
+    } finally {
+      e.dispose();
+    }
+  });
+}
+
+test("dual-backend parity: queried Set and Any integer-valued Float(1.0) fed verbatim into explain() & retractKey()", () => {
+  const dsl = `
+    rel AnyKey(k: Any, tag: Str).
+    lat AnyLat(k: Any; v: Max<Int>).
+    rel SetKey(s: Set, tag: Str).
+    lat SetLat(s: Set; v: Max<Int>).
+    AnyLat(k; 1) :- AnyKey(k, _).
+    SetLat(s; 1) :- SetKey(s, _).
+  `;
+
+  function runRoundTrip(b) {
+    const e = b.createEngine({ enableProvenance: true });
+    try {
+      e.loadProgram(dsl);
+      e.addFacts("AnyKey", [
+        [float(1), "f1"],
+        [1n, "i1"],
+        ["1", "s1"],
+        ["01234", "z"],
+      ]);
+      e.addFacts("SetKey", [
+        [valSet([1n, "1", float(1)]), "mixed"],
+        [valSet([1n, "1"]), "subset"],
+      ]);
+      e.run();
+
+      const anyRows = e.query("AnyKey", { intEncoding: "bigint" });
+      const anyLatRows = e.query("AnyLat", { intEncoding: "bigint" });
+      const setRows = e.query("SetKey", { intEncoding: "bigint" });
+      const setLatRows = e.query("SetLat", { intEncoding: "bigint" });
+      assert.equal(anyRows.length, 4);
+      assert.equal(anyLatRows.length, 4);
+      assert.equal(setRows.length, 2);
+      assert.equal(setLatRows.length, 2);
+
+      // Verify queried `row.k` / `row.s` work verbatim in explain() (both 2-col rel and 1-key lat)
+      const anyProofs = [];
+      for (const row of anyRows) {
+        const pRel = e.explain("AnyKey", [row.k, row.tag]);
+        const pLat = e.explain("AnyLat", [row.k]);
+        assert.ok(pRel !== null && Object.keys(pRel.nodes).length > 0);
+        assert.ok(pLat !== null && Object.keys(pLat.nodes).length > 0);
+        anyProofs.push({ tag: row.tag, pRel, pLat });
+      }
+      const setProofs = [];
+      for (const row of setRows) {
+        const pRel = e.explain("SetKey", [row.s, row.tag]);
+        const pLat = e.explain("SetLat", [row.s]);
+        assert.ok(pRel !== null && Object.keys(pRel.nodes).length > 0);
+        assert.ok(pLat !== null && Object.keys(pLat.nodes).length > 0);
+        setProofs.push({ tag: row.tag, pRel, pLat });
+      }
+
+      // Retract ONLY float(1) ("f1") using the verbatim queried `row.k` value; other 3 rows stay intact
+      const f1Row = anyRows.find((r) => r.tag === "f1");
+      assert.ok(f1Row !== undefined);
+      assert.equal(isFloatValue(f1Row.k), true, "queried Any Float(1.0) must retain FloatValue tag");
+      assert.equal(e.retractKey("AnyKey", [f1Row.k, f1Row.tag]), true);
+      assert.equal(e.retractKey("AnyKey", [f1Row.k, f1Row.tag]), false);
+
+      // Retract ONLY the mixed Set row using verbatim queried `row.s`; subset row stays intact
+      const mixedRow = setRows.find((r) => r.tag === "mixed");
+      assert.ok(mixedRow !== undefined);
+      assert.equal(isValSet(mixedRow.s), true, "queried Set must retain ValSet tag");
+      assert.equal(e.retractKey("SetKey", [mixedRow.s, mixedRow.tag]), true);
+      assert.equal(e.retractKey("SetKey", [mixedRow.s, mixedRow.tag]), false);
+
+      e.run();
+      const remainingAnyTags = e.query("AnyKey", { intEncoding: "bigint" }).map((r) => r.tag);
+      const remainingAnyLatCount = e.query("AnyLat", { intEncoding: "bigint" }).length;
+      const remainingSetTags = e.query("SetKey", { intEncoding: "bigint" }).map((r) => r.tag);
+      const remainingSetLatCount = e.query("SetLat", { intEncoding: "bigint" }).length;
+      assert.deepEqual(remainingAnyTags.sort(), ["i1", "s1", "z"]);
+      assert.equal(remainingAnyLatCount, 3);
+      assert.deepEqual(remainingSetTags, ["subset"]);
+      assert.equal(remainingSetLatCount, 1);
+
+      return JSON.stringify({
+        anyProofs,
+        setProofs,
+        remainingAnyTags,
+        remainingAnyLatCount,
+        remainingSetTags,
+        remainingSetLatCount,
+      });
+    } finally {
+      e.dispose();
+    }
+  }
+
+  const outputs = BACKENDS.map((b) => ({ label: b.label, out: runRoundTrip(b) }));
+  if (outputs.length > 1) {
+    assert.equal(outputs[1].out, outputs[0].out, "JS ESM vs Wasm-GC round-trip proof/retract diff!");
+  }
+});
+

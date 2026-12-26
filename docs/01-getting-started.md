@@ -161,4 +161,5 @@ test "validate embedded policy DSL" {
 - **04** · [Why-Provenance DAG, JSON Fact Bridge & FromRow](04-provenance-json-rowview.md)
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [Architecture, Wasm32 Budgets & Recovery](06-architecture-and-budgets.md)
+- **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

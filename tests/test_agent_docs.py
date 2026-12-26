@@ -21,6 +21,8 @@ REPO_PREFIXES = (
     "datalog/",
     "test/",
     "tools/",
+    "bindings/",
+    "playground/",
     "scripts/",
     "tests/",
     "docs/",
@@ -72,8 +74,10 @@ class TestAgentMaintenanceDocs(unittest.TestCase):
                 tok = m.group(1).strip()
                 if tok in ROOT_FILES:
                     self.assertTrue((REPO_ROOT / tok).exists(), f"missing path in {rel}: {tok}")
-                elif tok.startswith(REPO_PREFIXES) and not any(
-                    ch in tok for ch in ("*", "<", ">", "{", "}", " ")
+                elif (
+                    tok.startswith(REPO_PREFIXES)
+                    and not any(ch in tok for ch in ("*", "<", ">", "{", "}", " "))
+                    and not tok.rstrip("/").endswith(("/dist", "/node_modules", "/_build"))
                 ):
                     self.assertTrue(
                         (REPO_ROOT / tok.rstrip("/")).exists(),
@@ -83,6 +87,20 @@ class TestAgentMaintenanceDocs(unittest.TestCase):
     def test_handbook_file_coverage_is_complete(self) -> None:
         handbook_text = "\n".join(
             p.read_text(encoding="utf-8") for p in sorted(AGENT_DOCS_DIR.glob("*.md"))
+        )
+        bindings_dir = REPO_ROOT / "bindings"
+        expected_bindings = (
+            [
+                f"bindings/{d.name}/"
+                for d in sorted(bindings_dir.iterdir())
+                if d.is_dir()
+                and ((d / "package.json").exists() or (d / "bridge" / "moon.mod").exists())
+            ]
+            if bindings_dir.is_dir()
+            else []
+        )
+        expected_playground = (
+            ["playground/"] if (REPO_ROOT / "playground" / "moon.mod").exists() else []
         )
         expected = [
             *(
@@ -106,6 +124,9 @@ class TestAgentMaintenanceDocs(unittest.TestCase):
                 for d in sorted((REPO_ROOT / "tools").iterdir())
                 if d.is_dir() and (d / "moon.mod").exists()
             ),
+            *expected_bindings,
+            *expected_playground,
+            *(f"docs/{p.name}" for p in sorted((REPO_ROOT / "docs").glob("*.md"))),
         ]
         missing = [item for item in expected if item not in handbook_text]
         self.assertEqual(missing, [], f"files/modules missing from agent-docs/: {missing}")
