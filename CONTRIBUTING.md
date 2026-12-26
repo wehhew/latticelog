@@ -46,6 +46,10 @@ moon test --target wasm
 moon test --target js
 moon test --target native
 python3 scripts/check_repo_hygiene.py
+python3 scripts/check_version_sync.py
+moon -C tools/ci_audit build --target js
+python3 scripts/ci_self_audit.py
+python3 scripts/prepare_docs_site.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 

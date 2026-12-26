@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena (Append-Only Int32 DAG + Mark-and-Compact GC)"]
 ```
 
-- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.2.1`, `python3 scripts/measure_wasm_size.py`, `moonc v1.0.0-rc2`, decimal `1 KB = 1,000 B` — `wasm-gc --release --strip`: **473.9 KB raw** / `473,928 B`, **182.2–182.5 KB gzip** across Linux `zlib 1.3.1` / Windows `1.3.1.zlib-ng`; `wasm --release --strip`: **555.4 KB raw** / `555,384 B`, **247.5–248.3 KB gzip**).
+- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.2.2`, `python3 scripts/measure_wasm_size.py`, `moonc v1.0.0-rc3`, decimal `1 KB = 1,000 B`, Linux `zlib 1.3.1` — `wasm-gc --release --strip`: **473.5 KB raw / 181.8 KB gz9**; `wasm --release --strip`: **482.6 KB raw / 199.4 KB gz9**, down `-19.4%` gz9 from `rc2`).
 - **Zero reference-counting memory cycles (zero Perceus RC cycles)**: every internal graph (`ValTable`, `Table`, `FlatHashIndex`, `ProofArena`) connects records using plain integer array indices (`UInt32` / `Int32`), never cyclic heap object pointers — so reference-counted targets (`wasm` / `native`) never leak memory.
 
 ---
@@ -137,6 +137,7 @@ let _ = (
   st.iterations(),
   st.strata_evaluated(),
   st.widening_applied(),
+  st.narrowing_applied(),
 )
 ```
 
@@ -156,7 +157,7 @@ When `run()` starts, the engine saves a `pre_run_snap` checkpoint and flips on a
 
 | Allowed While `is_aborted() == true` | Blocked With `EngineAborted` (`E018`) |
 | :--- | :--- |
-| `is_aborted()`, `stats()`, `explain_plan()`, `retract()`, `retract_key()`, `clear_derived()`, `reset()` | `run()`, `query*()`, `explain()`, `load_program()`, `add_fact()`, `load_json_*()`, `register_lattice()`, `register_fn()` |
+| `is_aborted()`, `stats()`, `explain_plan()`, `retract()`, `retract_key()`, `retract_key_json[_str]()`, `clear_derived()`, `reset()` | `run()`, `query*()`, `explain()`, `explain_json[_str]()`, `fork()`, `load_program()`, `add_fact()`, `load_json_*()`, `register_lattice()`, `register_fn()` |
 
 **4-step recovery workflow** (verified in `T15`):
 
@@ -188,7 +189,7 @@ if eng.is_aborted() {
 
 | Change You Make | What the Engine Does | Exactness Guarantee |
 | :--- | :--- | :--- |
-| `add_fact` / `load_json_*` into a non-widening stage | True semi-naive incremental `EpochWindow` propagation; unaffected earlier stages are skipped in O(1) (`B3b-3`: 30×–92× faster than a cold run) | Exact equivalence; strict downstream dependencies (`not`, `agg`, non-monotone reads) recompute only the downstream closure |
+| `add_fact` / `load_json_*` into a non-widening stage | True semi-naive incremental `EpochWindow` propagation; unaffected earlier stages are skipped in O(1) (`B3b-3`: 27×–96× faster than a cold run) | Exact equivalence; strict downstream dependencies (`not`, `agg`, non-monotone reads) recompute only the downstream closure |
 | `add_fact` / `load_json_*` touching a widenable recursive stage (`Interval` or custom `widen`) | Automatically marks that stage and its downstream stages for full re-seeding & recomputation | Guarantees exact batch equivalence `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` (since Cousot widening depends on arrival order across rounds) |
 | `retract` / `retract_key` | Marks the edited stage and its downstream stages for recomputation (`mark_recompute_closure`); unaffected earlier or sibling stages stay untouched | Exact fresh fixpoint across widening, negation, and aggregates with zero stale derivations |
 
@@ -202,4 +203,5 @@ if eng.is_aborted() {
 - **04** · [Explanations (`explain()`), JSON Bridge & Fast `FromRow` Reads](04-provenance-json-rowview.md)
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md) *(you are here)*
+- **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

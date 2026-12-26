@@ -5,6 +5,7 @@
 > 纯 **MoonBit 1.0** 编写的 **Lattice Datalog（带自动合并值的规则推理引擎）**——零外部依赖、`wasm-gc` / `wasm` / `js` / `native` 四端结果完全一致。写几行声明式规则就能跑带环最短路径、权限/依赖传递分析、区间边界推导与 JSON 审计，编译期提前拦截会算错的循环逻辑（`E006`），还能用 `explain()` 一步步追查任意结果的推导证据链。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/%40latticelog%2Fcore)](https://www.npmjs.com/package/@latticelog/core)
 [![Playground](https://img.shields.io/badge/Playground-在线演练场_(Wasm--GC)-0D9488)](https://wehhew.github.io/latticelog/playground/?lang=zh)
 [![Docs](https://img.shields.io/badge/Docs-GitHub_Pages-2563EB)](https://wehhew.github.io/latticelog/zh/)
 [![MoonBit 1.0](https://img.shields.io/badge/Toolchain-MoonBit_1.0_(moonc_v1.0.0--rc1+)-7B61FF)](https://www.moonbitlang.com/)
@@ -12,7 +13,7 @@
 
 > **浏览器零上传在线体验（100% 本地运行）**：打开 [**在线离线 SBOM 审计与 Lattice Datalog Playground**](https://wehhew.github.io/latticelog/playground/?lang=zh)（优先 Wasm-GC、自动零下载探针回退至压缩后 JS ESM，支持一键中英双语切换、场景引导卡片、交互式 SVG `explain()` 溯源图与 What-If 修复推演），或直达 [**Agent Workspace Guard 预设**](https://wehhew.github.io/latticelog/playground/?preset=guard&lang=zh)（完整演示 2 跳软链接密钥逃逸、2 跳发布包爆破半径与 `DenyReason` 因果溯源，配套 [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) MCP 规则校验服务）。
 
-完整的中文包使用总览请见 [`docs/zh/datalog-reference.md`](docs/zh/datalog-reference.md)（英文原版见 [`datalog/README.md`](datalog/README.md)），独立复用格组件请见 [`docs/zh/lattice-reference.md`](docs/zh/lattice-reference.md)，`v0.2.2` 变更与 `v0.2.0` 迁移说明见 [`CHANGELOG.md`](CHANGELOG.md)，在线双语网页版见 [GitHub Pages 文档站](https://wehhew.github.io/latticelog/zh/)。
+完整的中文包使用总览请见 [`docs/zh/datalog-reference.md`](docs/zh/datalog-reference.md)（英文原版见 [`datalog/README.md`](datalog/README.md)），独立复用格组件请见 [`docs/zh/lattice-reference.md`](docs/zh/lattice-reference.md)，`v0.2.2` / `@latticelog/core 0.2.3` 变更与 `v0.2.0` 迁移说明见 [`CHANGELOG.md`](CHANGELOG.md)，在线双语网页版见 [GitHub Pages 文档站](https://wehhew.github.io/latticelog/zh/)。
 
 ## 中文专题手册导航（`docs/zh/`）
 
@@ -35,9 +36,9 @@
 | 生态支柱 | 在线入口 / 仓库 | 能力与实测口径 |
 | :--- | :--- | :--- |
 | **浏览器离线 Playground** | [在线演练场](https://wehhew.github.io/latticelog/playground/?lang=zh) · [Agent Guard 预设](https://wehhew.github.io/latticelog/playground/?preset=guard&lang=zh) | 100% 浏览器本地离线运行（`moonc v1.0.0-rc3`：Wasm-GC **`453.5 KB` raw / `181.9 KB` gz9**，自动探针回退至压缩 JS ESM **`566.4 KB` raw / `151.7 KB` gz9**；裸引擎 `wasm-gc --release --strip` 为 `473.5 KB` raw / `181.8 KB` gz9）；支持一键中英双语切换与引导卡片，内置 `package-lock.json` / CycloneDX SBOM 审计、5 大预设（含 Agent Workspace Guard）、What-If 推演与交互式 SVG `explain()` Proof DAG。 |
-| **AI Agent 护栏 MCP 与交互面板** | [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) · [`mooncakes.io`](https://mooncakes.io/docs/wehhew/latticelog_mcp) | 基于 `wehhew/latticelog@0.2.2` 的零第三方依赖 Wasm/Native MCP Server（`moonx wehhew/latticelog_mcp@0.2.0` 一键启动；`moonc v1.0.0-rc3` 未 strip `moon build --target wasm --release` 实测 **`1,587.7 KB` raw / `475.7 KB` gz**，含 `299.3 KB` 内嵌 UI HTML，对比裸引擎 `473.9 KB` raw / `182.2 KB` gz）。提供 **Antigravity 交互式 SEP-1865 面板**（`examples/antigravity-plugin/`）、**OpenSeek（`2026-07-28`）技能**（`examples/openseek-skill/`），以及面向任意标准 NDJSON stdio MCP 客户端的工具接入。*默认属模型/UI 调用的辅助审计与 What-If 推演层，宿主强制拦截需接入 `PreToolUse` 类钩子。* |
+| **AI Agent 护栏 MCP 与交互面板** | [`wehhew/latticelog-mcp`](https://github.com/wehhew/latticelog-mcp) · [`mooncakes.io`](https://mooncakes.io/docs/wehhew/latticelog_mcp) | 基于 `wehhew/latticelog@0.2.2` 的零第三方依赖 Wasm/Native MCP Server（`moonx wehhew/latticelog_mcp@0.2.1` 一键启动；`v0.2.1` 未 strip `moon build --target wasm --release` 于 `moonc v1.0.0-rc3`、`a067213` 实测 **`1,845.6 KB`（`1,802.3 KiB` / `1,845,573 B`）raw / `~557.4 KB`（`544.4 KiB`）gz9**，含 **`341.9 KB`（`341,949 B`）** Carbon Graphite / Swiss Editorial 纯 SVG UI HTML、9 个双语工具、不可变快照护栏与 L3 `audit_diff`，对比同版 `moonc v1.0.0-rc3` 裸引擎：`wasm-gc` `473.5 KB` raw / `181.8 KB` gz9，线性 `wasm` `482.6 KB` raw / `199.4 KB` gz9）。提供 **Antigravity 交互式 SEP-1865 面板**（`examples/antigravity-plugin/`）、**OpenSeek（`2026-07-28`）技能**（`examples/openseek-skill/`），以及面向任意标准 NDJSON stdio MCP 客户端的工具接入。*默认属模型/UI 调用的辅助审计与 What-If 推演层，宿主强制拦截需接入 `PreToolUse` 类钩子。* |
 | **OpenSeek Approval Pre-Hook 基准** | [`wehhew/openseek-guard-bench`](https://github.com/wehhew/openseek-guard-bench) · [RFC `#3394`](https://github.com/moonbitlang/openseek/issues/3394) | 将 `wehhew/latticelog` 引擎嵌入宿主强制 `--approval-pre-hook` 的 **315 场线上试验**（单模型 `deepseek-flash`：**15 条标准多跳夹具** [Win `135` + Linux `135`] + **5 条 Linux Brutal 极端夹具** [`45`] = **20 条实测夹具**；离线 Exp 1A 为 **37 条夹具**）：**全部 guarded / treatment 臂 `0` 误放行**（Baseline 在 Win Exp 1B / Linux Exp 1B / Linux Brutal 三组分别出现 `1 / 2 / 5` 次误放行）。原仓 `results/` 实测延迟——离线内部 Datalog 求值 `eval_ms_internal`：**Linux `0.086–0.187 ms`**（`--serve-jsonl` 100× `fork()` P50 `60.0 µs`）/ **Windows `0.134–0.841 ms`**（P50 `142.9 µs`）；离线 native 端到端（含 git/fs 采集）：**Linux `4.05–5.71 ms`**（P50 `4.48 ms`）/ **Windows `104.4–214.4 ms`**（P50 `116.9 ms`）；线上 OpenSeek 短路总耗时（`llm_called=false`，含 hook 进程启动）：**Linux `8.0–27.9 ms`**（Exp 1B P50 `11.23 ms`）/ **Windows `149.7–268.4 ms`**（Exp 1B P50 `234 ms`）。Exp 1B Token 消耗降低 **`57.8%–61.6%`**（`--deny-only`）至 **`76.3%`**（Linux）/ **`80.6%`**（Windows，`Treatment-Full` / `--with-repo-allow`）。 |
-| **零依赖 JS/TS SDK（`@latticelog/core`）** | [`bindings/js/`](https://github.com/wehhew/latticelog/tree/main/bindings/js) · [4 套生产模板](https://github.com/wehhew/latticelog/tree/main/bindings/js/templates) | 零运行时依赖纯 ESM 包（`0.2.3`，封装 `wehhew/latticelog@0.2.2`；支持 Node `>= 20.19` 同步 `require`、Bun、Deno、Workers 与浏览器），基于 21 导出 MoonBit 桥接层（`moonc v1.0.0-rc3` CI `js-sdk` 实测）：默认同步 JS ESM（`601,906 B` / `587.8 KiB` raw、`154.9 KiB` gz9）、可 Tree-Shake 的可选 Wasm-GC 子路径（`@latticelog/core/wasm`，`472,979 B` / `461.9 KiB` raw、`184.4 KiB` gz9，esbuild/Vite/Webpack 5 实测 0 字节泄漏 JS 引擎）、纯 JS `@latticelog/core/proof`，以及 4 套可运行模板（GitHub Action SBOM、双引擎 Edge RBAC、Agent Tool Guard、直接分析 `.ts`/`.js` AST 的架构分层 + 句法 SSA 污点审计）。 |
+| **零依赖 JS/TS SDK（`@latticelog/core`）** | [@latticelog/core@0.2.3 (npm)](https://www.npmjs.com/package/@latticelog/core) · [`bindings/js/`](https://github.com/wehhew/latticelog/tree/main/bindings/js) · [4 套生产模板](https://github.com/wehhew/latticelog/tree/main/bindings/js/templates) | 零运行时依赖纯 ESM 包（`npm install @latticelog/core`；`0.2.3`，封装 `wehhew/latticelog@0.2.2`；支持 Node `>= 20.19` 同步 `require`、Bun、Deno、Workers 与浏览器），基于 21 导出 MoonBit 桥接层（`moonc v1.0.0-rc3` CI `js-sdk` 实测）：默认同步 JS ESM（`601,906 B` / `587.8 KiB` raw、`154.9 KiB` gz9）、可 Tree-Shake 的可选 Wasm-GC 子路径（`@latticelog/core/wasm`，`472,979 B` / `461.9 KiB` raw、`184.4 KiB` gz9，esbuild/Vite/Webpack 5 实测 0 字节泄漏 JS 引擎）、纯 JS `@latticelog/core/proof`，以及 4 套可运行模板（GitHub Action SBOM、双引擎 Edge RBAC、Agent Tool Guard、直接分析 `.ts`/`.js` AST 的架构分层 + 句法 SSA 污点审计）。 |
 
 > **分层边界说明**：静态前缀规则（如 Codex Starlark `prefix_rule`）、OS 沙箱与人类/LLM 意图理解仍是必需层；`latticelog` 补齐的是中间缺失的**关系型多跳确定性推理层**。
 
@@ -104,9 +105,9 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 
 > **增量与加宽等价性说明**：非加宽层在 `add_fact` 后执行真正的半朴素增量收敛，并跳过未受影响低层（`B3b-3` 加速 **27×–96×**）。由于 Cousot 加宽跨轮不满足结合律，含可加宽格（`Interval` 或带 `widen` 的自定义格）的递归层在上游变更时会自动触发整层及下游传递重算，以保证 `e0 + add_fact -> e1 == fresh(E0 ∪ E1)` 严格等价。
 
-**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，0 `BigInt`/`quickcheck` 泄露；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
-- `wasm-gc --release --strip`：**473.9 KB raw**（`473,928 B`）/ **182.2 KB gzip**（Linux `zlib 1.3.1`：`182,165 B`；Windows `1.3.1.zlib-ng`：**182.5 KB**，`182,518 B`）；不含 `Int64::from_json` 路径：**467.3 KB raw**（`467,255 B`）/ **178.7 KB**（`178,736 B`，Linux `zlib 1.3.1`）或 **180.2 KB**（`180,240 B`，Windows `1.3.1.zlib-ng`）
-- `wasm --release --strip`：**555.4 KB raw**（`555,384 B`）/ **247.5 KB gzip**（Linux `zlib 1.3.1`：`247,455 B`；Windows `1.3.1.zlib-ng`：**248.3 KB**，`248,314 B`）；不含 `Int64::from_json` 路径：**547.2 KB raw**（`547,236 B`）/ **243.9 KB**（`243,870 B`，Linux `zlib 1.3.1`）或 **244.8 KB**（`244,798 B`，Windows `1.3.1.zlib-ng`）
+**Release Wasm 产物体积**（实测于 **`v0.2.2`**，复现命令 `python3 scripts/measure_wasm_size.py`，**`moonc v1.0.0-rc3`**、Linux `zlib 1.3.1`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，0 `BigInt`/`quickcheck` 泄露；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**473.5 KB raw / 181.8 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**467.2 KB raw / 178.2 KB gz9**
+- `wasm --release --strip`：**482.6 KB raw / 199.4 KB gz9**（gz9 较 `moonc v1.0.0-rc2` 的 `555.4 KB / 247.5 KB` 下降 **`-19.4%`**）；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**474.0 KB raw / 195.9 KB gz9**
 
 ### 运行边界与生产最佳实践
 
@@ -135,21 +136,26 @@ let dag = eng.explain("Dist", [Str("s"), Str("t")])
 ## 本地验证
 
 ```bash
-# 全五包零警告严格检查 + mooncakes.io 打包清单干跑
+# 工作区与独立工具零警告严格检查 + mooncakes.io 打包清单干跑
 moon check --package-path datalog/lattice --deny-warn
 moon -C datalog check --deny-warn
 moon check --package-path test --deny-warn
 moon -C tools/ci_audit check --target js --deny-warn
 moon -C tools/souffle_diff check --target js --deny-warn
+moon -C tools/analysis_kit check --target wasm-gc --deny-warn
+moon -C tools/codegen check --target wasm-gc --deny-warn
 moon -C datalog package --list
 
-# 四端全量测试（183 项工作区测试 + tools/ci_audit 110 + tools/souffle_diff 101）
+# 四端全量测试（191 项工作区测试：datalog 98 + test/ 93，× 4 端）
+# + 独立工具（36 项独立测试：ci_audit 12、souffle_diff 3、analysis_kit 11、codegen 10；各附带 98 项共享 datalog 白盒 = 227 项唯一 MoonBit 测试）
 moon test --target wasm-gc
 moon test --target wasm
 moon test --target js
 moon test --target native
 moon -C tools/ci_audit test --target js
 moon -C tools/souffle_diff test --target js
+moon -C tools/analysis_kit test --target wasm-gc
+moon -C tools/codegen test --target wasm-gc
 
 # 四端 Release 性能基准复现（B1–B7）
 moon bench --release --target wasm-gc
@@ -157,7 +163,12 @@ moon bench --release --target js
 moon bench --release --target wasm
 moon bench --release --target native
 
-# 自检 Dogfooding + 纯 Python Lattice 预言机 + 20 项突变清单检查 + Wasm 体积探针 + Python 全量测试（83 项）+ 仓库卫生门禁
+# Playground（37/37 双后端冒烟）、@latticelog/core（16 项 JS SDK + 8 项模板测试 + 打包验包）与文档代码块活体验证（36 块）
+node scripts/build_playground.mjs --smoke
+node scripts/build_npm_core.mjs --test --require-wasm --templates --verify-pack
+python3 scripts/check_doc_codeblocks.py
+
+# 自检 Dogfooding + 纯 Python Lattice 预言机 + 20 项突变清单检查 + Wasm 体积探针 + Python 全量测试（111 项）+ 版本锁与仓库卫生门禁
 moon -C tools/ci_audit build --target js
 python3 scripts/ci_self_audit.py
 moon -C tools/souffle_diff build --target js
@@ -165,6 +176,7 @@ python3 scripts/lattice_diff.py --rounds 300
 python3 scripts/verify_mutations.py --dry-run
 python3 scripts/measure_wasm_size.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
+python3 scripts/check_version_sync.py
 python3 scripts/check_repo_hygiene.py
 ```
 

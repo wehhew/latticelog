@@ -149,7 +149,7 @@ test "validate embedded policy DSL" {
 }
 ```
 
-> **Tip (Custom Lattices & Functions)**: `validate_program` checks against a fresh, empty registry. If your DSL uses custom lattices (`register_lattice`) or custom functions (`register_fn`), validate it in `moon test` by creating `Engine::new()`, registering them first, and calling `eng.load_program(POLICY_DSL)`.
+> **Tip (Custom Lattices & Functions)**: `validate_program` checks against a fresh, empty registry. If your DSL uses custom lattices (`register_lattice`) or custom functions (`register_fn`), validate it statically without constructing runtime closures via `@latticelog.validate_program_with(POLICY_DSL, custom_lattices=[...], custom_fns=[(name, arity, is_monotone), ...])` (or create `Engine::new()`, register them first, and call `eng.load_program(POLICY_DSL)` in `moon test`).
 
 ---
 

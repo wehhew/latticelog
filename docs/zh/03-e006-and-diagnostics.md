@@ -60,7 +60,7 @@ flowchart TD
 | `E013` | `InvalidJson` | JSON 语法坏掉、结构不对、包含未知字段（`strict_keys=true`），或缺少必填的 `ShredRule` 路径 | 校验 JSON 结构，或把可选字段标成 `ShredRule(..., optional=true)` |
 | `E014` | `JsonPrecisionError` | JSON 整数列里传了小数/超范围数，或 `AsNumber` 导出超过 `±(2^53 - 1)` | 改传整数，或改用 `JsonIntEncoding::AsString` |
 | `E015` | `DecodeError` | `RowView` 下标越界、列类型不匹配、`get_int32` 溢出，或 `@json.FromJson` 失败 | 对齐列索引与类型，或改用 `get_int64` |
-| `E016` | `InvalidLatticeResult` | 自定义 `widen(old, joined)` 缩水，没盖住两个输入（`!(old <= w)` 或 `!(joined <= w)`） | 确保 `widen` 永远返回同时覆盖 `old` 和 `joined` 的上界 |
+| `E016` | `InvalidLatticeResult` | 自定义 `widen(old, joined)` 缩水未盖住两个输入（`!(old <= w)` 或 `!(joined <= w)`），或自定义 `narrow(old, rhs)` 违反三明治定律 `rhs <= n <= old` | 确保 `widen` 永远返回覆盖 `old` 与 `joined` 的上界，且 `narrow` 结果始终落在 `rhs <= n <= old` 之间 |
 | `E017` | `ResourceLimitExceeded` | 触发了 6 项 Wasm32 硬预算之一（`max_iterations`、`max_facts` 等） | 在 `EngineConfig::new(...)` 里调高预算，或排查失控递归 |
 | `E018` | `EngineAborted` | 上次 `run()` 出错后引擎进入锁定状态，却直接调用了其他操作 | 必要时先撤回坏事实，再调 `clear_derived()` 或 `reset()` 解锁 |
 | `E019` | `ProvenanceDisabled` | 没开 `enable_provenance=true` 就调用了 `explain()` | 创建引擎时传入 `EngineConfig::new(enable_provenance=true)` |
@@ -313,4 +313,5 @@ fn load_and_inspect(
 - **04** · [溯源 DAG、JSON 桥接与 FromRow](04-provenance-json-rowview.md)
 - **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)
+- **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
 - 返回 [包使用指南（`datalog-reference.md`）](datalog-reference.md)

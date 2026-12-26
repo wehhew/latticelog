@@ -21,7 +21,7 @@ lat Score(u: Str; Max<Float>).                 // Omitted value name defaults to
 ```
 
 - **Built-in column types (`ColType`)**: use the exact names `Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, or `Any`. Aliases such as `String`, `Int?`, or lowercase `set` are rejected with `E001`.
-- **One value column per `lat`**: v0.1 allows exactly one auto-merging value column after `;`.
+- **One value column per `lat`**: v0.2 allows exactly one auto-merging value column after `;`.
 - **No name collisions (`E009`)**: column names must be unique within a table, and table names cannot reuse any of the 51 built-in or registered custom function names.
 
 ### 2. Input Facts & Special Values
@@ -76,7 +76,7 @@ Every built-in and custom `lat` table starts with missing keys representing "not
 | `BoolAnd` | `Bool` | `true` can downgrade to `false` (`&&`) | "Every path passes this check" | `!b`, `b == false`, `&&`, `\|\|` (bare `b` is **unsafe** in a loop!) |
 | `SetUnion` | `Set` | Sets only grow (`union`) | Reachable nodes, points-to sets, merged roles | `x in s`, `is_subset(disc, s)`, `union`, `intersect`, `diff(s, disc)`, `size(s)` (`Mono(MaxInt)`) |
 | `Flat<T>` | `T` + `Top` | Matching values stay; conflicts become `Top` | Constant propagation, conflict detection | `is_top(c)`, `c == Top`, `flat_add`, `flat_sub`, `flat_mul` (`Flat<Int>` / `Flat<Float>` only inside a loop) |
-| `Interval` | `Interval` | Bounding range grows (hull + loop cutoff) | Range analysis, loop bounds, SLA windows | `iv_add`, `iv_sub`, `iv_mul`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` |
+| `Interval` | `Interval` | Bounding range grows (hull + loop cutoff) | Range analysis, loop bounds, SLA windows | `iv_add`, `iv_sub`, `iv_mul`, `iv_meet`, `iv_join`, `iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty` |
 | `CustomName` | User `Value` | Registered via `Engine::register_lattice` | Custom range cutoffs, security labels, version vectors | Custom functions registered with `is_monotone=true` |
 
 > **Note (`SetUnion`):** `x in s` is a **boolean membership filter** (`x` must already be bound by a positive atom or `let`), not a set-unnesting generator — writing `t in parts` after `let parts = str_split_set(...)` with unbound `t` raises `E002`.
@@ -94,9 +94,9 @@ Every built-in and custom `lat` table starts with missing keys representing "not
 
 Register custom lattices and functions on an `Engine` **before** calling `load_program(...)`.
 
-- **Missing keys are handled for you**: the engine manages `VAL_BOTTOM` internally, so your `join`, `leq`, and `widen` callbacks **only ever receive real, non-bottom `Value`s**.
-- **Runtime guard on `widen`**: every custom `widen(old, joined)` result `w` must cover both inputs (`old <= w` and `joined <= w`, checked via `leq` if provided or `join(x, w) == w` otherwise). Returning a smaller or incompatible value aborts with `InvalidLatticeResult` (`E016`).
-- **MoonBit 1.0 qualified trait calls (`+implicit_impl_as_method`)**: when building on types from `wehhew/latticelog/lattice`, call trait methods explicitly via `@lattice.Lattice::join(a, b)`, `@lattice.Lattice::leq(a, b)`, and `@lattice.WideningLattice::widen(a, b)`.
+- **Missing keys are handled for you**: the engine manages `VAL_BOTTOM` internally, so your `join`, `leq`, `widen`, and optional `narrow` callbacks **only ever receive real, non-bottom `Value`s**.
+- **Runtime guards on `widen` and `narrow`**: every custom `widen(old, joined)` result `w` must cover both inputs (`old <= w` and `joined <= w`, checked via `leq` if provided or `join(x, w) == w` otherwise), and every optional custom `narrow(old, rhs)` result `n` (invoked when `narrow_iterations > 0` and `rhs <= old`) must satisfy the sandwich law `rhs <= n <= old`. Violating either guard aborts with `InvalidLatticeResult` (`E016`).
+- **MoonBit 1.0 qualified trait calls (`+implicit_impl_as_method`)**: when building on types from `wehhew/latticelog/lattice`, call trait methods explicitly via `@lattice.Lattice::join(a, b)`, `@lattice.Lattice::leq(a, b)`, `@lattice.WideningLattice::widen(a, b)`, and `@lattice.WideningLattice::narrow(a, b)`.
 
 ```moonbit
 fn to_iv(v : @latticelog.Value) -> @lattice.Interval raise @latticelog.DatalogError {
@@ -157,7 +157,7 @@ Passing `is_monotone=true` to `Engine::register_fn(name, arity, is_monotone=true
 
 ### Testing Your Custom Lattice Laws
 
-Import `"wehhew/latticelog/lattice"` in your test package to verify that your custom `join`, `leq`, and `widen` behave consistently (same result regardless of order or duplicates, and `widen` never shrinks):
+Import `"wehhew/latticelog/lattice"` in your test package to verify that your custom `join`, `leq`, `widen`, `narrow`, `meet`, and threshold widening behave consistently (same result regardless of order or duplicates, `widen` never shrinks, and `narrow` stays within `[rhs, old]`):
 
 ```moonbit
 test "verify custom join and lattice laws" {
@@ -165,7 +165,7 @@ test "verify custom join and lattice laws" {
   let raw_join = fn(a : Int64, b : Int64) -> Int64 { if a < b { a } else { b } }
   assert_eq(@lattice.check_join_laws([0L, 1L, 5L, -3L], raw_join), None)
 
-  // 2) Full `Lattice` / `BoundedLattice` / `WideningLattice` trait implementations
+  // 2) Full `Lattice` / `BoundedLattice` / `WideningLattice` / Stage 9 law verifiers
   let ivs : Array[@lattice.Interval] = [
     @lattice.Interval::bottom(),
     @lattice.Interval::empty(),
@@ -176,10 +176,13 @@ test "verify custom join and lattice laws" {
   assert_eq(@lattice.check_lattice_laws(ivs), None)
   assert_eq(@lattice.check_bounded_lattice_laws(ivs), None)
   assert_eq(@lattice.check_widening_laws(ivs), None)
+  assert_eq(@lattice.check_narrowing_laws(ivs), None)
+  assert_eq(@lattice.check_meet_laws(ivs, @lattice.Interval::meet), None)
+  assert_eq(@lattice.check_threshold_widening_laws(ivs, [0L, 10L, 100L]), None)
 }
 ```
 
-If a check fails, `LawViolation` pinpoints the exact sample indices and reason (`NotIdempotent`, `NotCommutative`, `NotAssociative`, `BottomNotIdentity`, `LeqInconsistent`, `TopNotAbsorbing`, `WidenNotExtensive`).
+If a check fails, `LawViolation` pinpoints the exact sample indices and reason (`NotIdempotent`, `NotCommutative`, `NotAssociative`, `BottomNotIdentity`, `LeqInconsistent`, `TopNotAbsorbing`, `WidenNotExtensive`), while Stage 9 verifiers (`check_narrowing_laws` / `check_narrow_fn_laws`, `check_meet_laws`, `check_threshold_widening_laws`) return dedicated `NarrowLawViolation`, `MeetLawViolation`, and `ThresholdWidenViolation` diagnostics.
 
 ---
 
@@ -248,4 +251,5 @@ Inside boolean filters, `Skip` follows three-valued short-circuit rules (**Kleen
 - **04** · [Why-Provenance DAG, JSON Fact Bridge & FromRow](04-provenance-json-rowview.md)
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [Architecture, Wasm32 Budgets & Recovery](06-architecture-and-budgets.md)
+- **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

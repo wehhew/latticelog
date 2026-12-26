@@ -6,6 +6,7 @@
 
 - **`wehhew/latticelog`** — 规则解析器、静态类型与 `E006` 循环安全检查器、增量收敛引擎（每轮只处理新变化的数据）、`explain()` 证据图导出（自动回收过期节点）、零 JSON `RowView`/`FromRow` 读取，以及无损 JSON 导入工具。
 - **`wehhew/latticelog/lattice`** — 可脱离规则引擎单独复用的格组件包，内置 `MinInt` / `MaxInt` / `SetUnion` / `Interval` 等 9 种标准格、防溢出区间算术与公理自检工具（详见 [`wehhew/latticelog/lattice` 独立格包指南](lattice-reference.md)）。
+- **在线文档、演练场与 JS/TS SDK**：[在线双语文档站](https://wehhew.github.io/latticelog/zh/) | [在线离线 Playground（Wasm-GC）](https://wehhew.github.io/latticelog/playground/?lang=zh) | [`@latticelog/core` (npm)](https://www.npmjs.com/package/@latticelog/core)（`npm install @latticelog/core`）
 
 ---
 
@@ -19,6 +20,7 @@
 | **[04. 溯源 DAG、JSON 桥接与 `FromRow`](04-provenance-json-rowview.md)** | `explain()` 6 类 JSON 节点协议（含 `Narrowed`）、`ShredSpec` + `Coalesce` 选择性拆解、4 表无 Schema `load_json_doc`、无损 `Int64` 编解码与零 JSON `RowView` 性能对比 |
 | **[05. 四大工业实战范例（Cookbook）](05-cookbook.md)** | 4 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽 |
 | **[06. 内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)** | `ValId` 值驻留、列式（SoA）`Table`、`FlatHashIndex`、`EpochWindow`、`ProofArena` 标记-压缩回收、6 项资源硬预算调优与 `aborted` 事务锁恢复 |
+| **[07. 生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)** | 看清 `datalog/` 内核如何零污染驱动浏览器 Playground、`@latticelog/core` npm SDK、`wehhew/latticelog-mcp` 与仓内 `tools/*` |
 | **[`wehhew/latticelog/lattice` 独立格包指南](lattice-reference.md)** | 不引入 Datalog 引擎，单独复用数学格、饱和 `Interval` 区间算术与代数公理检验器 |
 
 ---
@@ -118,7 +120,7 @@ test "validate embedded policy rules" {
 | `SetUnion` | `Set` | 子集包含关系（求并集 `union`） | 无 | `x in s`、`is_subset(discrete_set, s)`（`Mono(BoolOr)`）、`union(s, t)`、`intersect(s, t)`、`diff(s, discrete_set)`、`size(s) >= k` 单调；`is_subset(s, _)`、`diff(_, s)`、`size(s) <= k`、`not in` 必须放到下一层 |
 | `Flat<T>` | `T` + `Top` | `Const(v) < Top`（两个不同常量冲突合并为 `Top`） | 无 | `is_top(c)`、`c == Top`、`flat_{add,sub,mul}` 单调；`flat(x)` / `flat_unwrap(c)` 必须放到下一层 |
 | `Interval` | `Interval` | `Empty < [lo, hi]`（取能包住两者的最小凸包区间） | Cousot 加宽（可选 `widen_thresholds` 阈值加宽 + 有界 `narrow_iterations` 窄化） | `iv_{add,sub,mul,meet,join}`、`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty` 单调；`iv` / `iv_point` / `iv_{le,ge,lt,gt}` / `iv_lo` / `iv_hi` / `iv_is_empty` / `iv_is_bounded` 必须放到下一层 |
-| `CustomName` | 用户自定义 `Value` | 通过 `Engine::register_lattice` 注册 | 可选 `widen` 回调（会校验扩张性，即结果必须包住原值） | 自定义单调函数通过 `register_fn(..., is_monotone=true)` 注册 |
+| `CustomName` | 用户自定义 `Value` | 通过 `Engine::register_lattice` 注册 | 可选 `widen`（校验扩张性）与 `narrow`（校验 `rhs <= n <= old`）回调 | 自定义单调函数通过 `register_fn(..., is_monotone=true)` 注册 |
 
 > **说明（`SetUnion`）：** `x in s` 是**布尔成员判定过滤器**（`x` 必须已由正向原子或 `let` 绑定），不是集合展开生成器——在 `let parts = str_split_set(...)` 之后对未绑定的 `t` 写 `t in parts` 会报 `E002`。
 
@@ -274,9 +276,9 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 | **B7-narrow** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=4`） | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50 变量带守卫 `Interval`（`widen_thresholds` + `narrow_iterations=4`） | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm 产物体积**（实测于 **`v0.2.1`**，复现命令 `python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc2+ca74ebe6d`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
-- `wasm-gc --release --strip`：**473.9 KB raw**（`473,928 B`）/ **182.2 KB gzip**（Linux `zlib 1.3.1`：`182,165 B`；Windows `1.3.1.zlib-ng`：**182.5 KB**，`182,518 B`）；不含 `Int64::from_json` 路径：**467.3 KB raw**（`467,255 B`）/ **178.7 KB**（`178,736 B`，Linux `zlib 1.3.1`）或 **180.2 KB**（`180,240 B`，Windows `1.3.1.zlib-ng`）
-- `wasm --release --strip`：**555.4 KB raw**（`555,384 B`）/ **247.5 KB gzip**（Linux `zlib 1.3.1`：`247,455 B`；Windows `1.3.1.zlib-ng`：**248.3 KB**，`248,314 B`）；不含 `Int64::from_json` 路径：**547.2 KB raw**（`547,236 B`）/ **243.9 KB**（`243,870 B`，Linux `zlib 1.3.1`）或 **244.8 KB**（`244,798 B`，Windows `1.3.1.zlib-ng`）
+**Release Wasm 产物体积**（实测于 **`v0.2.2`**，复现命令 `python3 scripts/measure_wasm_size.py`，**`moonc v1.0.0-rc3`**、Linux `zlib 1.3.1`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**473.5 KB raw / 181.8 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**467.2 KB raw / 178.2 KB gz9**
+- `wasm --release --strip`：**482.6 KB raw / 199.4 KB gz9**（gz9 较 `moonc v1.0.0-rc2` 的 `555.4 KB / 247.5 KB` 下降 **`-19.4%`**）；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**474.0 KB raw / 195.9 KB gz9**
 
 本地复现命令：
 
