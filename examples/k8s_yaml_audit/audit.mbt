@@ -19,11 +19,26 @@ pub const K8S_RBAC_RULES : String =
   #|rel RawRuleResName(idx: Int, ridx: Int, res_name: Str).
   #|rel RawBindingRef(idx: Int, role_kind: Str, role_name: Str).
   #|rel RawBindingSubject(idx: Int, subj_kind: Str, subj_name: Str, subj_ns: Str).
+  #|rel DefaultNamespace(ns: Str).
   #|rel ExemptSA(ns: Str, name: Str).
+  #|
+  #|rel EffectiveObjNs(idx: Int, ns: Str).
+  #|EffectiveObjNs(idx, "") :-
+  #|  K8sObj(idx, kind, _, _),
+  #|  (kind == "ClusterRole" || kind == "ClusterRoleBinding").
+  #|EffectiveObjNs(idx, ns) :-
+  #|  K8sObj(idx, kind, _, ns),
+  #|  (kind == "Role" || kind == "RoleBinding"),
+  #|  ns != "".
+  #|EffectiveObjNs(idx, def_ns) :-
+  #|  K8sObj(idx, kind, _, ""),
+  #|  (kind == "Role" || kind == "RoleBinding"),
+  #|  DefaultNamespace(def_ns).
   #|
   #|rel RoleRule(role_kind: Str, role_ns: Str, role_name: Str, api_group: Str, resource: Str, verb: Str).
   #|RoleRule(rk, rns, rname, ag, res, verb) :-
-  #|  K8sObj(idx, rk, rname, rns),
+  #|  K8sObj(idx, rk, rname, _),
+  #|  EffectiveObjNs(idx, rns),
   #|  (rk == "Role" || rk == "ClusterRole"),
   #|  RawRuleApiGroup(idx, ridx, ag),
   #|  RawRuleResource(idx, ridx, res),
@@ -31,22 +46,39 @@ pub const K8S_RBAC_RULES : String =
   #|
   #|rel NonResRule(role_kind: Str, role_ns: Str, role_name: Str, url: Str, verb: Str).
   #|NonResRule(rk, rns, rname, url, verb) :-
-  #|  K8sObj(idx, rk, rname, rns),
+  #|  K8sObj(idx, rk, rname, _),
+  #|  EffectiveObjNs(idx, rns),
   #|  (rk == "Role" || rk == "ClusterRole"),
   #|  RawRuleNonRes(idx, ridx, url),
   #|  RawRuleVerb(idx, ridx, verb).
   #|
   #|rel Binding(b_kind: Str, b_ns: Str, b_name: Str, role_kind: Str, role_name: Str).
   #|Binding(bk, bns, bname, rk, rname) :-
-  #|  K8sObj(idx, bk, bname, bns),
+  #|  K8sObj(idx, bk, bname, _),
+  #|  EffectiveObjNs(idx, bns),
   #|  (bk == "RoleBinding" || bk == "ClusterRoleBinding"),
   #|  RawBindingRef(idx, rk, rname).
   #|
   #|rel BindingSubject(b_kind: Str, b_ns: Str, b_name: Str, subj_kind: Str, subj_ns: Str, subj_name: Str).
   #|BindingSubject(bk, bns, bname, sk, sns, sname) :-
-  #|  K8sObj(idx, bk, bname, bns),
+  #|  K8sObj(idx, bk, bname, _),
+  #|  EffectiveObjNs(idx, bns),
   #|  (bk == "RoleBinding" || bk == "ClusterRoleBinding"),
-  #|  RawBindingSubject(idx, sk, sname, sns).
+  #|  RawBindingSubject(idx, sk, sname, sns),
+  #|  sns != "".
+  #|BindingSubject("RoleBinding", bns, bname, "ServiceAccount", bns, sname) :-
+  #|  K8sObj(idx, "RoleBinding", bname, _),
+  #|  EffectiveObjNs(idx, bns),
+  #|  RawBindingSubject(idx, "ServiceAccount", sname, "").
+  #|BindingSubject(bk, bns, bname, "Group", "", sname) :-
+  #|  K8sObj(idx, bk, bname, _),
+  #|  EffectiveObjNs(idx, bns),
+  #|  (bk == "RoleBinding" || bk == "ClusterRoleBinding"),
+  #|  RawBindingSubject(idx, "Group", sname, "").
+  #|BindingSubject("ClusterRoleBinding", bns, bname, "ServiceAccount", "", sname) :-
+  #|  K8sObj(idx, "ClusterRoleBinding", bname, _),
+  #|  EffectiveObjNs(idx, bns),
+  #|  RawBindingSubject(idx, "ServiceAccount", sname, "").
   #|
   #|rel DangerousPerm(role_kind: Str, role_ns: Str, role_name: Str, risk_type: Str, resource: Str, verb: Str, severity: Int).
   #|DangerousPerm(rk, rns, rn, "wildcard_verb", res, "*", 100) :-
@@ -151,7 +183,7 @@ pub fn build_k8s_shred_spec() -> @latticelog.ShredSpec {
         Ctx("idx"),
         Coalesce([Field("kind"), empty_str]),
         Coalesce([Field("name"), empty_str]),
-        Coalesce([Field("namespace"), Ctx("obj_ns"), empty_str]),
+        Coalesce([Field("namespace"), empty_str]),
       ],
       optional=true,
     ),
@@ -166,7 +198,6 @@ pub fn build_k8s_shred_spec() -> @latticelog.ShredSpec {
         Coalesce([Path(["metadata", "name"]), empty_str]),
         Coalesce([Path(["metadata", "namespace"]), empty_str]),
       ],
-      bind=[("obj_ns", Coalesce([Path(["metadata", "namespace"]), empty_str]))],
       children=item_children,
       optional=true,
     ),
@@ -216,9 +247,15 @@ pub fn yaml_to_items_json(raw_yaml : String) -> String {
 /// YAML 1.2 parsing (`moonmark`) -> `ShredSpec` ingestion -> RBAC escalation
 /// fixpoint (`latticelog`) -> `explain_json` Proof DAGs -> isolated `fork()`
 /// What-If exemption check (`whatif_exempt_ns`, `whatif_exempt_sa`).
-#export_name("audit_k8s_yaml")
-pub fn audit_k8s_yaml(
+///
+/// `default_ns` specifies the target namespace for namespaced kinds (`Role`,
+/// `RoleBinding`) whose `metadata.namespace` is omitted (matching
+/// `kubectl apply -n <default_ns>`). Cluster-scoped kinds (`ClusterRole`,
+/// `ClusterRoleBinding`) always remain cluster-scoped (`""`).
+#export_name("audit_k8s_yaml_in_namespace")
+pub fn audit_k8s_yaml_in_namespace(
   raw_yaml : String,
+  default_ns : String,
   whatif_exempt_ns : String,
   whatif_exempt_sa : String,
 ) -> String {
@@ -243,6 +280,7 @@ pub fn audit_k8s_yaml(
       ),
     )
     eng.load_program(K8S_RBAC_RULES)
+    ignore(eng.add_fact("DefaultNamespace", [Str(default_ns)]))
     let spec = build_k8s_shred_spec()
     let shredded_rows = eng.load_json_str_shred(items_json, spec)
     let st = eng.run()
@@ -283,6 +321,7 @@ pub fn audit_k8s_yaml(
 
     let out : Map[String, Json] = Map([])
     out["ok"] = Json::boolean(true)
+    out["default_namespace"] = Json::string(default_ns)
     out["doc_count"] = Json::number(doc_count.to_double())
     out["shredded_rows"] = Json::number(shredded_rows.to_double())
     out["total_facts"] = Json::number(st.total_facts().to_double())
@@ -306,4 +345,15 @@ pub fn audit_k8s_yaml(
       Json::object(m).stringify()
     }
   }
+}
+
+///|
+/// Convenience wrapper over `audit_k8s_yaml_in_namespace` with empty `default_ns`.
+#export_name("audit_k8s_yaml")
+pub fn audit_k8s_yaml(
+  raw_yaml : String,
+  whatif_exempt_ns : String,
+  whatif_exempt_sa : String,
+) -> String {
+  audit_k8s_yaml_in_namespace(raw_yaml, "", whatif_exempt_ns, whatif_exempt_sa)
 }

@@ -118,6 +118,98 @@ test "moonmark_0363_multiline_plain_scalar_regression" {
 }
 
 ///|
+test "omitted_namespace_rolebinding_inherits_default_ns_and_exempts_both_bindings" {
+  // Mirrors official Argo CD `manifests/install.yaml`: Role and RoleBinding omit
+  // `metadata.namespace` and `subject.namespace`, while ClusterRoleBinding sets
+  // `subject.namespace: argocd`. Passing `default_ns="argocd"` must merge both
+  // onto `argocd/controller-sa`, keep Group subjects cluster-scoped (`""`), and
+  // let `--exempt argocd/controller-sa` clear BOTH RoleBinding and ClusterRoleBinding.
+  let yaml =
+    #|---
+    #|apiVersion: rbac.authorization.k8s.io/v1
+    #|kind: Role
+    #|metadata:
+    #|  name: controller-role
+    #|rules:
+    #|  - apiGroups: [""]
+    #|    resources: ["secrets"]
+    #|    verbs: ["get", "list"]
+    #|---
+    #|apiVersion: rbac.authorization.k8s.io/v1
+    #|kind: RoleBinding
+    #|metadata:
+    #|  name: controller-rb
+    #|roleRef:
+    #|  apiGroup: rbac.authorization.k8s.io
+    #|  kind: Role
+    #|  name: controller-role
+    #|subjects:
+    #|  - kind: ServiceAccount
+    #|    name: controller-sa
+    #|  - kind: Group
+    #|    name: ops-group
+    #|---
+    #|apiVersion: rbac.authorization.k8s.io/v1
+    #|kind: ClusterRole
+    #|metadata:
+    #|  name: controller-cr
+    #|rules:
+    #|  - apiGroups: [""]
+    #|    resources: ["*"]
+    #|    verbs: ["*"]
+    #|---
+    #|apiVersion: rbac.authorization.k8s.io/v1
+    #|kind: ClusterRoleBinding
+    #|metadata:
+    #|  name: controller-crb
+    #|roleRef:
+    #|  apiGroup: rbac.authorization.k8s.io
+    #|  kind: ClusterRole
+    #|  name: controller-cr
+    #|subjects:
+    #|  - kind: ServiceAccount
+    #|    name: controller-sa
+    #|    namespace: argocd
+  let raw = @latticelog_k8s_yaml_audit.audit_k8s_yaml_in_namespace(
+    yaml, "argocd", "argocd", "controller-sa",
+  )
+  let parsed = @json.parse(raw)
+  guard parsed is Object(obj) else { fail("expected JSON object") }
+  assert_eq(obj.get("ok"), Some(Json::boolean(true)))
+  assert_eq(obj.get("default_namespace"), Some(Json::string("argocd")))
+  // controller-sa: 2 RoleBinding secrets_read + 2 ClusterRoleBinding wildcard_* = 4
+  // ops-group: 2 RoleBinding secrets_read = 2 (total = 6)
+  assert_eq(obj.get("what_if_before"), Some(Json::number(6.0)))
+  // Exempting argocd/controller-sa must clear ALL 4 findings (both CRB and RB),
+  // leaving only ops-group's 2 findings!
+  assert_eq(obj.get("what_if_after"), Some(Json::number(2.0)))
+  assert_eq(obj.get("parent_unchanged"), Some(Json::boolean(true)))
+  // SubjectMaxRisk merges controller-sa (RB + CRB) into 1 entry with max_sev=100,
+  // and keeps ops-group with subj_ns="" (cluster-scoped Group).
+  guard obj.get("subject_max_risk") is Some(Array(max_rows)) else {
+    fail("expected subject_max_risk array")
+  }
+  assert_eq(max_rows.length(), 2)
+  let mut saw_controller = false
+  let mut saw_group = false
+  for row in max_rows {
+    guard row is Object(r) else { continue }
+    if r.get("subj_name") == Some(Json::string("controller-sa")) {
+      assert_eq(r.get("subj_kind"), Some(Json::string("ServiceAccount")))
+      assert_eq(r.get("subj_ns"), Some(Json::string("argocd")))
+      assert_eq(r.get("max_sev"), Some(Json::number(100.0)))
+      saw_controller = true
+    } else if r.get("subj_name") == Some(Json::string("ops-group")) {
+      assert_eq(r.get("subj_kind"), Some(Json::string("Group")))
+      assert_eq(r.get("subj_ns"), Some(Json::string("")))
+      assert_eq(r.get("max_sev"), Some(Json::number(50.0)))
+      saw_group = true
+    }
+  }
+  assert_true(saw_controller && saw_group)
+}
+
+///|
 test "invalid_yaml_fails_closed" {
   let raw = @latticelog_k8s_yaml_audit.audit_k8s_yaml(
     "kind: Role\n  bad: [unterminated\n", "", "",

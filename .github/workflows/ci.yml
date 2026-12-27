@@ -358,6 +358,13 @@ jobs:
           python scripts/verify_codegen.py
           python -m unittest tests/test_verify_codegen.py -v
 
+      - name: Strict check & test standalone K8s YAML audit example
+        run: |
+          moon -C examples/k8s_yaml_audit check --target wasm-gc --deny-warn
+          moon -C examples/k8s_yaml_audit check --target js --deny-warn
+          moon -C examples/k8s_yaml_audit test --target wasm-gc
+          moon -C examples/k8s_yaml_audit test --target js
+
       - name: Measure bare-engine Wasm size and enforce wasm-gc budgets
         run: python scripts/measure_wasm_size.py --max-wasm-gc-raw-kb 550 --max-wasm-gc-gz-kb 200
 

@@ -6,7 +6,7 @@
  * (`yuxuan-fan/moonmark@0.36.3` YAML 1.2 + `wehhew/latticelog@0.2.2` Datalog).
  *
  * Usage:
- *   node run_k8s_audit.mjs [path/to/manifest.yaml] [--exempt <ns>/<sa>] [--backend wasm-gc|js] [--json]
+ *   node run_k8s_audit.mjs [path/to/manifest.yaml] [--namespace <ns>] [--exempt <ns>/<sa>] [--backend wasm-gc|js] [--json]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,6 +37,7 @@ function firstExisting(paths) {
 
 function parseArgs(argv) {
   let manifestPath = path.join(EXAMPLE_DIR, 'sample_rbac.yaml');
+  let defaultNs = '';
   let exemptNs = '';
   let exemptSa = '';
   let backend = 'auto';
@@ -48,6 +49,8 @@ function parseArgs(argv) {
       jsonOut = true;
     } else if (arg === '--backend') {
       backend = argv[++i] ?? 'auto';
+    } else if (arg === '--namespace' || arg === '-n') {
+      defaultNs = argv[++i] ?? '';
     } else if (arg === '--exempt') {
       const spec = argv[++i] ?? '';
       const slash = spec.indexOf('/');
@@ -61,7 +64,14 @@ function parseArgs(argv) {
       manifestPath = path.resolve(arg);
     }
   }
-  return { manifestPath, exemptNs, exemptSa, backend, jsonOut };
+  return { manifestPath, defaultNs, exemptNs, exemptSa, backend, jsonOut };
+}
+
+function formatSubject(kind, ns, name, bindingKind) {
+  if (ns) return `${ns}/${name}`;
+  if (kind === 'Group') return `<cluster>/${name}`;
+  if (bindingKind === 'RoleBinding') return `<default-ns>/${name}`;
+  return `<unspecified-ns>/${name}`;
 }
 
 async function loadBackend(preferred) {
@@ -101,15 +111,19 @@ async function main() {
   const runtime = await loadBackend(opts.backend);
 
   const t0 = performance.now();
-  const rawResult = runtime.api.audit_k8s_yaml(rawYaml, opts.exemptNs, opts.exemptSa);
+  const rawResult =
+    typeof runtime.api.audit_k8s_yaml_in_namespace === 'function'
+      ? runtime.api.audit_k8s_yaml_in_namespace(rawYaml, opts.defaultNs, opts.exemptNs, opts.exemptSa)
+      : runtime.api.audit_k8s_yaml(rawYaml, opts.exemptNs, opts.exemptSa);
   const elapsedMs = performance.now() - t0;
 
+  const res = JSON.parse(rawResult);
   if (opts.jsonOut) {
     process.stdout.write(rawResult + '\n');
+    if (!res.ok) process.exit(1);
     return;
   }
 
-  const res = JSON.parse(rawResult);
   if (!res.ok) {
     console.error(`[FAIL] stage=${res.stage} error=${res.error}`);
     process.exit(1);
@@ -117,20 +131,31 @@ async function main() {
 
   console.log(`Backend       : ${runtime.name} (${path.relative(EXAMPLE_DIR, runtime.file)})`);
   console.log(`Manifest      : ${opts.manifestPath} (${Buffer.byteLength(rawYaml, 'utf8').toLocaleString('en-US')} B, ${res.doc_count} docs)`);
+  if (opts.defaultNs) {
+    console.log(`Default NS    : ${opts.defaultNs}`);
+  }
   console.log(`Elapsed       : ${elapsedMs.toFixed(2)} ms`);
   console.log(`Facts / Proof : ${res.shredded_rows} shredded rows, ${res.total_facts} facts, ${res.proof_nodes} proof nodes (${res.explained_ok}/${res.explained_total} explained)`);
   if (opts.exemptSa) {
     console.log(`What-If fork(): exempt ${opts.exemptNs}/${opts.exemptSa} -> ${res.what_if_before} => ${res.what_if_after} findings (parent_unchanged=${res.parent_unchanged})`);
   }
 
+  let hasUnspecifiedSaNs = false;
   console.log(`\nSubject Max Risk (${res.subject_max_risk.length}):`);
   for (const s of res.subject_max_risk) {
-    console.log(`  - ${s.subj_kind} ${s.subj_ns || '<cluster>'}/${s.subj_name}: max_sev=${s.max_sev}`);
+    if (!s.subj_ns && s.subj_kind === 'ServiceAccount') hasUnspecifiedSaNs = true;
+    const label = formatSubject(s.subj_kind, s.subj_ns, s.subj_name, '');
+    console.log(`  - ${s.subj_kind} ${label}: max_sev=${s.max_sev}`);
   }
 
   console.log(`\nHigh-Risk Bindings (${res.high_risk_bindings.length}):`);
   for (const b of res.high_risk_bindings) {
-    console.log(`  - [${b.risk_type}] ${b.subj_kind} ${b.subj_ns || '<cluster>'}/${b.subj_name} via ${b.b_kind}/${b.b_name} -> ${b.role_kind}/${b.role_name} (${b.resource}:${b.verb})`);
+    const label = formatSubject(b.subj_kind, b.subj_ns, b.subj_name, b.b_kind);
+    console.log(`  - [${b.risk_type}] ${b.subj_kind} ${label} via ${b.b_kind}/${b.b_name} -> ${b.role_kind}/${b.role_name} (${b.resource}:${b.verb})`);
+  }
+
+  if (hasUnspecifiedSaNs && !opts.defaultNs) {
+    console.log(`\nNote: some namespaced Role/RoleBinding manifests omitted metadata.namespace; pass --namespace <ns> (matching kubectl apply -n <ns>) to assign their namespace.`);
   }
 
   if (res.sample_proof && res.sample_proof.nodes) {
