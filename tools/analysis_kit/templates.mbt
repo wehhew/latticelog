@@ -7,43 +7,56 @@
 /// Datalog program that passes `@latticelog.validate_program`.
 
 ///|
-/// Canonical taint-propagation IR + `SetUnion` rules.
+/// Canonical taint-propagation IR + `SetUnion` rules with label-specific sanitization.
 ///
 /// Input relations (`load_json_str_rows` object keys match column names):
 /// - `Source(var: Str, label: Str)` — introduce taint label `label` at `var`
 /// - `Assign(dst: Str, src: Str)` — copy taint from `src` to `dst`
 /// - `CallArg(callee_param: Str, arg: Str)` — copy taint from actual `arg` to formal `callee_param`
-/// - `Sanitized(var: Str)` — block taint flow into/out of `var`
-/// - `Sink(sink: Str, var: Str)` — sensitive use of `var`
+/// - `Sanitized(var: Str, label: Str)` — sanitize only `label` on `var` (never washes unrelated labels)
+/// - `Sink(sink: Str, var: Str, label: Str, file: Str, line: Int)` — sensitive use of `var` for `label` at `(file, line)`
 ///
 /// Derived:
-/// - `lat Taint(var: Str; labels: SetUnion)`
-/// - `rel TaintAlert(sink: Str, var: Str)` when a sink observes a non-sanitized tainted var
+/// - `lat SanitizedSet(var: Str; clean: SetUnion)` (Stratum 0)
+/// - `lat Taint(var: Str; labels: SetUnion)` (Stratum 1, propagated via monotone `diff(labels, clean)`)
+/// - `rel TaintAlert(sink: Str, var: Str, label: Str, file: Str, line: Int)` when a sink observes a non-sanitized label
 const TAINT_ANALYSIS_DSL : String =
   #|// =========================================================================
-  #|// Taint propagation (SetUnion). Facts are loaded via load_json_str_rows.
+  #|// Label-specific taint propagation (SetUnion + stratified SanitizedSet diff).
+  #|// Facts are loaded via load_json_str_rows.
   #|// =========================================================================
   #|rel Source(var: Str, label: Str).
   #|rel Assign(dst: Str, src: Str).
   #|rel CallArg(callee_param: Str, arg: Str).
-  #|rel Sanitized(var: Str).
-  #|rel Sink(sink: Str, var: Str).
+  #|rel Sanitized(var: Str, label: Str).
+  #|rel Sink(sink: Str, var: Str, label: Str, file: Str, line: Int).
   #|
+  #|lat SanitizedSet(var: Str; clean: SetUnion).
   #|lat Taint(var: Str; labels: SetUnion).
-  #|rel TaintAlert(sink: Str, var: Str).
+  #|rel TaintAlert(sink: Str, var: Str, label: Str, file: Str, line: Int).
   #|
-  #|// Seed labels; a sanitized source is treated as already cleaned.
-  #|Taint(v; set[lab]) :- Source(v, lab), not Sanitized(v).
+  #|// Stratum 0: aggregate all labels explicitly sanitized on each variable.
+  #|SanitizedSet(v; set[lab]) :- Sanitized(v, lab).
   #|
-  #|// Intra-procedural copy and inter-procedural argument flow.
-  #|// `not Sanitized` is stratified: Sanitized is EDB and does not depend on Taint.
+  #|// Stratum 1: seed unsanitized source labels; strip only labels in `SanitizedSet`
+  #|// via monotone `diff(labels, clean)` so sanitizing `xss` never washes `sqli`.
+  #|Taint(v; set[lab]) :- Source(v, lab), not Sanitized(v, lab).
+  #|
   #|Taint(dst; labels) :-
-  #|  Assign(dst, src), Taint(src; labels), not Sanitized(src), not Sanitized(dst).
-  #|Taint(param; labels) :-
-  #|  CallArg(param, arg), Taint(arg; labels), not Sanitized(arg), not Sanitized(param).
+  #|  Assign(dst, src), Taint(src; labels), not SanitizedSet(dst; _).
+  #|Taint(dst; rem) :-
+  #|  Assign(dst, src), Taint(src; labels), SanitizedSet(dst; clean),
+  #|  let rem = diff(labels, clean), size(rem) > 0.
   #|
-  #|// Cross-stratum alert: Taint has already reached fixpoint.
-  #|TaintAlert(sink, v) :- Sink(sink, v), Taint(v; labels), not Sanitized(v).
+  #|Taint(param; labels) :-
+  #|  CallArg(param, arg), Taint(arg; labels), not SanitizedSet(param; _).
+  #|Taint(param; rem) :-
+  #|  CallArg(param, arg), Taint(arg; labels), SanitizedSet(param; clean),
+  #|  let rem = diff(labels, clean), size(rem) > 0.
+  #|
+  #|// Stratum 2: cross-stratum alert carrying exact sink label and source coordinates.
+  #|TaintAlert(sink, v, lab, file, line) :-
+  #|  Sink(sink, v, lab, file, line), Taint(v; labels), lab in labels.
 
 ///|
 /// Canonical intraprocedural constant-propagation IR + `Flat<Int>` rules.
@@ -52,6 +65,8 @@ const TAINT_ANALYSIS_DSL : String =
 /// - `ConstDef(var: Str, k: Int)` — `var` defined as constant `k` (multiple defs join)
 /// - `Copy(dst: Str, src: Str)` — `dst = src`
 /// - `Add(dst: Str, lhs: Str, rhs: Str)` — `dst = lhs + rhs` via `flat_add`
+/// - `Sub(dst: Str, lhs: Str, rhs: Str)` — `dst = lhs - rhs` via `flat_sub`
+/// - `Mul(dst: Str, lhs: Str, rhs: Str)` — `dst = lhs * rhs` via `flat_mul`
 ///
 /// Derived:
 /// - `lat Val(var: Str; c: Flat<Int>)`
@@ -64,6 +79,8 @@ const CONST_PROP_DSL : String =
   #|rel ConstDef(var: Str, k: Int).
   #|rel Copy(dst: Str, src: Str).
   #|rel Add(dst: Str, lhs: Str, rhs: Str).
+  #|rel Sub(dst: Str, lhs: Str, rhs: Str).
+  #|rel Mul(dst: Str, lhs: Str, rhs: Str).
   #|
   #|lat Val(var: Str; c: Flat<Int>).
   #|rel Folded(var: Str, k: Int).
@@ -72,6 +89,8 @@ const CONST_PROP_DSL : String =
   #|Val(v; flat(k)) :- ConstDef(v, k).
   #|Val(dst; c) :- Copy(dst, src), Val(src; c).
   #|Val(dst; flat_add(va, vb)) :- Add(dst, lhs, rhs), Val(lhs; va), Val(rhs; vb).
+  #|Val(dst; flat_sub(va, vb)) :- Sub(dst, lhs, rhs), Val(lhs; va), Val(rhs; vb).
+  #|Val(dst; flat_mul(va, vb)) :- Mul(dst, lhs, rhs), Val(lhs; va), Val(rhs; vb).
   #|
   #|// `!is_top` / `flat_unwrap` / `is_top` are NonMono on a still-changing Flat
   #|// value, so extraction lives in a strictly higher stratum.
@@ -86,11 +105,13 @@ const CONST_PROP_DSL : String =
 /// - `LoopBound(var: Str, limit: Int)` — loop guard `var <= limit` (`iv_le`)
 /// - `LoopStep(var: Str, delta: Int)` — counter increment
 /// - `ArrayLen(site: Str, max_idx: Int)` — last valid 0-based index at `site`
-/// - `ArrayAccess(site: Str, var: Str)` — `site` indexes with `var`
+/// - `ArrayAccess(site: Str, var: Str, file: Str, line: Int)` — `site` indexes with `var` at `(file, line)`
+/// - `DivOp(site: Str, divisor: Str, file: Str, line: Int)` — `site` divides by `divisor` at `(file, line)`
 ///
 /// Derived:
 /// - `lat Bound(var: Str; r: Interval)`
-/// - `rel OutOfBoundsAlert(site: Str, var: Str)`
+/// - `rel OutOfBoundsAlert(site: Str, var: Str, file: Str, line: Int)`
+/// - `rel DivZeroAlert(site: Str, divisor: Str, file: Str, line: Int)`
 ///
 /// Run with `interval_bounds_config()`:
 /// `widen_delay=2`, `widen_thresholds=[0L, 16L, 64L, 128L]`, `narrow_iterations=4`.
@@ -103,10 +124,12 @@ const INTERVAL_BOUNDS_DSL : String =
   #|rel LoopBound(var: Str, limit: Int).
   #|rel LoopStep(var: Str, delta: Int).
   #|rel ArrayLen(site: Str, max_idx: Int).
-  #|rel ArrayAccess(site: Str, var: Str).
+  #|rel ArrayAccess(site: Str, var: Str, file: Str, line: Int).
+  #|rel DivOp(site: Str, divisor: Str, file: Str, line: Int).
   #|
   #|lat Bound(var: Str; r: Interval).
-  #|rel OutOfBoundsAlert(site: Str, var: Str).
+  #|rel OutOfBoundsAlert(site: Str, var: Str, file: Str, line: Int).
+  #|rel DivZeroAlert(site: Str, divisor: Str, file: Str, line: Int).
   #|
   #|Bound(v; iv_point(start)) :- LoopInit(v, start).
   #|
@@ -117,13 +140,17 @@ const INTERVAL_BOUNDS_DSL : String =
   #|  Bound(v; r), LoopBound(v, limit), LoopStep(v, delta).
   #|
   #|// Cross-stratum OOB: negative index, or hi > max_idx (checked as hi >= max_idx+1).
-  #|OutOfBoundsAlert(site, v) :-
-  #|  ArrayAccess(site, v), Bound(v; r), iv_lo_le(r, -1).
-  #|OutOfBoundsAlert(site, v) :-
-  #|  ArrayAccess(site, v), ArrayLen(site, max_idx), Bound(v; r),
+  #|OutOfBoundsAlert(site, v, file, line) :-
+  #|  ArrayAccess(site, v, file, line), Bound(v; r), iv_lo_le(r, -1).
+  #|OutOfBoundsAlert(site, v, file, line) :-
+  #|  ArrayAccess(site, v, file, line), ArrayLen(site, max_idx), Bound(v; r),
   #|  max_idx < 9223372036854775807,
   #|  let next = max_idx + 1,
   #|  iv_hi_ge(r, next).
+  #|
+  #|// Cross-stratum division-by-zero alert when converged divisor interval contains 0.
+  #|DivZeroAlert(site, v, file, line) :-
+  #|  DivOp(site, v, file, line), Bound(v; r), iv_contains(r, 0).
 
 ///|
 /// Canonical Rattle-style resource-lifecycle IR + CFG reachability rules.
@@ -323,7 +350,7 @@ pub fn run_const_prop(
   run_template(
     CONST_PROP_DSL,
     facts_json,
-    ["ConstDef", "Copy", "Add"],
+    ["ConstDef", "Copy", "Add", "Sub", "Mul"],
     provenance_config(),
   )
 }
@@ -336,7 +363,7 @@ pub fn run_interval_bounds(
   run_template(
     INTERVAL_BOUNDS_DSL,
     facts_json,
-    ["LoopInit", "LoopBound", "LoopStep", "ArrayLen", "ArrayAccess"],
+    ["LoopInit", "LoopBound", "LoopStep", "ArrayLen", "ArrayAccess", "DivOp"],
     interval_bounds_config(),
   )
 }

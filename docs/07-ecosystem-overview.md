@@ -57,7 +57,7 @@ The repository enforces its own invariants using itself (`tools/ci_audit/audit.m
 ### Inside `04-ts-code-audit` (Direct `.ts`/`.js` AST Analysis)
 
 - **Tier A (`tier_a_arch.mjs`)** parses TypeScript/JavaScript directly with `ts.createSourceFile()` (never `ts.preProcessFile()`), loads JSONC `tsconfig.json` `paths` via `ts.readConfigFile` + `ts.parseJsonConfigFileContent`, resolves `.js` → `.ts` and `index.ts`, and excludes `import type`, all-type named imports, and `export type` before emitting `Imports` facts for layer-rank and cycle checking.
-- **Tier B (`tier_b_taint.mjs`)** is an independent Datalog program extending `tools/analysis_kit`'s 1-ary `Sanitized(var)` to label-specific 2-ary `Sanitized(var, label)` so sanitizing `xss` (`escapeHtml`) never suppresses `sqli` alerts. Variables are SSA-versioned per statement (`<file>::<fn>#<var>#<ver>`), preventing post-sink laundering (`let q = req.body.q; db.exec(q); q = escapeSql(q)` still flags `q#0`). *Boundary*: this is single-pass syntactic AST SSA — it does not construct CFG phi-nodes, mutable heap alias graphs, or dynamic dispatch resolution.
+- **Tier B (`tier_b_taint.mjs`)** is an independent Datalog program mirroring `tools/analysis_kit`'s label-specific 2-ary `Sanitized(var, label)` so sanitizing `xss` (`escapeHtml`) never suppresses `sqli` alerts. Variables are SSA-versioned per statement (`<file>::<fn>#<var>#<ver>`), preventing post-sink laundering (`let q = req.body.q; db.exec(q); q = escapeSql(q)` still flags `q#0`). *Boundary*: this is single-pass syntactic AST SSA — it does not construct CFG phi-nodes, mutable heap alias graphs, or dynamic dispatch resolution.
 
 ### PDP vs. Host PEP in `wehhew/latticelog-mcp`
 

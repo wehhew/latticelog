@@ -57,7 +57,7 @@ flowchart TB
 ### `04-ts-code-audit`（直接分析 `.ts`/`.js` AST）
 
 - **Tier A（`tier_a_arch.mjs`）** 直接用 `ts.createSourceFile()` 遍历 AST（绝不用只做词法预扫描的 `ts.preProcessFile()`），通过 `ts.readConfigFile` + `ts.parseJsonConfigFileContent` 解析带注释/尾逗号的 JSONC `tsconfig.json` `paths`，自动处理 `.js` → `.ts` 与 `index.ts`，并精准过滤 `import type`、全类型具名导入与 `export type`，再把运行时 `Imports` 交给引擎做分层违规与循环依赖检测。
-- **Tier B（`tier_b_taint.mjs`）** 是一套独立 DSL，把 `tools/analysis_kit` 的 1 元 `Sanitized(var)` 扩展为按标签隔离的 2 元 `Sanitized(var, label)`，避免 `escapeHtml`（清洗 `xss`）误放行 `sqli` 漏洞；同时按语句做句法 SSA 编号（`<file>::<fn>#<var>#<ver>`），防止“先入槽再清洗”的洗白绕过（`let q = req.body.q; db.exec(q); q = escapeSql(q)` 仍精准命中 `q#0`）。*能力边界*：这是单遍 AST 句法 SSA，不构建控制流图 phi 节点、可变堆别名图或动态派发解析。
+- **Tier B（`tier_b_taint.mjs`）** 是一套独立 DSL，与 `tools/analysis_kit` 一致采用按标签隔离的 2 元 `Sanitized(var, label)`，避免 `escapeHtml`（清洗 `xss`）误放行 `sqli` 漏洞；同时按语句做句法 SSA 编号（`<file>::<fn>#<var>#<ver>`），防止“先入槽再清洗”的洗白绕过（`let q = req.body.q; db.exec(q); q = escapeSql(q)` 仍精准命中 `q#0`）。*能力边界*：这是单遍 AST 句法 SSA，不构建控制流图 phi 节点、可变堆别名图或动态派发解析。
 
 ### `wehhew/latticelog-mcp` 的 PDP 与 Host PEP 分层
 
