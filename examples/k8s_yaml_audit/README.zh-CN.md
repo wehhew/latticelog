@@ -16,6 +16,9 @@
 ```bash
 cd examples/k8s_yaml_audit
 
+# 0. 同步 mooncakes.io 索引与依赖（全新 MoonBit 环境首次运行必需）
+moon update
+
 # 1. 运行内置 MoonBit 单测（多文档 RBAC、省略 namespace 继承、Proof DAG、fork() What-If 与 moonmark 0.36.3 回归）
 moon test --target wasm-gc
 moon test --target js

@@ -16,6 +16,9 @@ A standalone, zero-Python example combining two pure MoonBit 1.0 packages into a
 ```bash
 cd examples/k8s_yaml_audit
 
+# 0. Fetch mooncakes.io registry index & dependencies (needed once on fresh MoonBit installs)
+moon update
+
 # 1. Run built-in MoonBit tests (multi-doc RBAC, omitted-namespace inheritance, proof DAG, fork() What-If, moonmark 0.36.3 regression)
 moon test --target wasm-gc
 moon test --target js
