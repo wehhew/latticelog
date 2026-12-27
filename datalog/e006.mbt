@@ -245,58 +245,72 @@ fn eval_expr_tone(
       if all_disc {
         return Discrete
       }
-      match name {
+      let op = match lookup_builtin_op(name) {
+        Some(o) => o
+        None =>
+          return match env.get_fn(name) {
+            Some((_, true)) => {
+              let mut acc = Discrete
+              for t in tones {
+                acc = combine_same_mono(acc, t)
+              }
+              acc
+            }
+            _ => NonMono
+          }
+      }
+      match op {
         // Only legal same-SCC interval predicates
-        "iv_lo_le" | "iv_hi_ge" | "iv_contains" =>
+        IvLoLe | IvHiGe | IvContains =>
           if tones[0] == Mono(Interval) && tones[1] == Discrete {
             Mono(BoolOr)
           } else {
             NonMono
           }
-        "iv_not_empty" =>
+        IvNotEmpty =>
           if tones[0] == Mono(Interval) {
             Mono(BoolOr)
           } else {
             NonMono
           }
         // Monotone interval arithmetic & lattice ops
-        "iv_add" | "iv_sub" | "iv_mul" | "iv_meet" | "iv_join" =>
+        IvAdd | IvSub | IvMul | IvMeet | IvJoin =>
           match combine_same_mono(tones[0], tones[1]) {
             Mono(Interval) => Mono(Interval)
             _ => NonMono
           }
         // Set ops
-        "union" | "intersect" =>
+        Union | Intersect =>
           match combine_same_mono(tones[0], tones[1]) {
             Mono(SetUnion) => Mono(SetUnion)
             _ => NonMono
           }
-        "diff" =>
+        Diff =>
           if tones[1] == Discrete && tones[0] == Mono(SetUnion) {
             Mono(SetUnion)
           } else {
             NonMono
           }
-        "is_subset" =>
+        IsSubset =>
           if tones[0] == Discrete && tones[1] == Mono(SetUnion) {
             Mono(BoolOr)
           } else {
             NonMono
           }
-        "size" =>
+        Size =>
           if tones[0] == Mono(SetUnion) {
             Mono(MaxInt)
           } else {
             NonMono
           }
         // Flat ops
-        "is_top" =>
+        IsTop =>
           if tones[0] is Mono(Flat(_)) {
             Mono(BoolOr)
           } else {
             NonMono
           }
-        "flat_add" | "flat_sub" | "flat_mul" =>
+        FlatAdd | FlatSub | FlatMul =>
           match (tones[0], tones[1]) {
             (Mono(Flat(Int)), Discrete)
             | (Discrete, Mono(Flat(Int)))
@@ -307,38 +321,24 @@ fn eval_expr_tone(
             _ => NonMono
           }
         // Numeric monotone ops & conversions
-        "min_val" | "max_val" =>
+        MinVal | MaxVal =>
           match combine_same_mono(tones[0], tones[1]) {
             Mono(lat) if is_ordered_num_lattice(lat) => Mono(lat)
             _ => NonMono
           }
-        "to_float" =>
+        ToFloat =>
           match tones[0] {
             Mono(MinInt) => Mono(MinFloat)
             Mono(MaxInt) => Mono(MaxFloat)
             _ => NonMono
           }
-        "to_int" =>
+        ToInt =>
           match tones[0] {
             Mono(MinFloat) => Mono(MinInt)
             Mono(MaxFloat) => Mono(MaxInt)
             _ => NonMono
           }
-        _ =>
-          if lookup_builtin_arity(name) is Some(_) {
-            NonMono
-          } else {
-            match env.get_fn(name) {
-              Some((_, true)) => {
-                let mut acc = Discrete
-                for t in tones {
-                  acc = combine_same_mono(acc, t)
-                }
-                acc
-              }
-              _ => NonMono
-            }
-          }
+        _ => NonMono
       }
     }
   }

@@ -88,14 +88,16 @@ MUTATIONS: tuple[MutantSpec, ...] = (
         rel_path="datalog/eval.mbt",
         description="Break Kleene 3VL `Skip || true == true` to return `Skip`",
         target=(
-            "        Skip =>\n"
-            "          match eval_compiled_expr(r, regs, vt, custom_fns) {\n"
-            "            Val(rv) if rv == val_true => Val(val_true)"
+            "      } else if lv == val_skip {\n"
+            "        let rv = eval_compiled_expr(r, regs, vt, custom_fns)\n"
+            "        if rv == val_true {\n"
+            "          val_true"
         ),
         replacement=(
-            "        Skip =>\n"
-            "          match eval_compiled_expr(r, regs, vt, custom_fns) {\n"
-            "            Val(rv) if rv == val_true => Skip"
+            "      } else if lv == val_skip {\n"
+            "        let rv = eval_compiled_expr(r, regs, vt, custom_fns)\n"
+            "        if rv == val_true {\n"
+            "          val_skip"
         ),
     ),
     MutantSpec(

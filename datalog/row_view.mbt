@@ -44,21 +44,21 @@ pub fn RowView::get_int32(
   col : Int32,
 ) -> Int32 raise DatalogError {
   let vid = self.vid_at(col)
-  match self.vt.as_int(vid) {
-    Some(v) =>
-      if v < -2147483648L || v > 2147483647L {
-        raise DatalogError::make(
-          DecodeError,
-          "column \{col} value \{v} out of Int32 range",
-        )
-      } else {
-        v.to_int()
-      }
-    None =>
+  if vid.is_int() {
+    let v = self.vt.int_val_unchecked(vid)
+    if v < -2147483648L || v > 2147483647L {
       raise DatalogError::make(
         DecodeError,
-        "column \{col} expected Int for `get_int32`, got \{self.vt.format_val(vid)}",
+        "column \{col} value \{v} out of Int32 range",
       )
+    } else {
+      v.to_int()
+    }
+  } else {
+    raise DatalogError::make(
+      DecodeError,
+      "column \{col} expected Int for `get_int32`, got \{self.vt.format_val(vid)}",
+    )
   }
 }
 
@@ -69,13 +69,13 @@ pub fn RowView::get_int64(
   col : Int32,
 ) -> Int64 raise DatalogError {
   let vid = self.vid_at(col)
-  match self.vt.as_int(vid) {
-    Some(v) => v
-    None =>
-      raise DatalogError::make(
-        DecodeError,
-        "column \{col} expected Int for `get_int64`, got \{self.vt.format_val(vid)}",
-      )
+  if vid.is_int() {
+    self.vt.int_val_unchecked(vid)
+  } else {
+    raise DatalogError::make(
+      DecodeError,
+      "column \{col} expected Int for `get_int64`, got \{self.vt.format_val(vid)}",
+    )
   }
 }
 
@@ -86,13 +86,13 @@ pub fn RowView::get_float(
   col : Int32,
 ) -> Double raise DatalogError {
   let vid = self.vid_at(col)
-  match self.vt.as_float(vid) {
-    Some(d) => d
-    None =>
-      raise DatalogError::make(
-        DecodeError,
-        "column \{col} expected Float for `get_float`, got \{self.vt.format_val(vid)}",
-      )
+  if vid.is_float() {
+    self.vt.float_val_unchecked(vid)
+  } else {
+    raise DatalogError::make(
+      DecodeError,
+      "column \{col} expected Float for `get_float`, got \{self.vt.format_val(vid)}",
+    )
   }
 }
 
@@ -103,13 +103,15 @@ pub fn RowView::get_bool(
   col : Int32,
 ) -> Bool raise DatalogError {
   let vid = self.vid_at(col)
-  match ValTable::as_bool(vid) {
-    Some(b) => b
-    None =>
-      raise DatalogError::make(
-        DecodeError,
-        "column \{col} expected Bool for `get_bool`, got \{self.vt.format_val(vid)}",
-      )
+  if vid == val_true {
+    true
+  } else if vid == val_false {
+    false
+  } else {
+    raise DatalogError::make(
+      DecodeError,
+      "column \{col} expected Bool for `get_bool`, got \{self.vt.format_val(vid)}",
+    )
   }
 }
 
@@ -120,13 +122,13 @@ pub fn RowView::get_str(
   col : Int32,
 ) -> String raise DatalogError {
   let vid = self.vid_at(col)
-  match self.vt.as_str(vid) {
-    Some(s) => s
-    None =>
-      raise DatalogError::make(
-        DecodeError,
-        "column \{col} expected Str for `get_str`, got \{self.vt.format_val(vid)}",
-      )
+  if vid.is_str() {
+    self.vt.str_val_unchecked(vid)
+  } else {
+    raise DatalogError::make(
+      DecodeError,
+      "column \{col} expected Str for `get_str`, got \{self.vt.format_val(vid)}",
+    )
   }
 }
 

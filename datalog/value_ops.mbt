@@ -1,45 +1,4 @@
 ///|
-fn ValTable::as_int(self : ValTable, id : ValId) -> Int64? {
-  let t = id.tag()
-  if t == TAG_INLINE_INT {
-    Some(unpack_inline_int(id))
-  } else if t == TAG_BIG_INT {
-    Some(self.int64s[id.payload()])
-  } else {
-    None
-  }
-}
-
-///|
-fn ValTable::as_float(self : ValTable, id : ValId) -> Double? {
-  if id.tag() == TAG_FLOAT {
-    Some(self.floats[id.payload()])
-  } else {
-    None
-  }
-}
-
-///|
-fn ValTable::as_bool(id : ValId) -> Bool? {
-  if id == val_true {
-    Some(true)
-  } else if id == val_false {
-    Some(false)
-  } else {
-    None
-  }
-}
-
-///|
-fn ValTable::as_str(self : ValTable, id : ValId) -> String? {
-  if id.tag() == TAG_STR {
-    Some(self.strings[id.payload()])
-  } else {
-    None
-  }
-}
-
-///|
 fn assert_set_tag(id : ValId) -> Unit {
   if id.tag() != TAG_SET {
     abort("internal invariant violated: expected TAG_SET ValId")
@@ -286,7 +245,7 @@ fn ValTable::interval_not_empty(id : ValId) -> Bool {
 ///|
 fn ValTable::interval_is_bounded(self : ValTable, id : ValId) -> Bool {
   assert_interval_tag(id)
-  id != val_interval_empty && self.iv_flags[id.payload()] == b'\x00'
+  id != val_interval_empty && self.iv_flags_unchecked(id) == b'\x00'
 }
 
 ///|
@@ -334,17 +293,28 @@ fn ValTable::interval_join(
   if a == val_interval_top || b == val_interval_top {
     return val_interval_top
   }
-  let (l1, h1) = self.interval_bounds(a)
-  let (l2, h2) = self.interval_bounds(b)
-  let lo = match (l1, l2) {
-    (None, _) | (_, None) => None
-    (Some(x), Some(y)) => Some(if x < y { x } else { y })
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  if ((fa | fb) & IV_FLAG_LO_NEG_INF) != b'\x00' {
+    flags = flags | IV_FLAG_LO_NEG_INF
+  } else {
+    let x = self.iv_lo[ia]
+    let y = self.iv_lo[ib]
+    lo_v = if x < y { x } else { y }
   }
-  let hi = match (h1, h2) {
-    (None, _) | (_, None) => None
-    (Some(x), Some(y)) => Some(if x > y { x } else { y })
+  let mut hi_v = 0L
+  if ((fa | fb) & IV_FLAG_HI_POS_INF) != b'\x00' {
+    flags = flags | IV_FLAG_HI_POS_INF
+  } else {
+    let x = self.iv_hi[ia]
+    let y = self.iv_hi[ib]
+    hi_v = if x > y { x } else { y }
   }
-  self.intern_interval(lo, hi)
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|
@@ -368,25 +338,49 @@ fn ValTable::interval_meet(
   if b == val_interval_top {
     return a
   }
-  let (l1, h1) = self.interval_bounds(a)
-  let (l2, h2) = self.interval_bounds(b)
-  let lo = match (l1, l2) {
-    (None, x) | (x, None) => x
-    (Some(x), Some(y)) => Some(if x > y { x } else { y })
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  let a_lo_inf = (fa & IV_FLAG_LO_NEG_INF) != b'\x00'
+  let b_lo_inf = (fb & IV_FLAG_LO_NEG_INF) != b'\x00'
+  if a_lo_inf && b_lo_inf {
+    flags = flags | IV_FLAG_LO_NEG_INF
+  } else if a_lo_inf {
+    lo_v = self.iv_lo[ib]
+  } else if b_lo_inf {
+    lo_v = self.iv_lo[ia]
+  } else {
+    let x = self.iv_lo[ia]
+    let y = self.iv_lo[ib]
+    lo_v = if x > y { x } else { y }
   }
-  let hi = match (h1, h2) {
-    (None, x) | (x, None) => x
-    (Some(x), Some(y)) => Some(if x < y { x } else { y })
+  let mut hi_v = 0L
+  let a_hi_inf = (fa & IV_FLAG_HI_POS_INF) != b'\x00'
+  let b_hi_inf = (fb & IV_FLAG_HI_POS_INF) != b'\x00'
+  if a_hi_inf && b_hi_inf {
+    flags = flags | IV_FLAG_HI_POS_INF
+  } else if a_hi_inf {
+    hi_v = self.iv_hi[ib]
+  } else if b_hi_inf {
+    hi_v = self.iv_hi[ia]
+  } else {
+    let x = self.iv_hi[ia]
+    let y = self.iv_hi[ib]
+    hi_v = if x < y { x } else { y }
   }
-  self.intern_interval(lo, hi)
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|
-/// Zero-allocation binary search for the largest `t` in sorted `thresholds` with `t <= bound`.
-fn bsearch_threshold_le(
+/// Zero-allocation binary search for the index of the largest `t` in sorted
+/// `thresholds` with `t <= bound`, or `-1` if none exists.
+fn bsearch_threshold_le_idx(
   thresholds : FixedArray[Int64],
   bound : Int64,
-) -> Int64? {
+) -> Int32 {
   let mut lo = 0
   let mut hi = thresholds.length()
   while lo < hi {
@@ -398,18 +392,19 @@ fn bsearch_threshold_le(
     }
   }
   if lo == 0 {
-    None
+    -1
   } else {
-    Some(thresholds.unsafe_get(lo - 1))
+    lo - 1
   }
 }
 
 ///|
-/// Zero-allocation binary search for the smallest `t` in sorted `thresholds` with `t >= bound`.
-fn bsearch_threshold_ge(
+/// Zero-allocation binary search for the index of the smallest `t` in sorted
+/// `thresholds` with `t >= bound`, or `-1` if none exists.
+fn bsearch_threshold_ge_idx(
   thresholds : FixedArray[Int64],
   bound : Int64,
-) -> Int64? {
+) -> Int32 {
   let mut lo = 0
   let mut hi = thresholds.length()
   while lo < hi {
@@ -421,9 +416,9 @@ fn bsearch_threshold_ge(
     }
   }
   if lo >= thresholds.length() {
-    None
+    -1
   } else {
-    Some(thresholds.unsafe_get(lo))
+    lo
   }
 }
 
@@ -441,17 +436,36 @@ fn ValTable::interval_widen(
   if a == val_interval_empty {
     return b
   }
-  let (l1, h1) = self.interval_bounds(a)
-  let (l2, h2) = self.interval_bounds(b)
-  let lo = match (l1, l2) {
-    (None, _) | (_, None) => None
-    (Some(x), Some(y)) => if y < x { None } else { Some(x) }
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  if ((fa | fb) & IV_FLAG_LO_NEG_INF) != b'\x00' {
+    flags = flags | IV_FLAG_LO_NEG_INF
+  } else {
+    let x = self.iv_lo[ia]
+    let y = self.iv_lo[ib]
+    if y < x {
+      flags = flags | IV_FLAG_LO_NEG_INF
+    } else {
+      lo_v = x
+    }
   }
-  let hi = match (h1, h2) {
-    (None, _) | (_, None) => None
-    (Some(x), Some(y)) => if y > x { None } else { Some(x) }
+  let mut hi_v = 0L
+  if ((fa | fb) & IV_FLAG_HI_POS_INF) != b'\x00' {
+    flags = flags | IV_FLAG_HI_POS_INF
+  } else {
+    let x = self.iv_hi[ia]
+    let y = self.iv_hi[ib]
+    if y > x {
+      flags = flags | IV_FLAG_HI_POS_INF
+    } else {
+      hi_v = x
+    }
   }
-  self.intern_interval(lo, hi)
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|
@@ -474,27 +488,46 @@ fn ValTable::interval_widen_thresholds(
   if a == val_interval_empty {
     return b
   }
-  let (l1, h1) = self.interval_bounds(a)
-  let (l2, h2) = self.interval_bounds(b)
-  let lo = match (l1, l2) {
-    (None, _) | (_, None) => None
-    (Some(x), Some(y)) =>
-      if y < x {
-        bsearch_threshold_le(thresholds, y)
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  if ((fa | fb) & IV_FLAG_LO_NEG_INF) != b'\x00' {
+    flags = flags | IV_FLAG_LO_NEG_INF
+  } else {
+    let x = self.iv_lo[ia]
+    let y = self.iv_lo[ib]
+    if y < x {
+      let ti = bsearch_threshold_le_idx(thresholds, y)
+      if ti < 0 {
+        flags = flags | IV_FLAG_LO_NEG_INF
       } else {
-        Some(x)
+        lo_v = thresholds.unsafe_get(ti)
       }
+    } else {
+      lo_v = x
+    }
   }
-  let hi = match (h1, h2) {
-    (None, _) | (_, None) => None
-    (Some(x), Some(y)) =>
-      if y > x {
-        bsearch_threshold_ge(thresholds, y)
+  let mut hi_v = 0L
+  if ((fa | fb) & IV_FLAG_HI_POS_INF) != b'\x00' {
+    flags = flags | IV_FLAG_HI_POS_INF
+  } else {
+    let x = self.iv_hi[ia]
+    let y = self.iv_hi[ib]
+    if y > x {
+      let ti = bsearch_threshold_ge_idx(thresholds, y)
+      if ti < 0 {
+        flags = flags | IV_FLAG_HI_POS_INF
       } else {
-        Some(x)
+        hi_v = thresholds.unsafe_get(ti)
       }
+    } else {
+      hi_v = x
+    }
   }
-  self.intern_interval(lo, hi)
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|
@@ -527,10 +560,46 @@ fn ValTable::interval_add(
   if a == val_interval_empty || b == val_interval_empty {
     return val_interval_empty
   }
-  let (l1, h1) = self.interval_bounds(a)
-  let (l2, h2) = self.interval_bounds(b)
-  let (lo, hi) = interval_add_bounds(l1, h1, l2, h2)
-  self.intern_interval(lo, hi)
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  if ((fa | fb) & IV_FLAG_LO_NEG_INF) != b'\x00' {
+    flags = flags | IV_FLAG_LO_NEG_INF
+  } else {
+    let x = self.iv_lo[ia]
+    let y = self.iv_lo[ib]
+    let s = x + y
+    if ((x ^ s) & (y ^ s)) < 0L {
+      if x < 0L {
+        flags = flags | IV_FLAG_LO_NEG_INF
+      } else {
+        lo_v = @int64.MAX_VALUE
+      }
+    } else {
+      lo_v = s
+    }
+  }
+  let mut hi_v = 0L
+  if ((fa | fb) & IV_FLAG_HI_POS_INF) != b'\x00' {
+    flags = flags | IV_FLAG_HI_POS_INF
+  } else {
+    let x = self.iv_hi[ia]
+    let y = self.iv_hi[ib]
+    let s = x + y
+    if ((x ^ s) & (y ^ s)) < 0L {
+      if x < 0L {
+        hi_v = @int64.MIN_VALUE
+      } else {
+        flags = flags | IV_FLAG_HI_POS_INF
+      }
+    } else {
+      hi_v = s
+    }
+  }
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|
@@ -544,10 +613,48 @@ fn ValTable::interval_sub(
   if a == val_interval_empty || b == val_interval_empty {
     return val_interval_empty
   }
-  let (l1, h1) = self.interval_bounds(a)
-  let (l2, h2) = self.interval_bounds(b)
-  let (lo, hi) = interval_sub_bounds(l1, h1, l2, h2)
-  self.intern_interval(lo, hi)
+  let ia = a.payload()
+  let ib = b.payload()
+  let fa = self.iv_flags[ia]
+  let fb = self.iv_flags[ib]
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  if (fa & IV_FLAG_LO_NEG_INF) != b'\x00' ||
+    (fb & IV_FLAG_HI_POS_INF) != b'\x00' {
+    flags = flags | IV_FLAG_LO_NEG_INF
+  } else {
+    let x = self.iv_lo[ia]
+    let y = self.iv_hi[ib]
+    let d = x - y
+    if ((x ^ y) & (x ^ d)) < 0L {
+      if x < 0L {
+        flags = flags | IV_FLAG_LO_NEG_INF
+      } else {
+        lo_v = @int64.MAX_VALUE
+      }
+    } else {
+      lo_v = d
+    }
+  }
+  let mut hi_v = 0L
+  if (fa & IV_FLAG_HI_POS_INF) != b'\x00' ||
+    (fb & IV_FLAG_LO_NEG_INF) != b'\x00' {
+    flags = flags | IV_FLAG_HI_POS_INF
+  } else {
+    let x = self.iv_hi[ia]
+    let y = self.iv_lo[ib]
+    let d = x - y
+    if ((x ^ y) & (x ^ d)) < 0L {
+      if x < 0L {
+        hi_v = @int64.MIN_VALUE
+      } else {
+        flags = flags | IV_FLAG_HI_POS_INF
+      }
+    } else {
+      hi_v = d
+    }
+  }
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|
@@ -560,6 +667,38 @@ fn ValTable::interval_mul(
   assert_interval_tag(b)
   if a == val_interval_empty || b == val_interval_empty {
     return val_interval_empty
+  }
+  let ia = a.payload()
+  let ib = b.payload()
+  if self.iv_flags[ia] == b'\x00' && self.iv_flags[ib] == b'\x00' {
+    let l1 = self.iv_lo[ia]
+    let h1 = self.iv_hi[ia]
+    let l2 = self.iv_lo[ib]
+    let h2 = self.iv_hi[ib]
+    if l1 == l1.to_int().to_int64() &&
+      h1 == h1.to_int().to_int64() &&
+      l2 == l2.to_int().to_int64() &&
+      h2 == h2.to_int().to_int64() {
+      let p0 = l1 * l2
+      let p1 = l1 * h2
+      let p2 = h1 * l2
+      let p3 = h1 * h2
+      let mut lo = if p0 < p1 { p0 } else { p1 }
+      if p2 < lo {
+        lo = p2
+      }
+      if p3 < lo {
+        lo = p3
+      }
+      let mut hi = if p0 > p1 { p0 } else { p1 }
+      if p2 > hi {
+        hi = p2
+      }
+      if p3 > hi {
+        hi = p3
+      }
+      return self.intern_interval_raw(b'\x00', lo, hi)
+    }
   }
   let (l1, h1) = self.interval_bounds(a)
   let (l2, h2) = self.interval_bounds(b)
@@ -577,10 +716,9 @@ fn ValTable::interval_lo_le(
   if iv_id == val_interval_empty {
     return false
   }
-  match self.interval_bounds(iv_id).0 {
-    None => true
-    Some(lo) => lo <= bound
-  }
+  let idx = iv_id.payload()
+  (self.iv_flags[idx] & IV_FLAG_LO_NEG_INF) != b'\x00' ||
+  self.iv_lo[idx] <= bound
 }
 
 ///|
@@ -593,10 +731,9 @@ fn ValTable::interval_hi_ge(
   if iv_id == val_interval_empty {
     return false
   }
-  match self.interval_bounds(iv_id).1 {
-    None => true
-    Some(hi) => hi >= bound
-  }
+  let idx = iv_id.payload()
+  (self.iv_flags[idx] & IV_FLAG_HI_POS_INF) != b'\x00' ||
+  self.iv_hi[idx] >= bound
 }
 
 ///|
@@ -609,15 +746,10 @@ fn ValTable::interval_contains(
   if iv_id == val_interval_empty {
     return false
   }
-  let (lo, hi) = self.interval_bounds(iv_id)
-  let ge_lo = match lo {
-    None => true
-    Some(a) => x >= a
-  }
-  let le_hi = match hi {
-    None => true
-    Some(b) => x <= b
-  }
+  let idx = iv_id.payload()
+  let flags = self.iv_flags[idx]
+  let ge_lo = (flags & IV_FLAG_LO_NEG_INF) != b'\x00' || x >= self.iv_lo[idx]
+  let le_hi = (flags & IV_FLAG_HI_POS_INF) != b'\x00' || x <= self.iv_hi[idx]
   ge_lo && le_hi
 }
 
@@ -648,12 +780,29 @@ fn semantic_rank(id : ValId) -> Int32 {
 }
 
 ///|
-fn compare_opt_bound(a : Int64?, b : Int64?, none_is_low : Bool) -> Int32 {
-  match (a, b) {
-    (None, None) => 0
-    (None, Some(_)) => if none_is_low { -1 } else { 1 }
-    (Some(_), None) => if none_is_low { 1 } else { -1 }
-    (Some(x), Some(y)) => x.compare(y)
+fn compare_raw_bound(
+  a_inf : Bool,
+  a_val : Int64,
+  b_inf : Bool,
+  b_val : Int64,
+  inf_is_low : Bool,
+) -> Int32 {
+  if a_inf {
+    if b_inf {
+      0
+    } else if inf_is_low {
+      -1
+    } else {
+      1
+    }
+  } else if b_inf {
+    if inf_is_low {
+      1
+    } else {
+      -1
+    }
+  } else {
+    a_val.compare(b_val)
   }
 }
 
@@ -665,18 +814,32 @@ fn ValTable::semantic_compare_scalar(
   b : ValId,
 ) -> Int32 {
   match rank {
-    1 => self.as_int(a).unwrap().compare(self.as_int(b).unwrap())
-    2 => self.as_float(a).unwrap().total_compare(self.as_float(b).unwrap())
+    1 => self.int_val_unchecked(a).compare(self.int_val_unchecked(b))
+    2 => self.float_val_unchecked(a).total_compare(self.float_val_unchecked(b))
     3 => (a == val_true).compare(b == val_true)
-    4 => self.as_str(a).unwrap().lexical_compare(self.as_str(b).unwrap())
+    4 => self.str_val_unchecked(a).lexical_compare(self.str_val_unchecked(b))
     7 => {
-      let (l1, h1) = self.interval_bounds(a)
-      let (l2, h2) = self.interval_bounds(b)
-      let c = compare_opt_bound(l1, l2, true)
+      let ia = a.payload()
+      let ib = b.payload()
+      let fa = self.iv_flags[ia]
+      let fb = self.iv_flags[ib]
+      let c = compare_raw_bound(
+        (fa & IV_FLAG_LO_NEG_INF) != b'\x00',
+        self.iv_lo[ia],
+        (fb & IV_FLAG_LO_NEG_INF) != b'\x00',
+        self.iv_lo[ib],
+        true,
+      )
       if c != 0 {
         c
       } else {
-        compare_opt_bound(h1, h2, false)
+        compare_raw_bound(
+          (fa & IV_FLAG_HI_POS_INF) != b'\x00',
+          self.iv_hi[ia],
+          (fb & IV_FLAG_HI_POS_INF) != b'\x00',
+          self.iv_hi[ib],
+          false,
+        )
       }
     }
     9 => {

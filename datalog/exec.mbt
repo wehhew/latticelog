@@ -17,30 +17,31 @@ fn Engine::emit_head(
   let rule = ctx.rule
   let sch_name = self.tables[head_rel_id].name
   for c = 0; c < klen; c = c + 1 {
-    match
-      eval_compiled_expr(
-        key_exprs.unsafe_get(c),
-        regs,
-        self.vt,
-        self.custom_fns,
-      ) {
-      Skip => return
-      Val(vid) => {
-        check_valid_col_type(rule.head_key_types.unsafe_get(c), vid, sch_name)
-        ctx.row_buf.unsafe_set(c, vid)
-      }
+    let ke = key_exprs.unsafe_get(c)
+    let vid = match ke {
+      Reg(r) => regs.unsafe_get(r)
+      Const(v) => v
+      _ => eval_compiled_expr(ke, regs, self.vt, self.custom_fns)
     }
+    if vid == val_skip {
+      return
+    }
+    check_valid_col_type(rule.head_key_types.unsafe_get(c), vid, sch_name)
+    ctx.row_buf.unsafe_set(c, vid)
   }
-  match (lat_expr, rule.head_lat_kind) {
-    (Some(le), Some(lk)) =>
-      match eval_compiled_expr(le, regs, self.vt, self.custom_fns) {
-        Skip => return
-        Val(vid) => {
-          check_valid_lattice_type(lk, vid, sch_name)
-          ctx.row_buf.unsafe_set(klen, vid)
-        }
+  if lat_expr is Some(le) {
+    if rule.head_lat_kind is Some(lk) {
+      let vid = match le {
+        Reg(r) => regs.unsafe_get(r)
+        Const(v) => v
+        _ => eval_compiled_expr(le, regs, self.vt, self.custom_fns)
       }
-    _ => ()
+      if vid == val_skip {
+        return
+      }
+      check_valid_lattice_type(lk, vid, sch_name)
+      ctx.row_buf.unsafe_set(klen, vid)
+    }
   }
   self.stage_merge(head_rel_id, regs, ctx)
 }
@@ -727,31 +728,31 @@ fn Engine::exec_ops(
         }
         idx += 1
       }
-      Filter(expr) =>
-        match eval_compiled_expr(expr, regs, self.vt, self.custom_fns) {
-          Val(v) if v == val_true => idx += 1
-          Val(v) if v == val_false => return
-          Skip => return
-          _ => raise DatalogError::type_mismatch("filter expects Bool")
+      Filter(expr) => {
+        let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
+        if v == val_true {
+          idx += 1
+        } else if v == val_false || v == val_skip {
+          return
+        } else {
+          raise DatalogError::type_mismatch("filter expects Bool")
         }
-      EvalLet(dst_reg~, expr~) =>
-        match eval_compiled_expr(expr, regs, self.vt, self.custom_fns) {
-          Skip => return
-          Val(v) => {
-            regs.unsafe_set(dst_reg, v)
-            idx += 1
-          }
+      }
+      EvalLet(dst_reg~, expr~) => {
+        let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
+        if v == val_skip {
+          return
         }
-      CheckLetEq(dst_reg~, expr~) =>
-        match eval_compiled_expr(expr, regs, self.vt, self.custom_fns) {
-          Skip => return
-          Val(v) =>
-            if regs.unsafe_get(dst_reg) != v {
-              return
-            } else {
-              idx += 1
-            }
+        regs.unsafe_set(dst_reg, v)
+        idx += 1
+      }
+      CheckLetEq(dst_reg~, expr~) => {
+        let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
+        if v == val_skip || regs.unsafe_get(dst_reg) != v {
+          return
         }
+        idx += 1
+      }
       Agg(
         cache_slot~,
         agg_idx~,
@@ -766,7 +767,7 @@ fn Engine::exec_ops(
         eq_checks~,
         intra_eq~,
       ) => {
-        let (outcome, cnt) = eval_agg_step(
+        let v = eval_agg_step(
           ctx.agg_caches[cache_slot],
           self.tables[rel_id],
           op,
@@ -780,15 +781,14 @@ fn Engine::exec_ops(
           regs,
           self.vt,
           self.idx_budget.max_entries,
+          ctx.agg_counts,
+          agg_idx,
         )
-        ctx.agg_counts.unsafe_set(agg_idx, cnt)
-        match outcome {
-          Skip => return
-          Val(v) => {
-            regs.unsafe_set(dst_reg, v)
-            idx += 1
-          }
+        if v == val_skip {
+          return
         }
+        regs.unsafe_set(dst_reg, v)
+        idx += 1
       }
       EmitHead(head_rel_id~, key_exprs~, lat_expr~) => {
         self.emit_head(head_rel_id, key_exprs, lat_expr, regs, ctx)

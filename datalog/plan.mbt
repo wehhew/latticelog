@@ -60,7 +60,11 @@ priv enum CompiledExpr {
   SetLit(FixedArray[CompiledExpr])
   Unary(UnOp, CompiledExpr)
   Binary(BinOp, CompiledExpr, CompiledExpr)
-  Call(String, FixedArray[CompiledExpr])
+  Builtin0(BuiltinOp)
+  Builtin1(BuiltinOp, CompiledExpr)
+  Builtin2(BuiltinOp, CompiledExpr, CompiledExpr)
+  Builtin3(BuiltinOp, CompiledExpr, CompiledExpr, CompiledExpr)
+  CallCustom(String, FixedArray[CompiledExpr])
 }
 
 ///|
@@ -233,9 +237,9 @@ fn plan_expr_can_error(expr : Expr) -> Bool {
       !(plan_expr_is_guaranteed_bool(l) && plan_expr_is_guaranteed_bool(r))
     Binary(_, _, _, _) => true
     Call(name, args, _) =>
-      match name {
-        "iv_empty" | "iv_top" if args.length() == 0 => false
-        "is_top" | "flat" | "flat_unwrap" if args.length() == 1 =>
+      match lookup_builtin_op(name) {
+        Some(IvEmpty | IvTop) if args.length() == 0 => false
+        Some(IsTop | Flat | FlatUnwrap) if args.length() == 1 =>
           plan_expr_can_error(args[0])
         _ => true
       }
@@ -248,8 +252,8 @@ fn plan_expr_is_guaranteed_bool(expr : Expr) -> Bool {
     LitBool(_) => true
     Binary(Eq | Ne, l, r, _) =>
       !plan_expr_can_error(l) && !plan_expr_can_error(r)
-    Call("is_top", args, _) if args.length() == 1 =>
-      !plan_expr_can_error(args[0])
+    Call(name, args, _) if args.length() == 1 &&
+      lookup_builtin_op(name) == Some(IsTop) => !plan_expr_can_error(args[0])
     Unary(Not, inner, _) => plan_expr_is_guaranteed_bool(inner)
     Binary(And | Or, l, r, _) =>
       plan_expr_is_guaranteed_bool(l) && plan_expr_is_guaranteed_bool(r)
@@ -276,9 +280,9 @@ fn plan_expr_no_alloc(expr : Expr) -> Bool {
       plan_expr_no_alloc(l) && plan_expr_no_alloc(r)
     Binary(_, _, _, _) => false
     Call(name, args, _) =>
-      match name {
-        "iv_empty" | "iv_top" if args.length() == 0 => true
-        "is_top" | "flat" | "flat_unwrap" if args.length() == 1 =>
+      match lookup_builtin_op(name) {
+        Some(IvEmpty | IvTop) if args.length() == 0 => true
+        Some(IsTop | Flat | FlatUnwrap) if args.length() == 1 =>
           plan_expr_no_alloc(args[0])
         _ => false
       }
@@ -404,13 +408,36 @@ fn compile_expr(
         compile_expr(l, var_to_reg, vt),
         compile_expr(r, var_to_reg, vt),
       )
-    Call(name, args, _) => {
-      let arr = FixedArray::make(args.length(), CompiledExpr::Const(val_bottom))
-      for i = 0; i < args.length(); i = i + 1 {
-        arr.unsafe_set(i, compile_expr(args[i], var_to_reg, vt))
+    Call(name, args, _) =>
+      match lookup_builtin_op(name) {
+        Some(op) if args.length() == 0 && builtin_op_arity(op) == 0 =>
+          Builtin0(op)
+        Some(op) if args.length() == 1 && builtin_op_arity(op) == 1 =>
+          Builtin1(op, compile_expr(args[0], var_to_reg, vt))
+        Some(op) if args.length() == 2 && builtin_op_arity(op) == 2 =>
+          Builtin2(
+            op,
+            compile_expr(args[0], var_to_reg, vt),
+            compile_expr(args[1], var_to_reg, vt),
+          )
+        Some(op) if args.length() == 3 && builtin_op_arity(op) == 3 =>
+          Builtin3(
+            op,
+            compile_expr(args[0], var_to_reg, vt),
+            compile_expr(args[1], var_to_reg, vt),
+            compile_expr(args[2], var_to_reg, vt),
+          )
+        _ => {
+          let arr = FixedArray::make(
+            args.length(),
+            CompiledExpr::Const(val_bottom),
+          )
+          for i = 0; i < args.length(); i = i + 1 {
+            arr.unsafe_set(i, compile_expr(args[i], var_to_reg, vt))
+          }
+          CallCustom(name, arr)
+        }
       }
-      Call(name, arr)
-    }
   }
 }
 
@@ -515,31 +542,41 @@ fn compiled_expr_type(
       Scalar(Bool)
     Binary(Mod, _, _) => Scalar(Int)
     Binary(_, l, _) => compiled_expr_type(l, reg_types, const_vals, var_count)
-    Call(name, args) =>
-      match lookup_builtin_fixed_ret(name) {
+    Builtin0(op) =>
+      match builtin_op_fixed_ret(op) {
+        Some(c) => Scalar(c)
+        None => Scalar(Any)
+      }
+    Builtin1(op, a0) =>
+      match builtin_op_fixed_ret(op) {
         Some(c) => Scalar(c)
         None =>
-          match name {
-            "flat" if args.length() == 1 =>
-              match
-                compiled_expr_type(args[0], reg_types, const_vals, var_count) {
+          match op {
+            Flat =>
+              match compiled_expr_type(a0, reg_types, const_vals, var_count) {
                 Scalar(c) | Flat(c) => Flat(c)
                 TopLit => Flat(Any)
                 Custom(n) => Custom(n)
               }
-            "flat_unwrap" if args.length() == 1 =>
-              match
-                compiled_expr_type(args[0], reg_types, const_vals, var_count) {
+            FlatUnwrap =>
+              match compiled_expr_type(a0, reg_types, const_vals, var_count) {
                 Flat(c) => Scalar(c)
                 other => other
               }
-            "abs" if args.length() == 1 =>
-              compiled_expr_type(args[0], reg_types, const_vals, var_count)
-            "min_val" | "max_val" if args.length() == 2 =>
+            Abs => compiled_expr_type(a0, reg_types, const_vals, var_count)
+            _ => Scalar(Any)
+          }
+      }
+    Builtin2(op, a0, a1) =>
+      match builtin_op_fixed_ret(op) {
+        Some(c) => Scalar(c)
+        None =>
+          match op {
+            MinVal | MaxVal =>
               match
                 (
-                  compiled_expr_type(args[0], reg_types, const_vals, var_count),
-                  compiled_expr_type(args[1], reg_types, const_vals, var_count),
+                  compiled_expr_type(a0, reg_types, const_vals, var_count),
+                  compiled_expr_type(a1, reg_types, const_vals, var_count),
                 ) {
                 (Scalar(Int), Scalar(Int)) => Scalar(Int)
                 (Scalar(Float), Scalar(Float)) => Scalar(Float)
@@ -548,6 +585,12 @@ fn compiled_expr_type(
             _ => Scalar(Any)
           }
       }
+    Builtin3(op, _, _, _) =>
+      match builtin_op_fixed_ret(op) {
+        Some(c) => Scalar(c)
+        None => Scalar(Any)
+      }
+    CallCustom(_, _) => Scalar(Any)
   }
 }
 
@@ -591,38 +634,32 @@ fn compiled_expr_can_error(
       compiled_expr_can_error(r, reg_types, const_vals, var_count) ||
       compiled_expr_type(r, reg_types, const_vals, var_count) != Scalar(Set)
     Binary(_, _, _) => true
-    Call(name, args) =>
-      match name {
-        "iv_empty" | "iv_top" if args.length() == 0 => false
-        "is_top" | "flat" | "flat_unwrap" if args.length() == 1 =>
-          compiled_expr_can_error(args[0], reg_types, const_vals, var_count)
-        "iv_is_empty" | "iv_not_empty" | "iv_is_bounded" if args.length() == 1 =>
-          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
-          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
-          Scalar(Interval)
-        "iv_lo_le" | "iv_hi_ge" | "iv_contains" if args.length() == 2 =>
-          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
-          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
-          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
-          Scalar(Interval) ||
-          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
-          Scalar(Int)
-        "is_subset" if args.length() == 2 =>
-          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
-          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
-          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
-          Scalar(Set) ||
-          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
-          Scalar(Set)
-        "str_contains" | "str_starts_with" | "str_ends_with" if args.length() == 2 =>
-          compiled_expr_can_error(args[0], reg_types, const_vals, var_count) ||
-          compiled_expr_can_error(args[1], reg_types, const_vals, var_count) ||
-          compiled_expr_type(args[0], reg_types, const_vals, var_count) !=
-          Scalar(Str) ||
-          compiled_expr_type(args[1], reg_types, const_vals, var_count) !=
-          Scalar(Str)
-        _ => true
-      }
+    Builtin0(IvEmpty | IvTop) => false
+    Builtin0(_) => true
+    Builtin1(IsTop | Flat | FlatUnwrap, a0) =>
+      compiled_expr_can_error(a0, reg_types, const_vals, var_count)
+    Builtin1(IvIsEmpty | IvNotEmpty | IvIsBounded, a0) =>
+      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+      compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+      Scalar(Interval)
+    Builtin1(_, _) => true
+    Builtin2(IvLoLe | IvHiGe | IvContains, a0, a1) =>
+      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+      compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+      Scalar(Interval) ||
+      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Int)
+    Builtin2(IsSubset, a0, a1) =>
+      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+      compiled_expr_type(a0, reg_types, const_vals, var_count) != Scalar(Set) ||
+      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Set)
+    Builtin2(StrContains | StrStartsWith | StrEndsWith, a0, a1) =>
+      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+      compiled_expr_type(a0, reg_types, const_vals, var_count) != Scalar(Str) ||
+      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Str)
+    Builtin2(_, _, _) | Builtin3(_, _, _, _) | CallCustom(_, _) => true
   }
 }
 
@@ -644,22 +681,18 @@ fn compiled_expr_is_guaranteed_bool(
       compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count)
     Binary(Eq | Ne | Lt | Le | Gt | Ge | In | NotIn, _, _) =>
       !compiled_expr_can_error(ce, reg_types, const_vals, var_count)
-    Call(name, _) =>
-      match name {
-        "is_top"
-        | "is_subset"
-        | "iv_is_empty"
-        | "iv_not_empty"
-        | "iv_is_bounded"
-        | "iv_lo_le"
-        | "iv_hi_ge"
-        | "iv_contains"
-        | "str_contains"
-        | "str_starts_with"
-        | "str_ends_with" =>
-          !compiled_expr_can_error(ce, reg_types, const_vals, var_count)
-        _ => false
-      }
+    Builtin1(IsTop | IvIsEmpty | IvNotEmpty | IvIsBounded, _)
+    | Builtin2(
+      IsSubset
+      | IvLoLe
+      | IvHiGe
+      | IvContains
+      | StrContains
+      | StrStartsWith
+      | StrEndsWith,
+      _,
+      _,
+    ) => !compiled_expr_can_error(ce, reg_types, const_vals, var_count)
     _ => false
   }
 }
@@ -699,18 +732,24 @@ fn collect_compiled_expr_regs(
   out : Array[Bool],
 ) -> Unit {
   match ce {
-    Const(_) => ()
+    Const(_) | Builtin0(_) => ()
     Reg(r) => if r >= 0 && r < var_count { out[r] = true }
     SetLit(xs) =>
       for i = 0; i < xs.length(); i = i + 1 {
         collect_compiled_expr_regs(xs.unsafe_get(i), var_count, out)
       }
-    Unary(_, inner) => collect_compiled_expr_regs(inner, var_count, out)
-    Binary(_, l, r) => {
+    Unary(_, inner) | Builtin1(_, inner) =>
+      collect_compiled_expr_regs(inner, var_count, out)
+    Binary(_, l, r) | Builtin2(_, l, r) => {
       collect_compiled_expr_regs(l, var_count, out)
       collect_compiled_expr_regs(r, var_count, out)
     }
-    Call(_, args) =>
+    Builtin3(_, a0, a1, a2) => {
+      collect_compiled_expr_regs(a0, var_count, out)
+      collect_compiled_expr_regs(a1, var_count, out)
+      collect_compiled_expr_regs(a2, var_count, out)
+    }
+    CallCustom(_, args) =>
       for i = 0; i < args.length(); i = i + 1 {
         collect_compiled_expr_regs(args.unsafe_get(i), var_count, out)
       }
