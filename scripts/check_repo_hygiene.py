@@ -52,6 +52,7 @@ _FORBIDDEN_GLOBS: tuple[str, ...] = (
     ".mooncakes/*",
     "*/.mooncakes/*",
     "playground/web/dist/*",
+    "examples/k8s_yaml_audit/web/dist/*",
     "bindings/js/dist/*",
     "bindings/js/node_modules/*",
     "node_modules/*",

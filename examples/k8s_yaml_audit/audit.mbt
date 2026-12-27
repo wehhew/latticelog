@@ -357,3 +357,244 @@ pub fn audit_k8s_yaml(
 ) -> String {
   audit_k8s_yaml_in_namespace(raw_yaml, "", whatif_exempt_ns, whatif_exempt_sa)
 }
+
+///|
+/// Stateful interactive browser session keeping an immutable base `Engine` so
+/// clicking rows for `explain()` and toggling `fork()` ServiceAccount exemptions
+/// run in sub-millisecond time without re-parsing large YAML manifests.
+priv struct K8sSession {
+  mut base_engine : @latticelog.Engine?
+  mut active_engine : @latticelog.Engine?
+  mut default_ns : String
+  mut doc_count : Int
+  mut shredded_rows : Int
+  mut base_high_risk_count : Int
+  mut base_subjects : Json
+  exempt_sas : Array[(String, String)]
+}
+
+///|
+let k8s_session : K8sSession = {
+  base_engine: None,
+  active_engine: None,
+  default_ns: "",
+  doc_count: 0,
+  shredded_rows: 0,
+  base_high_risk_count: 0,
+  base_subjects: Json::array([]),
+  exempt_sas: [],
+}
+
+///|
+fn k8s_exempt_list_json(items : Array[(String, String)]) -> Json {
+  let arr : Array[Json] = []
+  for pair in items {
+    let obj : Map[String, Json] = Map([])
+    obj["ns"] = Json::string(pair.0)
+    obj["sa"] = Json::string(pair.1)
+    arr.push(Json::object(obj))
+  }
+  Json::array(arr)
+}
+
+///|
+fn k8s_build_session_response(
+  eng : @latticelog.Engine,
+  st : @latticelog.RunStats,
+  parent_unchanged : Bool,
+) -> String raise @latticelog.DatalogError {
+  let high_risk = eng.query_json("HighRiskBinding", int_encoding=AsNumber)
+  let max_risk = eng.query_json("SubjectMaxRisk", int_encoding=AsNumber)
+  let current_n = if high_risk is Array(rows) { rows.length() } else { 0 }
+  let out : Map[String, Json] = Map([])
+  out["ok"] = Json::boolean(true)
+  out["default_namespace"] = Json::string(k8s_session.default_ns)
+  out["doc_count"] = Json::number(k8s_session.doc_count.to_double())
+  out["shredded_rows"] = Json::number(k8s_session.shredded_rows.to_double())
+  out["total_facts"] = Json::number(st.total_facts().to_double())
+  out["proof_nodes"] = Json::number(st.proof_nodes().to_double())
+  out["iterations"] = Json::number(st.iterations().to_double())
+  out["strata"] = Json::number(st.strata_evaluated().to_double())
+  out["base_high_risk_count"] = Json::number(
+    k8s_session.base_high_risk_count.to_double(),
+  )
+  out["high_risk_count"] = Json::number(current_n.to_double())
+  out["parent_unchanged"] = Json::boolean(parent_unchanged)
+  out["exempt_sas"] = k8s_exempt_list_json(k8s_session.exempt_sas)
+  out["base_subjects"] = k8s_session.base_subjects
+  out["high_risk_bindings"] = high_risk
+  out["subject_max_risk"] = max_risk
+  Json::object(out).stringify()
+}
+
+///|
+/// Returns the underlying `wehhew/latticelog` engine version string.
+#export_name("engine_version")
+pub fn engine_version() -> String {
+  @latticelog.version()
+}
+
+///|
+/// Returns the declarative Lattice Datalog RBAC policy rules used by this auditor.
+#export_name("k8s_rules_dsl")
+pub fn k8s_rules_dsl() -> String {
+  K8S_RBAC_RULES
+}
+
+///|
+/// Loads and audits a multi-document Kubernetes YAML manifest into the stateful
+/// browser session (preserving an immutable base engine for instant `fork()`
+/// What-If toggles and on-demand `k8s_explain()` Proof DAG queries).
+#export_name("k8s_load")
+pub fn k8s_load(raw_yaml : String, default_ns : String) -> String {
+  let docs = match @mmcfg.yaml_parse_all(raw_yaml) {
+    Err(msg) => {
+      let m : Map[String, Json] = Map([])
+      m["ok"] = Json::boolean(false)
+      m["stage"] = Json::string("yaml_parse_all")
+      m["error"] = Json::string(msg)
+      return Json::object(m).stringify()
+    }
+    Ok(ds) => ds
+  }
+  let (doc_count, items_json) = wrap_non_null_items_json(docs)
+  try {
+    let eng = @latticelog.Engine::new(
+      config=@latticelog.EngineConfig::new(
+        enable_provenance=true,
+        max_facts=500_000,
+        max_proof_nodes=500_000,
+      ),
+    )
+    eng.load_program(K8S_RBAC_RULES)
+    ignore(eng.add_fact("DefaultNamespace", [Str(default_ns)]))
+    let spec = build_k8s_shred_spec()
+    let shredded_rows = eng.load_json_str_shred(items_json, spec)
+    let st = eng.run()
+    let base_high_risk = eng.query("HighRiskBinding").length()
+    let base_subjects = eng.query_json("SubjectMaxRisk", int_encoding=AsNumber)
+
+    k8s_session.base_engine = Some(eng)
+    k8s_session.active_engine = Some(eng)
+    k8s_session.default_ns = default_ns
+    k8s_session.doc_count = doc_count
+    k8s_session.shredded_rows = shredded_rows
+    k8s_session.base_high_risk_count = base_high_risk
+    k8s_session.base_subjects = base_subjects
+    k8s_session.exempt_sas.clear()
+    k8s_build_session_response(eng, st, true)
+  } catch {
+    e => {
+      let m : Map[String, Json] = Map([])
+      m["ok"] = Json::boolean(false)
+      m["stage"] = Json::string("latticelog")
+      m["code"] = Json::string(e.code())
+      m["error"] = Json::string(e.format_diagnostic())
+      Json::object(m).stringify()
+    }
+  }
+}
+
+///|
+/// Toggles a counterfactual `ExemptSA(ns, sa)` fact on an isolated `Engine::fork()`
+/// of the base session without mutating the base engine (`exempt = 1` adds,
+/// `exempt = 0` removes, `exempt < 0` clears all active exemptions).
+#export_name("k8s_toggle_exempt")
+pub fn k8s_toggle_exempt(ns : String, sa : String, exempt : Int) -> String {
+  guard k8s_session.base_engine is Some(base) else {
+    let m : Map[String, Json] = Map([])
+    m["ok"] = Json::boolean(false)
+    m["stage"] = Json::string("session")
+    m["error"] = Json::string("No Kubernetes manifest loaded in session.")
+    return Json::object(m).stringify()
+  }
+  if exempt < 0 {
+    k8s_session.exempt_sas.clear()
+  } else if exempt > 0 {
+    let mut exists = false
+    for pair in k8s_session.exempt_sas {
+      if pair.0 == ns && pair.1 == sa {
+        exists = true
+        break
+      }
+    }
+    if !exists && sa.length() > 0 {
+      k8s_session.exempt_sas.push((ns, sa))
+    }
+  } else {
+    let kept : Array[(String, String)] = []
+    for pair in k8s_session.exempt_sas {
+      if !(pair.0 == ns && pair.1 == sa) {
+        kept.push(pair)
+      }
+    }
+    k8s_session.exempt_sas.clear()
+    for pair in kept {
+      k8s_session.exempt_sas.push(pair)
+    }
+  }
+
+  try {
+    let forked = base.fork()
+    for pair in k8s_session.exempt_sas {
+      ignore(forked.add_fact("ExemptSA", [Str(pair.0), Str(pair.1)]))
+    }
+    let st = forked.run()
+    let parent_now = base.query("HighRiskBinding").length()
+    k8s_session.active_engine = Some(forked)
+    k8s_build_session_response(
+      forked,
+      st,
+      parent_now == k8s_session.base_high_risk_count,
+    )
+  } catch {
+    e => {
+      let m : Map[String, Json] = Map([])
+      m["ok"] = Json::boolean(false)
+      m["stage"] = Json::string("latticelog")
+      m["code"] = Json::string(e.code())
+      m["error"] = Json::string(e.format_diagnostic())
+      Json::object(m).stringify()
+    }
+  }
+}
+
+///|
+/// Explains any derived tuple (`HighRiskBinding` or `SubjectMaxRisk`) on the
+/// active session engine, returning its causal Proof DAG JSON.
+#export_name("k8s_explain")
+pub fn k8s_explain(rel : String, key_json : String) -> String {
+  guard k8s_session.active_engine is Some(eng) else {
+    let m : Map[String, Json] = Map([])
+    m["ok"] = Json::boolean(false)
+    m["stage"] = Json::string("session")
+    m["error"] = Json::string("No Kubernetes manifest loaded in session.")
+    return Json::object(m).stringify()
+  }
+  try {
+    match eng.explain_json_str(rel, key_json, strict_keys=false) {
+      Some(dag) => {
+        let m : Map[String, Json] = Map([])
+        m["ok"] = Json::boolean(true)
+        m["proof"] = dag
+        Json::object(m).stringify()
+      }
+      None => {
+        let m : Map[String, Json] = Map([])
+        m["ok"] = Json::boolean(false)
+        m["stage"] = Json::string("explain")
+        m["error"] = Json::string("No proof found for requested tuple.")
+        Json::object(m).stringify()
+      }
+    }
+  } catch {
+    e => {
+      let m : Map[String, Json] = Map([])
+      m["ok"] = Json::boolean(false)
+      m["stage"] = Json::string("explain")
+      m["code"] = Json::string(e.code())
+      m["error"] = Json::string(e.format_diagnostic())
+      Json::object(m).stringify()
+    }
+  }
+}

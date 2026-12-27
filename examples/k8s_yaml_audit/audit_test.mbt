@@ -219,3 +219,47 @@ test "invalid_yaml_fails_closed" {
   assert_eq(obj.get("ok"), Some(Json::boolean(false)))
   assert_eq(obj.get("stage"), Some(Json::string("yaml_parse_all")))
 }
+
+///|
+test "interactive_session_load_explain_and_fork_toggle_roundtrip" {
+  assert_eq(@latticelog_k8s_yaml_audit.engine_version(), @latticelog.version())
+  assert_true(@latticelog_k8s_yaml_audit.k8s_rules_dsl().length() > 100)
+
+  let loaded = @json.parse(
+    @latticelog_k8s_yaml_audit.k8s_load(SAMPLE_K8S_MANIFEST, ""),
+  )
+  guard loaded is Object(lobj) else { fail("expected JSON object from k8s_load") }
+  assert_eq(lobj.get("ok"), Some(Json::boolean(true)))
+  assert_eq(lobj.get("base_high_risk_count"), Some(Json::number(7.0)))
+  assert_eq(lobj.get("high_risk_count"), Some(Json::number(7.0)))
+
+  // Explain a SubjectMaxRisk lattice tuple (Max<Int> LatticeJoin proof)
+  let exp_sub = @json.parse(
+    @latticelog_k8s_yaml_audit.k8s_explain(
+      "SubjectMaxRisk",
+      "{\"subj_kind\":\"ServiceAccount\",\"subj_ns\":\"platform\",\"subj_name\":\"deploy-bot\"}",
+    ),
+  )
+  guard exp_sub is Object(eobj) else { fail("expected proof response") }
+  assert_eq(eobj.get("ok"), Some(Json::boolean(true)))
+  assert_true(eobj.get("proof") is Some(Object(_)))
+
+  // Toggle exemption on isolated fork() -> 7 drops to 2, parent remains 7
+  let ex1 = @json.parse(
+    @latticelog_k8s_yaml_audit.k8s_toggle_exempt("platform", "deploy-bot", 1),
+  )
+  guard ex1 is Object(o1) else { fail("expected toggle response") }
+  assert_eq(o1.get("ok"), Some(Json::boolean(true)))
+  assert_eq(o1.get("base_high_risk_count"), Some(Json::number(7.0)))
+  assert_eq(o1.get("high_risk_count"), Some(Json::number(2.0)))
+  assert_eq(o1.get("parent_unchanged"), Some(Json::boolean(true)))
+
+  // Reset all exemptions (-1) -> restores 7/7 cleanly
+  let ex2 = @json.parse(
+    @latticelog_k8s_yaml_audit.k8s_toggle_exempt("", "", -1),
+  )
+  guard ex2 is Object(o2) else { fail("expected reset response") }
+  assert_eq(o2.get("ok"), Some(Json::boolean(true)))
+  assert_eq(o2.get("high_risk_count"), Some(Json::number(7.0)))
+  assert_eq(o2.get("parent_unchanged"), Some(Json::boolean(true)))
+}
