@@ -204,6 +204,137 @@ class PlaygroundBuildContractTests(unittest.TestCase):
                 f"Relative playground link forbidden in {md.relative_to(REPO_ROOT).as_posix()}",
             )
 
+    def test_playground_seo_csp_worker_and_pwa_contracts(self) -> None:
+        import json
+        import struct
+
+        web_dir = REPO_ROOT / "playground" / "web"
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+
+        # 1. SEO / Open Graph / Twitter Card metadata
+        for needle in (
+            '<meta name="description"',
+            'property="og:type"',
+            'property="og:title"',
+            'property="og:description"',
+            'property="og:url"',
+            'property="og:image"',
+            'name="twitter:card"',
+            'name="twitter:title"',
+            'name="twitter:description"',
+            'name="twitter:image"',
+            'rel="manifest" href="./manifest.webmanifest"',
+        ):
+            self.assertIn(needle, index_html, f"index.html missing {needle}")
+
+        # 2. Strict CSP & zero external CDN scripts/stylesheets
+        csp_match = re.search(
+            r'<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"',
+            index_html,
+        )
+        self.assertIsNotNone(csp_match, "index.html must declare a Content-Security-Policy meta tag")
+        assert csp_match is not None
+        csp = csp_match.group(1)
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("worker-src 'self'", csp)
+        self.assertIn("object-src 'none'", csp)
+        self.assertIsNone(
+            re.search(r'<script[^>]+src="https?://', index_html, re.IGNORECASE),
+            "index.html must not load external CDN scripts",
+        )
+        self.assertIsNone(
+            re.search(r'<link[^>]+rel="stylesheet"[^>]+href="https?://', index_html, re.IGNORECASE),
+            "index.html must not load external CDN stylesheets",
+        )
+
+        # 3. Static local social preview card PNG (1200x630)
+        og_png = web_dir / "og-card.png"
+        self.assertTrue(og_png.is_file(), "playground/web/og-card.png must exist")
+        raw_png = og_png.read_bytes()
+        self.assertTrue(raw_png.startswith(b"\x89PNG\r\n\x1a\n"), "og-card.png must be a valid PNG")
+        width, height = struct.unpack(">II", raw_png[16:24])
+        self.assertEqual((width, height), (1200, 630), "og-card.png must be 1200x630")
+
+        # 4. Web App Manifest & zero-CDN Service Worker
+        manifest_path = web_dir / "manifest.webmanifest"
+        self.assertTrue(manifest_path.is_file(), "manifest.webmanifest must exist")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest.get("start_url"), "./")
+        self.assertEqual(manifest.get("display"), "standalone")
+        icons = manifest.get("icons") or []
+        self.assertTrue(len(icons) >= 1, "manifest.webmanifest must list local icons")
+        for icon in icons:
+            src = str(icon.get("src", ""))
+            self.assertFalse(src.startswith(("http://", "https://")), f"external icon forbidden: {src}")
+            self.assertTrue((web_dir / src.lstrip("./")).is_file(), f"missing manifest icon asset: {src}")
+
+        sw_path = web_dir / "sw.js"
+        self.assertTrue(sw_path.is_file(), "playground/web/sw.js must exist")
+        sw_js = sw_path.read_text(encoding="utf-8")
+        for asset in (
+            "./index.html",
+            "./app.js",
+            "./runtime.js",
+            "./worker.js",
+            "./share.js",
+            "./export.js",
+            "./dist/latticelog_playground.wasm",
+            "./dist/latticelog_playground.js",
+        ):
+            self.assertIn(asset, sw_js, f"sw.js precache list missing {asset}")
+        self.assertIn("self.location.origin", sw_js, "sw.js must restrict caching to same-origin requests")
+        self.assertNotIn("https://", sw_js, "sw.js must not reference external CDN URLs")
+        self.assertNotIn("http://", sw_js, "sw.js must not reference external HTTP URLs")
+
+        # 5. Web Worker & Share/Export modules + UI controls
+        for mod_name in ("worker.js", "share.js", "export.js"):
+            self.assertTrue((web_dir / mod_name).is_file(), f"playground/web/{mod_name} must exist")
+
+        worker_js = (web_dir / "worker.js").read_text(encoding="utf-8")
+        self.assertIn("./runtime.js", worker_js)
+        self.assertIn("DatalogError", worker_js)
+
+        for control_id in (
+            "btn-pg-share",
+            "btn-pg-copy-ts",
+            "btn-pg-cancel",
+            "pg-timeout-ms",
+            "btn-dag-export-svg",
+            "btn-audit-export-sarif",
+            "btn-pg-export-sarif",
+        ):
+            self.assertIn(f'id="{control_id}"', index_html, f"index.html missing control #{control_id}")
+
+    def test_mkdocs_seo_overrides_and_social_card_asset(self) -> None:
+        import tempfile
+        import prepare_docs_site as prep
+
+        mkdocs_text = (REPO_ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+        self.assertIn("custom_dir: docs/overrides", mkdocs_text)
+
+        override_path = REPO_ROOT / "docs" / "overrides" / "main.html"
+        self.assertTrue(override_path.is_file(), "docs/overrides/main.html must exist for MkDocs OG/Twitter tags")
+        override_html = override_path.read_text(encoding="utf-8")
+        self.assertIn('extends "base.html"', override_html)
+        for tag in (
+            'property="og:type"',
+            'property="og:title"',
+            'property="og:description"',
+            'property="og:image"',
+            'name="twitter:card"',
+            'name="twitter:title"',
+            'name="twitter:image"',
+        ):
+            self.assertIn(tag, override_html, f"docs/overrides/main.html missing {tag}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "docs_src"
+            written = prep.prepare_docs_site(out)
+            self.assertEqual(len(written), 24, "prepare_docs_site must still return the 24 markdown pages")
+            og_asset = out / "assets" / "og-card.png"
+            self.assertTrue(og_asset.is_file(), "prepare_docs_site must stage assets/og-card.png")
+            self.assertTrue(og_asset.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

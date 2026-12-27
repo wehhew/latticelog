@@ -8,7 +8,7 @@ import { I18N, NODE_TYPE_META } from './i18n.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 // Desaturated precision semantic palette on Carbon Graphite (#0B0D10 / #141820)
-const NODE_STYLES = {
+export const NODE_STYLES = {
   EdbFact: {
     accent: '#58A6FF',
     label: '#93CCFF',
@@ -71,12 +71,16 @@ export function formatProofValue(v) {
   return JSON.stringify(v);
 }
 
-function truncate(s, maxLen) {
+export function truncateLabel(s, maxLen) {
   if (!s) return '';
   return s.length <= maxLen ? s : `${s.slice(0, maxLen - 1)}…`;
 }
 
-function getNodeDeps(node) {
+function truncate(s, maxLen) {
+  return truncateLabel(s, maxLen);
+}
+
+export function getNodeDeps(node) {
   const deps = [];
   if (!node) return deps;
   if (node.type === 'RuleDerivation') {
@@ -94,7 +98,7 @@ function getNodeDeps(node) {
   return deps;
 }
 
-function getNodeSummaryLines(id, node) {
+export function getNodeSummaryLines(id, node) {
   if (node.type === 'EdbFact') {
     const keys = (node.key || []).map(formatProofValue);
     const title = keys[0] ?? node.rel;
@@ -153,6 +157,117 @@ function getNodeSummaryLines(id, node) {
     };
   }
   return { rel: node.type || 'Node', title: `#${id}`, sub: '' };
+}
+
+export function computeDagLayout(dag) {
+  if (!dag || !dag.nodes || Object.keys(dag.nodes).length === 0) {
+    return null;
+  }
+  const nodesMap = dag.nodes;
+  const ids = Object.keys(nodesMap)
+    .map((k) => Number(k))
+    .sort((a, b) => a - b);
+  const rootId = Number(dag.root);
+
+  const presentTypes = new Set();
+  for (const id of ids) {
+    const n = nodesMap[String(id)];
+    if (n && n.type) presentTypes.add(n.type);
+  }
+
+  // 1. Compute topological depth (leaves = 0, parent = 1 + max(dep depth))
+  const depth = new Map();
+  const depsMap = new Map();
+  const parentsMap = new Map();
+  for (const id of ids) parentsMap.set(id, []);
+
+  for (const id of ids) {
+    const deps = getNodeDeps(nodesMap[String(id)]).filter((d) => nodesMap[String(d.id)]);
+    depsMap.set(id, deps);
+    let d = 0;
+    for (const dep of deps) {
+      d = Math.max(d, (depth.get(dep.id) ?? 0) + 1);
+      parentsMap.get(dep.id)?.push(id);
+    }
+    depth.set(id, d);
+  }
+
+  const maxDepth = Math.max(0, ...depth.values());
+  const rawLayers = Array.from({ length: maxDepth + 1 }, () => []);
+  for (const id of ids) {
+    rawLayers[depth.get(id)].push(id);
+  }
+
+  // 2. Barycenter ordering to reduce edge crossings
+  const xIndex = new Map();
+  rawLayers[0].forEach((id, idx) => xIndex.set(id, idx));
+  for (let l = 1; l <= maxDepth; l++) {
+    rawLayers[l].sort((a, b) => {
+      const da = depsMap.get(a);
+      const db = depsMap.get(b);
+      const avgA = da.length ? da.reduce((s, x) => s + (xIndex.get(x.id) ?? 0), 0) / da.length : 0;
+      const avgB = db.length ? db.reduce((s, x) => s + (xIndex.get(x.id) ?? 0), 0) / db.length : 0;
+      return avgA - avgB || a - b;
+    });
+    rawLayers[l].forEach((id, idx) => xIndex.set(id, idx));
+  }
+
+  // 3. Wrap wide fan-in layers into staggered rows (max 3 nodes/row)
+  const MAX_PER_ROW = 3;
+  const visualRows = [];
+  for (let l = 0; l <= maxDepth; l++) {
+    const layer = rawLayers[l];
+    if (layer.length <= MAX_PER_ROW) {
+      visualRows.push({ ids: layer, staggered: false });
+    } else {
+      for (let i = 0; i < layer.length; i += MAX_PER_ROW) {
+        visualRows.push({ ids: layer.slice(i, i + MAX_PER_ROW), staggered: i > 0 });
+      }
+    }
+  }
+
+  const nodeW = 248;
+  const nodeH = 58;
+  const gapX = 28;
+  const gapY = 46;
+  const staggerGapY = 22;
+  const pad = 40;
+
+  const maxCols = Math.max(1, ...visualRows.map((r) => r.ids.length));
+  const totalW = Math.max(520, maxCols * (nodeW + gapX) - gapX + pad * 2);
+
+  const pos = new Map();
+  let curY = pad;
+  visualRows.forEach((row, rIdx) => {
+    if (rIdx > 0) curY += row.staggered ? staggerGapY : gapY;
+    const rowW = row.ids.length * (nodeW + gapX) - gapX;
+    const startX = (totalW - rowW) / 2;
+    row.ids.forEach((id, i) => {
+      pos.set(id, {
+        x: startX + i * (nodeW + gapX),
+        y: curY,
+        cx: startX + i * (nodeW + gapX) + nodeW / 2,
+        topY: curY,
+        botY: curY + nodeH,
+      });
+    });
+    curY += nodeH;
+  });
+  const totalH = Math.max(300, curY + pad);
+
+  return {
+    ids,
+    rootId,
+    nodesMap,
+    presentTypes,
+    depsMap,
+    parentsMap,
+    pos,
+    nodeW,
+    nodeH,
+    totalW,
+    totalH,
+  };
 }
 
 function svgEl(tag, attrs = {}) {
@@ -306,107 +421,30 @@ export class ProofDagViewer {
     const dict = this.getDict();
     this.dag = dag;
     this.lastPlaceholder = null;
-    if (!dag || !dag.nodes || Object.keys(dag.nodes).length === 0) {
+    const layout = computeDagLayout(dag);
+    if (!layout) {
       this.clear(dict.dagEmptyNoNodes);
       return;
     }
 
-    const nodesMap = dag.nodes;
-    const ids = Object.keys(nodesMap)
-      .map((k) => Number(k))
-      .sort((a, b) => a - b);
-    const rootId = Number(dag.root);
-
-    this.presentTypes = new Set();
-    for (const id of ids) {
-      const n = nodesMap[String(id)];
-      if (n && n.type) this.presentTypes.add(n.type);
-    }
-
-    // 1. Compute topological depth (leaves = 0, parent = 1 + max(dep depth))
-    const depth = new Map();
-    const depsMap = new Map();
-    const parentsMap = new Map();
-    for (const id of ids) parentsMap.set(id, []);
-
-    for (const id of ids) {
-      const deps = getNodeDeps(nodesMap[String(id)]).filter((d) => nodesMap[String(d.id)]);
-      depsMap.set(id, deps);
-      let d = 0;
-      for (const dep of deps) {
-        d = Math.max(d, (depth.get(dep.id) ?? 0) + 1);
-        parentsMap.get(dep.id)?.push(id);
-      }
-      depth.set(id, d);
-    }
+    const {
+      ids,
+      rootId,
+      nodesMap,
+      presentTypes,
+      depsMap,
+      parentsMap,
+      pos,
+      nodeW,
+      nodeH,
+      totalW,
+      totalH,
+    } = layout;
+    this.presentTypes = presentTypes;
     this.depsMap = depsMap;
     this.parentsMap = parentsMap;
-
-    // Group into logical layers
-    const maxDepth = Math.max(0, ...depth.values());
-    const rawLayers = Array.from({ length: maxDepth + 1 }, () => []);
-    for (const id of ids) {
-      rawLayers[depth.get(id)].push(id);
-    }
-
-    // 2. Barycenter ordering to reduce edge crossings
-    const xIndex = new Map();
-    rawLayers[0].forEach((id, idx) => xIndex.set(id, idx));
-    for (let l = 1; l <= maxDepth; l++) {
-      rawLayers[l].sort((a, b) => {
-        const da = depsMap.get(a);
-        const db = depsMap.get(b);
-        const avgA = da.length ? da.reduce((s, x) => s + (xIndex.get(x.id) ?? 0), 0) / da.length : 0;
-        const avgB = db.length ? db.reduce((s, x) => s + (xIndex.get(x.id) ?? 0), 0) / db.length : 0;
-        return avgA - avgB || a - b;
-      });
-      rawLayers[l].forEach((id, idx) => xIndex.set(id, idx));
-    }
-
-    // 3. Wrap wide fan-in layers into staggered rows (max 3 nodes/row) so split-pane DAGs stay balanced
-    const MAX_PER_ROW = 3;
-    const visualRows = [];
-    for (let l = 0; l <= maxDepth; l++) {
-      const layer = rawLayers[l];
-      if (layer.length <= MAX_PER_ROW) {
-        visualRows.push({ ids: layer, staggered: false });
-      } else {
-        for (let i = 0; i < layer.length; i += MAX_PER_ROW) {
-          visualRows.push({ ids: layer.slice(i, i + MAX_PER_ROW), staggered: i > 0 });
-        }
-      }
-    }
-
-    const nodeW = 248;
-    const nodeH = 58;
-    const gapX = 28;
-    const gapY = 46;
-    const staggerGapY = 22;
-    const pad = 40;
     this.nodeW = nodeW;
     this.nodeH = nodeH;
-
-    const maxCols = Math.max(1, ...visualRows.map((r) => r.ids.length));
-    const totalW = Math.max(520, maxCols * (nodeW + gapX) - gapX + pad * 2);
-
-    const pos = new Map();
-    let curY = pad;
-    visualRows.forEach((row, rIdx) => {
-      if (rIdx > 0) curY += row.staggered ? staggerGapY : gapY;
-      const rowW = row.ids.length * (nodeW + gapX) - gapX;
-      const startX = (totalW - rowW) / 2;
-      row.ids.forEach((id, i) => {
-        pos.set(id, {
-          x: startX + i * (nodeW + gapX),
-          y: curY,
-          cx: startX + i * (nodeW + gapX) + nodeW / 2,
-          topY: curY,
-          botY: curY + nodeH,
-        });
-      });
-      curY += nodeH;
-    });
-    const totalH = Math.max(300, curY + pad);
     this.contentW = totalW;
     this.contentH = totalH;
     this.posMap = pos;

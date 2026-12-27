@@ -1,0 +1,18 @@
+{
+  "name": "latticelog — Offline SBOM Auditor & Lattice Datalog Workbench",
+  "short_name": "latticelog",
+  "description": "100% offline browser SBOM auditor and Lattice Datalog playground powered by MoonBit Wasm-GC with Why-Provenance Proof DAGs.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
