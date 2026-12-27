@@ -264,7 +264,8 @@ fn plan_expr_is_guaranteed_bool(expr : Expr) -> Bool {
 ///|
 /// True iff evaluating `expr` at runtime performs ZERO `ValTable` pool allocations
 /// (all literals are pre-interned into `Const(ValId)` during `load_program` Phase 3).
-fn plan_expr_no_alloc(expr : Expr) -> Bool {
+/// Strictly excludes `flat_unwrap`, `iv_lo`, `iv_hi`, `parse_int`, and all allocating ops.
+fn plan_expr_no_alloc_typed(expr : Expr) -> Bool {
   match expr {
     LitInt(_)
     | LitFloat(_)
@@ -274,29 +275,36 @@ fn plan_expr_no_alloc(expr : Expr) -> Bool {
     | LitIntervalEmpty(_)
     | Var(_) => true
     LitSet(_) => false
-    Unary(Not, inner, _) => plan_expr_no_alloc(inner)
+    Unary(Not, inner, _) => plan_expr_no_alloc_typed(inner)
     Unary(Neg, _, _) => false
-    Binary(Eq | Ne | And | Or, l, r, _) =>
-      plan_expr_no_alloc(l) && plan_expr_no_alloc(r)
-    Binary(_, _, _, _) => false
-    Call(name, args, _) =>
-      match lookup_builtin_op(name) {
-        Some(IvEmpty | IvTop) if args.length() == 0 => true
-        Some(IsTop | Flat | FlatUnwrap) if args.length() == 1 =>
-          plan_expr_no_alloc(args[0])
+    Binary(op, l, r, _) =>
+      match op {
+        Eq | Ne | Lt | Le | Gt | Ge | And | Or | In | NotIn =>
+          plan_expr_no_alloc_typed(l) && plan_expr_no_alloc_typed(r)
         _ => false
       }
+    Call(name, args, _) =>
+      match lookup_builtin_op(name) {
+        Some(op) =>
+          match op {
+            IvEmpty | IvTop => args.length() == 0
+            IsTop | Flat | IvIsEmpty | IvNotEmpty | IvIsBounded =>
+              args.length() == 1 && plan_expr_no_alloc_typed(args[0])
+            IsSubset
+            | IvLoLe
+            | IvHiGe
+            | IvContains
+            | StrContains
+            | StrStartsWith
+            | StrEndsWith =>
+              args.length() == 2 &&
+              plan_expr_no_alloc_typed(args[0]) &&
+              plan_expr_no_alloc_typed(args[1])
+            _ => false
+          }
+        None => false
+      }
   }
-}
-
-///|
-fn plan_expr_is_guaranteed_bool_noalloc(expr : Expr) -> Bool {
-  plan_expr_is_guaranteed_bool(expr) && plan_expr_no_alloc(expr)
-}
-
-///|
-fn plan_expr_is_infallible_noalloc(expr : Expr) -> Bool {
-  !plan_expr_can_error(expr) && plan_expr_no_alloc(expr)
 }
 
 ///|
@@ -308,6 +316,43 @@ fn plan_item_can_error(item : BodyItem) -> Bool {
     AggBind(op~, ..) => op != Count && op != CountDistinct
     PosAtom(_) => false
   }
+}
+
+///|
+fn plan_has_earlier_fallible(
+  rest_items : Array[(Int32, BodyItem)],
+  rest_done : Array[Bool],
+  ri : Int32,
+) -> Bool {
+  for rj = 0; rj < ri; rj = rj + 1 {
+    if !rest_done[rj] && plan_item_can_error(rest_items[rj].1) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn plan_var_used_in_pending_pos(
+  pos_atoms : Array[AtomPat],
+  pos_done : Array[Bool],
+  target : String,
+) -> Bool {
+  for i = 0; i < pos_atoms.length(); i = i + 1 {
+    if pos_done[i] {
+      continue
+    }
+    let a = pos_atoms[i]
+    for kp in a.keys {
+      if kp is Var(v, _) && v == target {
+        return true
+      }
+    }
+    if a.lat_val is Some(Var(v, _)) && v == target {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -508,12 +553,13 @@ fn schema_col_expr_type(sch : RelSchema, col : Int32) -> ExprType {
 
 ///|
 fn narrow_proven_type(cur : ExprType, col_et : ExprType) -> ExprType {
-  if cur == Scalar(Any) {
-    col_et
-  } else if col_et != Scalar(Any) {
-    col_et
-  } else {
-    cur
+  match (cur, col_et) {
+    (Scalar(Any), _) => col_et
+    (_, Scalar(Any)) => cur
+    (Scalar(_), _) => cur
+    (_, Scalar(_)) => col_et
+    (Flat(Any), Flat(_)) => col_et
+    _ => cur
   }
 }
 
@@ -607,59 +653,73 @@ fn compiled_expr_can_error(
     Unary(Not, inner) =>
       !compiled_expr_is_guaranteed_bool(inner, reg_types, const_vals, var_count)
     Unary(Neg, _) => true
-    Binary(Eq | Ne, l, r) =>
-      compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(r, reg_types, const_vals, var_count)
-    Binary(And | Or, l, r) =>
-      !(compiled_expr_is_guaranteed_bool(l, reg_types, const_vals, var_count) &&
-      compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count))
-    Binary(Lt | Le | Gt | Ge, l, r) => {
-      if compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
-        compiled_expr_can_error(r, reg_types, const_vals, var_count) {
-        return true
-      }
-      match
-        (
-          compiled_expr_type(l, reg_types, const_vals, var_count),
-          compiled_expr_type(r, reg_types, const_vals, var_count),
-        ) {
-        (Scalar(Int), Scalar(Int))
-        | (Scalar(Float), Scalar(Float))
-        | (Scalar(Str), Scalar(Str)) => false
+    Binary(op, l, r) =>
+      match op {
+        Eq | Ne =>
+          compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(r, reg_types, const_vals, var_count)
+        And | Or =>
+          !(compiled_expr_is_guaranteed_bool(
+            l, reg_types, const_vals, var_count,
+          ) &&
+          compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count))
+        Lt | Le | Gt | Ge => {
+          if compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+            compiled_expr_can_error(r, reg_types, const_vals, var_count) {
+            return true
+          }
+          match
+            (
+              compiled_expr_type(l, reg_types, const_vals, var_count),
+              compiled_expr_type(r, reg_types, const_vals, var_count),
+            ) {
+            (Scalar(Int), Scalar(Int))
+            | (Scalar(Float), Scalar(Float))
+            | (Scalar(Str), Scalar(Str)) => false
+            _ => true
+          }
+        }
+        In | NotIn =>
+          compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(r, reg_types, const_vals, var_count) ||
+          compiled_expr_type(r, reg_types, const_vals, var_count) != Scalar(Set)
         _ => true
       }
-    }
-    Binary(In | NotIn, l, r) =>
-      compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(r, reg_types, const_vals, var_count) ||
-      compiled_expr_type(r, reg_types, const_vals, var_count) != Scalar(Set)
-    Binary(_, _, _) => true
     Builtin0(IvEmpty | IvTop) => false
     Builtin0(_) => true
-    Builtin1(IsTop | Flat | FlatUnwrap, a0) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count)
-    Builtin1(IvIsEmpty | IvNotEmpty | IvIsBounded, a0) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) !=
-      Scalar(Interval)
-    Builtin1(_, _) => true
-    Builtin2(IvLoLe | IvHiGe | IvContains, a0, a1) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) !=
-      Scalar(Interval) ||
-      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Int)
-    Builtin2(IsSubset, a0, a1) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) != Scalar(Set) ||
-      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Set)
-    Builtin2(StrContains | StrStartsWith | StrEndsWith, a0, a1) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) != Scalar(Str) ||
-      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Str)
-    Builtin2(_, _, _) | Builtin3(_, _, _, _) | CallCustom(_, _) => true
+    Builtin1(op, a0) =>
+      match op {
+        IsTop | Flat =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count)
+        IvIsEmpty | IvNotEmpty | IvIsBounded =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Interval)
+        _ => true
+      }
+    Builtin2(op, a0, a1) =>
+      match op {
+        IvLoLe | IvHiGe | IvContains =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Interval) ||
+          compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Int)
+        IsSubset =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Set) ||
+          compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Set)
+        StrContains | StrStartsWith | StrEndsWith =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Str) ||
+          compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Str)
+        _ => true
+      }
+    Builtin3(_, _, _, _) | CallCustom(_, _) => true
   }
 }
 
@@ -1394,7 +1454,7 @@ fn insert_dedup_cuts(
       suffix_safe[i] &&
       suffix_has_work[i] {
       let at_end_of_run = match ops[i + 1] {
-        Filter(_) | CheckLetEq(_) => false
+        Filter(_) | CheckLetEq(_) | EvalLet(_) => false
         _ =>
           match ops[i] {
             ScanFull(_)
@@ -1402,7 +1462,8 @@ fn insert_dedup_cuts(
             | ProbeIndex(_)
             | ProbeIntersectMin(_)
             | Filter(_)
-            | CheckLetEq(_) => true
+            | CheckLetEq(_)
+            | EvalLet(_) => true
             _ => false
           }
       }
@@ -1999,10 +2060,13 @@ fn compile_program(
     for br = 0; br < branch_count; br = br + 1 {
       let ops : Array[PlanOp] = []
       let bound : Map[String, Int32] = Map([])
+      let var_types : Array[ExprType] = Array::make(var_count, Scalar(Any))
+      let pos_done = Array::make(n_pos, false)
       let rest_done = Array::make(rest_items.length(), false)
       let atom_checks_arr : Array[(Int32, WindowRole)] = []
 
-      // Safe pushdown helper: ONLY pushes statically error-free & zero-alloc items
+      // Safe pushdown helper: ONLY pushes statically proven error-free, non-Skip,
+      // zero-alloc items respecting the no-earlier-fallible-item barrier.
       let drain_safe_pushdowns = fn() -> Unit raise DatalogError {
         let mut progress = true
         while progress {
@@ -2019,25 +2083,55 @@ fn compile_program(
                   progress = true
                 }
               Filter(fe) =>
-                if plan_expr_is_guaranteed_bool_noalloc(fe) &&
+                if !plan_has_earlier_fallible(rest_items, rest_done, ri) &&
+                  !expr_can_skip(fe) &&
+                  plan_expr_no_alloc_typed(fe) &&
                   plan_all_expr_vars_bound(fe, bound) {
-                  rest_done[ri] = true
-                  ops.push(Filter(compile_expr(fe, var_to_reg, vt)))
-                  progress = true
+                  let ce = compile_expr(fe, var_to_reg, vt)
+                  if compiled_expr_is_guaranteed_bool(
+                      ce, var_types, const_list, var_count,
+                    ) {
+                    rest_done[ri] = true
+                    ops.push(Filter(ce))
+                    progress = true
+                  }
                 }
-              LetBind(target~, expr~, ..) =>
-                if bound.contains(target) &&
-                  plan_expr_is_infallible_noalloc(expr) &&
+              LetBind(target~, expr~, ..) => {
+                let is_bound = bound.contains(target)
+                if (
+                    is_bound ||
+                    plan_var_used_in_pending_pos(pos_atoms, pos_done, target)
+                  ) &&
+                  !plan_has_earlier_fallible(rest_items, rest_done, ri) &&
+                  !expr_can_skip(expr) &&
+                  plan_expr_no_alloc_typed(expr) &&
                   plan_all_expr_vars_bound(expr, bound) {
-                  rest_done[ri] = true
-                  ops.push(
-                    CheckLetEq(
-                      dst_reg=var_to_reg[target],
-                      expr=compile_expr(expr, var_to_reg, vt),
-                    ),
-                  )
-                  progress = true
+                  let ce = compile_expr(expr, var_to_reg, vt)
+                  if !compiled_expr_can_error(
+                      ce, var_types, const_list, var_count,
+                    ) {
+                    rest_done[ri] = true
+                    if is_bound {
+                      ops.push(CheckLetEq(dst_reg=var_to_reg[target], expr=ce))
+                    } else {
+                      bound[target] = 1
+                      let let_op = PlanOp::EvalLet(
+                        dst_reg=var_to_reg[target],
+                        expr=ce,
+                      )
+                      ops.push(let_op)
+                      advance_proven_types(
+                        let_op,
+                        checked.schemas,
+                        var_types,
+                        const_list,
+                        var_count,
+                      )
+                    }
+                    progress = true
+                  }
                 }
+              }
               _ => ()
             }
           }
@@ -2059,17 +2153,22 @@ fn compile_program(
           atom_checks_arr.push((pos_schemas[i].id, roles[i]))
         }
         // Step 1: Driving atom `br` ALWAYS goes first
-        let pos_done = Array::make(n_pos, false)
         pos_done[br] = true
-        ops.push(
-          compile_pos_atom_op(
-            pos_atoms[br],
-            pos_schemas[br],
-            br,
-            Delta,
-            bound,
-            false,
-          ),
+        let drive_op = compile_pos_atom_op(
+          pos_atoms[br],
+          pos_schemas[br],
+          br,
+          Delta,
+          bound,
+          false,
+        )
+        ops.push(drive_op)
+        advance_proven_types(
+          drive_op,
+          checked.schemas,
+          var_types,
+          const_list,
+          var_count,
         )
         drain_safe_pushdowns()
 
@@ -2253,10 +2352,18 @@ fn compile_program(
                   intra_inner: intra_b2,
                   binds_inner: binds_b2,
                 }
-                ops.push(ProbeIntersectMin(side_a~, side_b~))
+                let isect_op = PlanOp::ProbeIntersectMin(side_a~, side_b~)
+                ops.push(isect_op)
                 pos_done[a] = true
                 pos_done[b] = true
                 rem_pos -= 2
+                advance_proven_types(
+                  isect_op,
+                  checked.schemas,
+                  var_types,
+                  const_list,
+                  var_count,
+                )
                 drain_safe_pushdowns()
               }
               _ =>
@@ -2267,15 +2374,21 @@ fn compile_program(
           } else {
             pos_done[best_i] = true
             rem_pos -= 1
-            ops.push(
-              compile_pos_atom_op(
-                pos_atoms[best_i],
-                pos_schemas[best_i],
-                best_i,
-                roles[best_i],
-                bound,
-                false,
-              ),
+            let step_op = compile_pos_atom_op(
+              pos_atoms[best_i],
+              pos_schemas[best_i],
+              best_i,
+              roles[best_i],
+              bound,
+              false,
+            )
+            ops.push(step_op)
+            advance_proven_types(
+              step_op,
+              checked.schemas,
+              var_types,
+              const_list,
+              var_count,
             )
             drain_safe_pushdowns()
           }

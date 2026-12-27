@@ -39,7 +39,7 @@ Covers the unboxed 32-bit value arena, columnar paged tables, Min/Max Zone Maps,
 - **0-key & EDB fast paths**: `key_arity == 0` tables allocate 0 `pk_slots` (`pk_lookup_vals`/`pk_lookup_regs` return `0` when `len > 0`, `-1` when empty). Pure-EDB `rel` tables set `edb = None` and edit in place; mixed EDB+IDB `rel` tables and all `lat` tables retain `EdbStore` to re-seed original EDB truth on recomputation.
 - **Semi-naive branch planning**: `compile_program` builds `max(1, n_pos)` `CompiledBranch`es per rule. `WindowRole` (`Old` / `Delta` / `Total`) is bound by canonical AST index **before** Delta-First greedy join reordering (`score_pos_atom`), guaranteeing zero duplicate derivations.
 - **11 `PlanOp` instructions**: `ScanFull`, `ProbePk`, `ProbeIndex`, `ProbeIntersectMin`, `DedupCut`, `NegCheck`, `Filter`, `EvalLet`, `CheckLetEq`, `Agg`, `EmitHead`.
-- **Guard scheduling**: `drain_safe_pushdowns` pushes ONLY statically error-free, zero-alloc items (`NegAtom`, `plan_expr_is_guaranteed_bool_noalloc` `Filter`, `plan_expr_is_infallible_noalloc` `CheckLetEq`) between joins; remaining items run via two-tier scheduling (Tier 0 `!plan_item_can_error` before Tier 1 fallible ops in source order).
+- **Guard scheduling**: `drain_safe_pushdowns` tracks proven `ExprType` (`var_types : Array[ExprType]` via `advance_proven_types`, tightening `narrow_proven_type` so proven `Scalar(T)` is never downgraded to `Flat(T)`) and pushes ONLY statically error-free, `!expr_can_skip`, zero-alloc items (`NegAtom`, `compiled_expr_is_guaranteed_bool` + `plan_expr_no_alloc_typed` `Filter`, `!compiled_expr_can_error` + `plan_expr_no_alloc_typed` `CheckLetEq`, and L1 `EvalLet` aliases referenced by pending `PosAtom`s) subject to a strict no-earlier-fallible-item barrier; remaining items run via two-tier scheduling (Tier 0 `!plan_item_can_error` before Tier 1 fallible ops in source order).
 
 ## 3. Hard Invariants & Subtle Pitfalls
 
@@ -62,9 +62,9 @@ Covers the unboxed 32-bit value arena, columnar paged tables, Min/Max Zone Maps,
   - `track_counts = true` allocates `bucket_counts` (charging `2x` bucket slots to `IndexBudget`) for O(1) cardinality estimation in `ProbeIntersectMin`.
 - **`ProbeIntersectMin` (`plan.mbt`, `exec.mbt`)**:
   - Pairs two `ProbeIndex` candidates ONLY when no `ProbePk` (`score >= 9_000`) is available, they share **exactly 1** newly bound variable (`count_shared_strings == 1`), and binding either side turns the other into a full `ProbePk`. Runtime probes the shorter bucket (skipping building the second index if `len_first <= 8` or `len_first * 64 < tbl_second.len`).
-- **`DedupCut` soundness & provenance bypass (`plan.mbt`, `eval.mbt`, `exec.mbt`)**:
+- **`DedupCut` soundness & provenance safety (`plan.mbt`, `eval.mbt`, `exec.mbt`)**:
   - `insert_dedup_cuts` skips rules with `Custom(_)` head lattices and inserts a cut ONLY when variables die at the cut point, downstream work exists (`suffix_has_work`), and the suffix has zero `Agg`, zero error-capable expressions, and statically proven head column/lattice types (`suffix_safe`).
-  - **Disabled at runtime when `enable_provenance == true`** (`exec.mbt` skips both fused `ProbeIndex + DedupCut` and standalone `DedupCut`) so witness derivation is never suppressed.
+  - **Active when `enable_provenance == true`**: `exec.mbt` allocates/resets `rule_dedups` unconditionally and caches parallel `DedupSet.pc_tids` alongside `pc_vals` on fused `ProbeIndex + DedupCut` so `ctx.matched_tids` is restored on both cache hit and miss, keeping `explain()` DAGs bit-identical.
   - `DedupSet` is soft-capped (never raises `E017`): trips an adaptive 0%-hit circuit breaker at `cap >= 16_384` and passes through cleanly on saturation.
 - **Kleene 3VL & `Int128Acc` (`eval.mbt`, `table.mbt`)**:
   - `eval_compiled_expr` evaluates `&&`/`||` with Kleene 3VL (`false && Skip -> false`, `true || Skip -> true`, `true && Skip -> Skip`).

@@ -111,17 +111,23 @@ fn Engine::stage_merge(
           return
         }
         if ctx.enable_provenance {
-          let need = ctx.rule.neg_specs.length() +
-            1 +
-            (if merged == cand { 0 } else { 1 })
-          self.ensure_proof_capacity(need, Some(ctx.staged_list))
           let prev_pid = staged.proofs[sidx]
-          let deriv_pid = self.alloc_rule_derivation_unchecked(
-            head_rel_id, row, regs, ctx,
-          )
-          staged.proofs[sidx] = self.alloc_join_proof_unchecked(
-            head_rel_id, row, klen, merged, cand, prev_pid, deriv_pid,
-          )
+          if !(merged == cand &&
+            self.try_overwrite_staged_derivation(
+              prev_pid, head_rel_id, cand, ctx,
+            )) {
+            let need = ctx.rule.neg_specs.length() +
+              1 +
+              (if merged == cand { 0 } else { 1 })
+            self.ensure_proof_capacity(need, Some(ctx.staged_list))
+            let prev_pid2 = staged.proofs[sidx]
+            let deriv_pid = self.alloc_rule_derivation_unchecked(
+              head_rel_id, row, regs, ctx,
+            )
+            staged.proofs[sidx] = self.alloc_join_proof_unchecked(
+              head_rel_id, row, klen, merged, cand, prev_pid2, deriv_pid,
+            )
+          }
         }
         staged.set_val(sidx, klen, merged)
       } else {
@@ -453,7 +459,7 @@ fn Engine::exec_ops(
         }
         let lo_excl = win.lo_excl
         let hi_incl = win.hi_incl
-        if !ctx.enable_provenance && idx + 1 < ops.length() {
+        if idx + 1 < ops.length() {
           match ops.unsafe_get(idx + 1) {
             DedupCut(
               slot~,
@@ -490,6 +496,7 @@ fn Engine::exec_ops(
                     probe_regs.length() == 1 &&
                     probe_regs.unsafe_get(0) == er0 {
                     // Check direct-mapped semi-join cache BEFORE probing `fidx` (avoids L3 bucket miss!)
+                    let track_prov = ctx.enable_provenance
                     let eq_hash = finalize_hash(mix_u32(HASH_SEED, eq_val.0))
                     let pc_slot = (eq_hash & 1023U).reinterpret_as_int()
                     if dset.pc_gens.length() > 0 &&
@@ -500,6 +507,12 @@ fn Engine::exec_ops(
                       for k = st; k < en; k = k + 1 {
                         regs.unsafe_set(br0, dset.pc_vals.unsafe_get(k))
                         if !dset.seen_or_insert(regs, live_regs) {
+                          if track_prov {
+                            ctx.matched_tids.unsafe_set(
+                              pos_idx,
+                              dset.pc_tids.unsafe_get(k),
+                            )
+                          }
                           self.exec_ops(ops, next_i, regs, ctx)
                         }
                       }
@@ -536,12 +549,18 @@ fn Engine::exec_ops(
                             if caching {
                               if dset.pc_vals.length() < 16_384 {
                                 dset.pc_vals.push(bv)
+                                if track_prov {
+                                  dset.pc_tids.push(tid)
+                                }
                               } else {
                                 caching = false
                               }
                             }
                             regs.unsafe_set(br0, bv)
                             if !dset.seen_or_insert(regs, live_regs) {
+                              if track_prov {
+                                ctx.matched_tids.unsafe_set(pos_idx, tid)
+                              }
                               self.exec_ops(ops, next_i, regs, ctx)
                             }
                           }
@@ -559,6 +578,11 @@ fn Engine::exec_ops(
                       } else {
                         while dset.pc_vals.length() > pc_start {
                           ignore(dset.pc_vals.pop())
+                        }
+                        if track_prov {
+                          while dset.pc_tids.length() > pc_start {
+                            ignore(dset.pc_tids.pop())
+                          }
                         }
                       }
                     }
@@ -744,23 +768,21 @@ fn Engine::exec_ops(
         precheck_idx_id~,
         precheck_regs~,
       ) => {
-        if !ctx.enable_provenance {
-          if precheck_rel_id >= 0 {
-            let ptbl = self.tables[precheck_rel_id]
-            if ptbl.len == 0 {
-              return
-            }
-            let pfidx = ptbl.indexes[precheck_idx_id]
-            if !pfidx.is_fresh_for(ptbl) {
-              pfidx.ensure_ready(ptbl, self.idx_budget)
-            }
-            if pfidx.probe_head(regs, precheck_regs) == -1 {
-              return
-            }
-          }
-          if ctx.dedup_sets[slot].seen_or_insert(regs, live_regs) {
+        if precheck_rel_id >= 0 {
+          let ptbl = self.tables[precheck_rel_id]
+          if ptbl.len == 0 {
             return
           }
+          let pfidx = ptbl.indexes[precheck_idx_id]
+          if !pfidx.is_fresh_for(ptbl) {
+            pfidx.ensure_ready(ptbl, self.idx_budget)
+          }
+          if pfidx.probe_head(regs, precheck_regs) == -1 {
+            return
+          }
+        }
+        if ctx.dedup_sets[slot].seen_or_insert(regs, live_regs) {
+          return
         }
         idx += 1
       }
@@ -1240,11 +1262,10 @@ fn Engine::run_stratum(
     }
     f
   })
-  // Pre-allocate per-(rule, branch, dedup_slot) lazy `DedupSet`s (empty when provenance enabled)
-  let rule_dedups : Array[Array[Array[DedupSet]]] = if self.config.enable_provenance {
-    []
-  } else {
-    Array::makei(rule_ids.length(), i => {
+  // Pre-allocate per-(rule, branch, dedup_slot) lazy `DedupSet`s (active with provenance too)
+  let rule_dedups : Array[Array[Array[DedupSet]]] = Array::makei(
+    rule_ids.length(),
+    i => {
       let r = cp.rules[rule_ids[i]]
       Array::makei(r.branches.length(), bi => {
         let ws = r.branches.unsafe_get(bi).dedup_slot_widths
@@ -1252,8 +1273,8 @@ fn Engine::run_stratum(
           new_dedup_set(ws.unsafe_get(si), self.config.max_index_entries)
         })
       })
-    })
-  }
+    },
+  )
   let empty_dedups : Array[DedupSet] = []
 
   let mut round_no = 1
@@ -1317,13 +1338,11 @@ fn Engine::run_stratum(
           if !self.branch_is_active(br, windows) {
             continue
           }
-          if !self.config.enable_provenance {
-            let dsets = rule_dedups[ri][bi]
-            for d in dsets {
-              d.reset_generation()
-            }
-            ctx.dedup_sets = dsets
+          let dsets = rule_dedups[ri][bi]
+          for d in dsets {
+            d.reset_generation()
           }
+          ctx.dedup_sets = dsets
           self.exec_ops(br.ops, 0, regs, ctx)
         }
       }
@@ -1398,13 +1417,11 @@ fn Engine::run_stratum(
           if rule.pos_count == 0 {
             self.exec_ops(br0.ops, 0, regs, ctx)
           } else if self.branch_is_active(br0, narrow_windows) {
-            if !self.config.enable_provenance {
-              let dsets = rule_dedups[ri][0]
-              for d in dsets {
-                d.reset_generation()
-              }
-              ctx.dedup_sets = dsets
+            let dsets = rule_dedups[ri][0]
+            for d in dsets {
+              d.reset_generation()
             }
+            ctx.dedup_sets = dsets
             self.exec_ops(br0.ops, 0, regs, ctx)
           }
         }
