@@ -22,10 +22,11 @@ Covers standalone MoonBit modules under `tools/`, `playground/`, and `bindings/j
 | `scripts/check_pr_governance.py` | SOP v2.2 Risk Tier (`0`/`1`/`2`) classifier and PR contract docs-drift hard gate + non-blocking soft reminder. |
 | `scripts/prepare_docs_site.py` | Stages bilingual docs and `.mbti` reference pages into `_build/docs_src` for `mkdocs build --strict`. |
 | `scripts/measure_wasm_size.py` | Reproducible `--release --strip` `.wasm` raw + gzip-9 size probe with optional `--max-wasm-gc-{raw,gz}-kb` budgets. |
+| `scripts/verify_codegen.py` | Live `moon check --deny-warn --target wasm-gc` compilation gate for `tools/codegen` across all ecosystem DSLs plus a 113-keyword & intra/cross-relation collision torture suite. |
 | `scripts/lattice_diff.py`, `scripts/souffle_diff.py`, `scripts/run_latticelog_eval.mjs` | Pure-Python heterogeneous lattice/Proof-DAG verifier, 64-bit Souffle cross-engine harness, and Node runner. |
 | `scripts/verify_mutations.py` | Clean-worktree directed semantic mutation verifier with isolated `--target-dir` and byte-exact restoration. |
 | `tests/test_playground_build.py`, `tests/test_js_binding.py` | CI contract suites for Playground (`docs-pages.yml`) and `@latticelog/core` (`bindings/js/bridge/`, 4 templates, `js-sdk` / `js-sdk-node22`). |
-| `tests/test_version_sync.py`, `tests/test_doc_codeblocks.py`, `tests/test_pr_governance.py`, `tests/test_measure_wasm_size.py` | Unit tests for version lock, doc-block directives, SOP v2.2 PR governance, and Wasm-GC budget thresholds. |
+| `tests/test_version_sync.py`, `tests/test_doc_codeblocks.py`, `tests/test_pr_governance.py`, `tests/test_measure_wasm_size.py`, `tests/test_verify_codegen.py` | Unit tests for version lock, doc-block directives, SOP v2.2 PR governance, Wasm-GC budget thresholds, and `tools/codegen` 113-keyword + live compiler failure detection. |
 | `editors/vscode/` | Static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`), `language-configuration.json`, `package.json`, `README.md`. |
 | `docs/`, `docs/zh/`, `mkdocs.yml` | Bilingual guides (`docs/01-getting-started.md`, `docs/02-dsl-and-lattices.md`, `docs/03-e006-and-diagnostics.md`, `docs/04-provenance-json-rowview.md`, `docs/05-cookbook.md`, `docs/06-architecture-and-budgets.md`, `docs/07-ecosystem-overview.md` + `docs/zh/` mirrors) and MkDocs Material config. |
 | `.githooks/pre-push`, `.github/workflows/` | Local pre-push hook and GitHub Actions workflows (`ci.yml`, `docs-pages.yml`, `verify-mutations.yml`, `cursor-agent-grok.yml`). |
@@ -76,7 +77,7 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
   - `self-audit-dogfood`: builds/tests `tools/ci_audit` and runs `scripts/ci_self_audit.py`.
   - `lattice-diff` / `souffle-diff`: builds/tests `tools/souffle_diff`, runs `scripts/lattice_diff.py` and 64-bit Souffle `scripts/souffle_diff.py`.
   - `js-sdk` / `js-sdk-node22`: Node 24 (`build_npm_core.mjs --test --require-wasm --templates --verify-pack` + `check_doc_codeblocks.py`) and Node 22 graceful JS ESM fallback.
-  - `standalone-tools-and-size`: `tools/analysis_kit` + `tools/codegen` strict checks & `wasm-gc` tests + `measure_wasm_size.py` budget gate (`<= 550 KB` raw / `<= 200 KB` gz).
+  - `standalone-tools-and-size`: `tools/analysis_kit` + `tools/codegen` strict checks & `wasm-gc` tests + `scripts/verify_codegen.py` live `moon check --deny-warn` compilation gate + `measure_wasm_size.py` budget gate (`<= 550 KB` raw / `<= 200 KB` gz).
   - `windows-js-smoke`: Windows Node 24 `build_playground.mjs --smoke --require-wasm` + `build_npm_core.mjs --test --require-wasm`.
   - `pr-governance`: PR-only (`fetch-depth: 0`) SOP v2.2 Risk Tier classifier & contract docs-drift gate (`scripts/check_pr_governance.py`).
   - `prove-pilot`: `workflow_dispatch`-only (`continue-on-error: true`) pilot for `datalog/lattice/laws.mbtp`.

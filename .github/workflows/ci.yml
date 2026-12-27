@@ -355,6 +355,8 @@ jobs:
           moon -C tools/analysis_kit test --target wasm-gc
           moon -C tools/codegen check --deny-warn
           moon -C tools/codegen test --target wasm-gc
+          python scripts/verify_codegen.py
+          python -m unittest tests/test_verify_codegen.py -v
 
       - name: Measure bare-engine Wasm size and enforce wasm-gc budgets
         run: python scripts/measure_wasm_size.py --max-wasm-gc-raw-kb 550 --max-wasm-gc-gz-kb 200
