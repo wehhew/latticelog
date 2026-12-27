@@ -814,7 +814,12 @@ fn ValTable::semantic_compare_scalar(
   b : ValId,
 ) -> Int32 {
   match rank {
-    1 => self.int_val_unchecked(a).compare(self.int_val_unchecked(b))
+    1 =>
+      if (a.0 | b.0) < 0x2000_0000U {
+        (a.0 << 3).reinterpret_as_int().compare((b.0 << 3).reinterpret_as_int())
+      } else {
+        self.int_val_unchecked(a).compare(self.int_val_unchecked(b))
+      }
     2 => self.float_val_unchecked(a).total_compare(self.float_val_unchecked(b))
     3 => (a == val_true).compare(b == val_true)
     4 => self.str_val_unchecked(a).lexical_compare(self.str_val_unchecked(b))

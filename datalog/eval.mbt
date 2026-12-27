@@ -881,7 +881,11 @@ fn eval_compiled_expr(
         Eq => ValTable::intern_bool(lv == rv)
         Ne => ValTable::intern_bool(lv != rv)
         Lt | Le | Gt | Ge => {
-          let cmp = if lv.is_int() && rv.is_int() {
+          let cmp = if (lv.0 | rv.0) < 0x2000_0000U {
+            (lv.0 << 3)
+              .reinterpret_as_int()
+              .compare((rv.0 << 3).reinterpret_as_int())
+          } else if lv.is_int() && rv.is_int() {
             vt.int_val_unchecked(lv).compare(vt.int_val_unchecked(rv))
           } else if lv.is_float() && rv.is_float() {
             vt.float_val_unchecked(lv).total_compare(vt.float_val_unchecked(rv))

@@ -251,6 +251,39 @@ fn Engine::exec_intersect_ordered(
 }
 
 ///|
+fn Engine::exec_scan_page_fast1(
+  self : Engine,
+  tbl : Table,
+  col0 : PagedU32,
+  br0 : Int32,
+  pos_idx : Int32,
+  lo_excl : Int32,
+  hi_incl : Int32,
+  page : Int32,
+  ops : FixedArray[PlanOp],
+  next_idx : Int32,
+  regs : FixedArray[ValId],
+  ctx : EvalCtx,
+) -> Unit raise DatalogError {
+  let page_start = page * PAGE_SIZE
+  let rem = tbl.len - page_start
+  let page_len = if rem < PAGE_SIZE { rem } else { PAGE_SIZE }
+  let ep_pg = tbl.epochs.pages.unsafe_get(page)
+  let c0_pg = col0.pages.unsafe_get(page)
+  let track_prov = ctx.enable_provenance
+  for off = 0; off < page_len; off = off + 1 {
+    let ep = ep_pg.unsafe_get(off)
+    if ep > lo_excl && ep <= hi_incl {
+      if track_prov {
+        ctx.matched_tids.unsafe_set(pos_idx, page_start + off)
+      }
+      regs.unsafe_set(br0, c0_pg.unsafe_get(off))
+      self.exec_ops(ops, next_idx, regs, ctx)
+    }
+  }
+}
+
+///|
 /// Linear `PlanOp` executor (`Cut 4`): uses a flat `while` loop for non-branching
 /// steps and recurses ONLY across looping joins (`ScanFull` / `ProbeIndex` / `ProbeIntersectMin`).
 fn Engine::exec_ops(
@@ -301,15 +334,41 @@ fn Engine::exec_ops(
             }
           }
         } else if zone_preds.length() == 0 {
-          for tid = 0; tid < tbl.len; tid = tid + 1 {
-            if win.matches(tbl.epochs.get(tid)) &&
-              check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
-              ctx.matched_tids.unsafe_set(pos_idx, tid)
-              bind_row_cols(tbl, tid, regs, binds)
-              self.exec_ops(ops, idx + 1, regs, ctx)
+          if eq_checks.length() == 0 &&
+            intra_eq.length() == 0 &&
+            binds.length() == 1 {
+            let (bc0, br0) = binds.unsafe_get(0)
+            let col0 = tbl.cols.unsafe_get(bc0)
+            let n_pages = (tbl.len + PAGE_SIZE - 1) >> PAGE_SHIFT
+            for page = 0; page < n_pages; page = page + 1 {
+              self.exec_scan_page_fast1(
+                tbl,
+                col0,
+                br0,
+                pos_idx,
+                win.lo_excl,
+                win.hi_incl,
+                page,
+                ops,
+                idx + 1,
+                regs,
+                ctx,
+              )
+            }
+          } else {
+            for tid = 0; tid < tbl.len; tid = tid + 1 {
+              if win.matches(tbl.epochs.get(tid)) &&
+                check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                ctx.matched_tids.unsafe_set(pos_idx, tid)
+                bind_row_cols(tbl, tid, regs, binds)
+                self.exec_ops(ops, idx + 1, regs, ctx)
+              }
             }
           }
         } else {
+          let fast1 = eq_checks.length() == 0 &&
+            intra_eq.length() == 0 &&
+            binds.length() == 1
           let mut page = 0
           let mut page_start = 0
           while page_start < tbl.len {
@@ -320,12 +379,29 @@ fn Engine::exec_ops(
               tbl.len
             }
             if !tbl.zone_page_excluded(page, zone_preds, regs, self.vt) {
-              for tid = page_start; tid < page_end; tid = tid + 1 {
-                if win.matches(tbl.epochs.get(tid)) &&
-                  check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
-                  ctx.matched_tids.unsafe_set(pos_idx, tid)
-                  bind_row_cols(tbl, tid, regs, binds)
-                  self.exec_ops(ops, idx + 1, regs, ctx)
+              if fast1 {
+                let (bc0, br0) = binds.unsafe_get(0)
+                self.exec_scan_page_fast1(
+                  tbl,
+                  tbl.cols.unsafe_get(bc0),
+                  br0,
+                  pos_idx,
+                  win.lo_excl,
+                  win.hi_incl,
+                  page,
+                  ops,
+                  idx + 1,
+                  regs,
+                  ctx,
+                )
+              } else {
+                for tid = page_start; tid < page_end; tid = tid + 1 {
+                  if win.matches(tbl.epochs.get(tid)) &&
+                    check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                    ctx.matched_tids.unsafe_set(pos_idx, tid)
+                    bind_row_cols(tbl, tid, regs, binds)
+                    self.exec_ops(ops, idx + 1, regs, ctx)
+                  }
                 }
               }
             }
@@ -729,6 +805,29 @@ fn Engine::exec_ops(
         idx += 1
       }
       Filter(expr) => {
+        if expr is Binary(op, Reg(r0), Reg(r1)) {
+          let lv = regs.unsafe_get(r0)
+          let rv = regs.unsafe_get(r1)
+          if (lv.0 | rv.0) < 0x2000_0000U {
+            let a = (lv.0 << 3).reinterpret_as_int()
+            let b = (rv.0 << 3).reinterpret_as_int()
+            let res = match op {
+              Lt => if a < b { 1 } else { 0 }
+              Le => if a <= b { 1 } else { 0 }
+              Gt => if a > b { 1 } else { 0 }
+              Ge => if a >= b { 1 } else { 0 }
+              Eq => if a == b { 1 } else { 0 }
+              Ne => if a != b { 1 } else { 0 }
+              _ => -1
+            }
+            if res == 1 {
+              idx += 1
+              continue
+            } else if res == 0 {
+              return
+            }
+          }
+        }
         let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
         if v == val_true {
           idx += 1
