@@ -424,22 +424,28 @@ fn parse_nonneg_int32_json(
       if cf < 0.0 {
         raise @latticelog.DatalogError::make(
           InvalidJson,
-          "config field `\{field}` must be a non-negative Int32",
+          "field `\{field}` must be a non-negative Int32",
         )
       }
       match repr {
         Some(raw) => {
           if raw_has_frac_or_exp(raw) {
+            if cf == cf.trunc() && cf > 2147483647.0 {
+              raise @latticelog.DatalogError::make(
+                JsonPrecisionError,
+                "field `\{field}` out of non-negative Int32 range",
+              )
+            }
             raise @latticelog.DatalogError::make(
               InvalidJson,
-              "config field `\{field}` must be an exact Int32 integer",
+              "field `\{field}` must be an exact Int32 integer",
             )
           }
           let v = parse_rfc8259_exact_i64(raw)
           if v < 0L || v > 2_147_483_647L {
             raise @latticelog.DatalogError::make(
               JsonPrecisionError,
-              "config field `\{field}` out of non-negative Int32 range",
+              "field `\{field}` out of non-negative Int32 range",
             )
           }
           v.to_int()
@@ -448,7 +454,7 @@ fn parse_nonneg_int32_json(
           if cf != cf.trunc() || cf > 2147483647.0 {
             raise @latticelog.DatalogError::make(
               JsonPrecisionError,
-              "config field `\{field}` out of non-negative Int32 range",
+              "field `\{field}` out of non-negative Int32 range",
             )
           }
           cf.to_int()
@@ -458,7 +464,7 @@ fn parse_nonneg_int32_json(
     _ =>
       raise @latticelog.DatalogError::make(
         InvalidJson,
-        "config field `\{field}` must be an Int32 integer",
+        "field `\{field}` must be an Int32 integer",
       )
   }
 }

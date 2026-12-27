@@ -201,6 +201,128 @@ let spec = @latticelog.ShredSpec::new([
 let added : Int32 = eng.load_json_str_shred(sbom_json, spec)
 ```
 
+### 规范 `ShredSpec` v1 JSON 线协议（`@latticelog/core` 与 `latticelog-mcp` 共享）
+
+当通过 JSON 传递 `ShredSpec`（包括 `@latticelog/core` 的 `engine.loadJsonShred(data, spec)` 与 `wehhew/latticelog-mcp` 的 `ingest_json`）时，统一使用**规范 `ShredSpec` v1 JSON 线协议**，两仓双向完全一致：
+
+- **顶层 `ShredSpec` 对象**（严格键白名单——未知字段或显式 `null` 一律报 `E013 InvalidJson`）：
+  - `rules`（必填）：`ShredRule[]`
+  - `maxDepth`（可选）：正整数 `Int32`（`1..2147483647`，默认 `256`）；`<= 0` 或非整数报 `E013`，超过 `2147483647` 报 `E014 JsonPrecisionError`。
+- **`ShredRule` 对象**（严格键白名单：`path`、`rel`、`cols`、`bind`、`children`、`optional`；缺省字段直接省略，禁止传 `null`）：
+  - `path?`：`ShredStep[]`
+  - `rel?`：`string`
+  - `cols?`：`ShredExpr[]`（省略 `rel` 时不可含非空 `cols`）
+  - `bind?`：`[string, ShredExpr][]`（有序二元组数组，绝非无序 JSON 对象）
+  - `children?`：`ShredRule[]`
+  - `optional?`：`boolean`（默认 `false`）
+- **`ShredStep` 标签联合体**（严格键白名单，统一用 `"op"` 区分）：
+
+| MoonBit 变体 | 规范 `ShredSpec` v1 JSON |
+| :--- | :--- |
+| `Field(name)` | `{"op": "field", "name": "<key>"}` |
+| `Index(i)` | `{"op": "index", "index": <Int32 >= 0>}` |
+| `EachElem` | `{"op": "eachElem"}` |
+| `EachElemIndexed(bind)` | `{"op": "eachElemIndexed", "bind": "<var>"}` |
+| `EachEntry(bind)` | `{"op": "eachEntry", "bind": "<var>"}` |
+
+- **`ShredExpr` 标签联合体**（严格键白名单，统一用 `"op"` 区分）：
+
+| MoonBit 变体 | 规范 `ShredSpec` v1 JSON |
+| :--- | :--- |
+| `SelfVal` | `{"op": "self"}` |
+| `Field(name)` | `{"op": "field", "name": "<key>"}` |
+| `Path(segments)` | `{"op": "path", "segments": ["<a>", "<b>"]}` |
+| `Ctx(name)` | `{"op": "ctx", "name": "<var>"}` |
+| `Const(val)` | `{"op": "const", "value": <RFC 8259 / $ 哨兵 ValueJson>}` |
+| `Coalesce(exprs)` | `{"op": "coalesce", "exprs": [<ShredExpr>, ...]}`（至少 1 项） |
+
+#### 解码预算与错误码对照表
+
+| 限制 / 错误场景 | `datalog/`（MoonBit API） | `@latticelog/core`（`shred_codec.mbt`） | `latticelog-mcp`（`ingest_json`） |
+| :--- | :---: | :---: | :---: |
+| 规则树嵌套深度（`MAX_SHRED_DEPTH`） | `<= 64`（65 层，`E015`） | `<= 64`（65 层，`E017`） | `<= 31`（32 层，`ToolError`） |
+| `Coalesce` 嵌套深度（`MAX_SHRED_DEPTH`） | `<= 64`（`E015`） | `<= 64`（`E017 ResourceLimitExceeded`） | `<= 32`（`ToolError`） |
+| 规则总数（`MAX_SHRED_RULES`） | `<= 4,096`（`E015`） | `<= 4,096`（`E017 ResourceLimitExceeded`） | `<= 128`（`ToolError`） |
+| 单个 `ShredExpr` 节点数（`MAX_SHRED_EXPR_NODES`） | `<= 4,096`（`E015`） | `<= 4,096`（`E017 ResourceLimitExceeded`） | `<= 4,096`（`ToolError`） |
+| 全 Spec 表达式总节点数（`MAX_SHRED_EXPRS`） | `<= 65,536`（`E015`） | `<= 65,536`（`E017 ResourceLimitExceeded`） | `<= 4,096`（`ToolError`） |
+| 路径步长 / `Path.segments`（`MaxShredPathLen`） | `rule.path` 受 `maxDepth` 与 `max_arena_cells` 约束；`Path.segments` 无固定上限 | `rule.path` 受 `maxDepth` 与 `max_arena_cells` 约束；`Path.segments` 无固定上限 | `<= 32`（`ToolError`） |
+| 单节点 `Coalesce` 候选数（`MaxCoalesceLen`） | `<= 4,095`（`E015`，受 `MAX_SHRED_EXPR_NODES` 约束） | `<= 4,095`（`E017`，受 `MAX_SHRED_EXPR_NODES` 约束） | `<= 32`（`ToolError`） |
+| 结构非法 / 未知字段 | — | `E013 InvalidJson` | `ToolError` |
+| 可选类型字段传显式 `null` | — | `E013 InvalidJson` | 视为省略*（旧版兼容）* |
+| `index` / `maxDepth` 超过 `Int32::max_value` | — | `E014 JsonPrecisionError` | `ToolError` |
+| 空 `Coalesce([])` / 未绑定 `ctx` / 无 `rel` 配 `cols` | `E015 DecodeError` | `E015 DecodeError` | `ToolError` |
+
+> **跨仓互操作说明**：`@latticelog/core` 严格校验规范 `ShredSpec` v1（对 `kind`/`type`/`step`、`max_depth`、顶层规则数组、对象形式 `bind` 或显式 `null` 可选字段一律报 `E013` 拒绝）；`latticelog-mcp` 以规范 `ShredSpec` v1 为主协议，同时对不可信输入保留更紧的预算上限（`MaxShredDepth=32`、`MaxShredRules=128`、`MaxShredPathLen=32`、`MaxCoalesceLen=32`）并向后兼容旧版 MCP 调用方别名。
+
+#### 跨仓共享黄金夹具（`CYCLONEDX_SHRED_SPEC`）
+
+以下规范 JSON 在 `@latticelog/core`（`bindings/js/test/core.test.mjs`、`bindings/js/templates/01-github-action-sbom/`）与 `wehhew/latticelog-mcp` 中结构完全一致并通过端到端验证：
+
+```json
+{
+  "maxDepth": 64,
+  "rules": [
+    {
+      "rel": "CdxMetaRoot",
+      "path": [{"op": "field", "name": "metadata"}, {"op": "field", "name": "component"}],
+      "cols": [{
+        "op": "coalesce",
+        "exprs": [
+          {"op": "field", "name": "bom-ref"},
+          {"op": "field", "name": "purl"},
+          {"op": "field", "name": "name"}
+        ]
+      }],
+      "optional": true
+    },
+    {
+      "path": [{"op": "field", "name": "components"}, {"op": "eachElem"}],
+      "bind": [["pkg", {
+        "op": "coalesce",
+        "exprs": [
+          {"op": "field", "name": "bom-ref"},
+          {"op": "field", "name": "purl"},
+          {"op": "field", "name": "name"}
+        ]
+      }]],
+      "children": [
+        {
+          "rel": "CdxRawLicense",
+          "path": [{"op": "field", "name": "licenses"}, {"op": "eachElem"}],
+          "cols": [
+            {"op": "ctx", "name": "pkg"},
+            {
+              "op": "coalesce",
+              "exprs": [
+                {"op": "field", "name": "expression"},
+                {"op": "path", "segments": ["license", "id"]},
+                {"op": "path", "segments": ["license", "name"]},
+                {"op": "const", "value": "UNKNOWN"}
+              ]
+            }
+          ],
+          "optional": true
+        }
+      ],
+      "optional": true
+    },
+    {
+      "path": [{"op": "field", "name": "dependencies"}, {"op": "eachElem"}],
+      "bind": [["parent", {"op": "field", "name": "ref"}]],
+      "children": [
+        {
+          "rel": "Dep",
+          "path": [{"op": "field", "name": "dependsOn"}, {"op": "eachElem"}],
+          "cols": [{"op": "ctx", "name": "parent"}, {"op": "self"}],
+          "optional": true
+        }
+      ],
+      "optional": true
+    }
+  ]
+}
+```
+
 ---
 
 ## 4. 无须提前写结构：把任意 JSON 拆成 4 张通用表（`load_json_str_doc`）

@@ -174,7 +174,10 @@ if (bagDag && ctrDag) {
 
 ## Selective JSON Shredding (`shredSpec` / `loadJsonShred`)
 
-Project nested JSON documents (CycloneDX SBOMs, manifests, lockfiles) directly into Datalog tables inside the engine:
+Project nested JSON documents (CycloneDX SBOMs, manifests, lockfiles) directly into Datalog tables inside the engine using the **canonical `ShredSpec` v1 JSON wire schema** (shared verbatim with `wehhew/latticelog-mcp`):
+
+- Builders (`shredStep`, `shredExpr`, `shredRule`, `shredSpec`) and `engine.loadJsonShred()` enforce strict keys, reject explicit `null` on optional typed fields (`E013`), validate `Int32` ranges (`E013`/`E014`), and harmonize depth/node caps with `datalog/` (`depth <= 64`, `rules <= 4,096`, per-expression nodes `<= 4,096`, spec-wide expression nodes `<= 65,536` -> `E017 ResourceLimitExceeded`).
+- Full normative wire reference & `CYCLONEDX_SHRED_SPEC` golden fixture: [Provenance, JSON & FromRow Guide](https://wehhew.github.io/latticelog/guides/04-provenance-json-rowview/).
 
 ```ts
 import { Engine, shredExpr, shredRule, shredSpec, shredStep } from "@latticelog/core";
@@ -200,7 +203,7 @@ const spec = shredSpec([
     ],
     optional: true,
   }),
-]);
+], 64);
 ```
 
 ---

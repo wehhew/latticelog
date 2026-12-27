@@ -4,7 +4,9 @@ const INT64_MIN = -(1n << 63n);
 const INT64_MAX = (1n << 63n) - 1n;
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
-const MAX_SERIALIZE_DEPTH = 128;
+// Allows valid depth-64 ShredRule + depth-64 Coalesce (~266 JSON levels) and maxDepth=256 JSON docs
+// to reach the MoonBit bridge codec while still preventing unbounded JS call-stack recursion.
+const MAX_SERIALIZE_DEPTH = 512;
 
 const FLOAT_BRAND = Symbol.for("@latticelog/core/FloatValue");
 const SET_BRAND = Symbol.for("@latticelog/core/ValSet");

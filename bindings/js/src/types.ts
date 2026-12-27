@@ -132,6 +132,9 @@ export interface KeyOptions {
   readonly strictKeys?: boolean;
 }
 
+/**
+ * Canonical `ShredSpec` v1 path navigation step (tagged by `op`; strict keys).
+ */
 export type ShredStep =
   | { readonly op: "field"; readonly name: string }
   | { readonly op: "index"; readonly index: number }
@@ -139,6 +142,11 @@ export type ShredStep =
   | { readonly op: "eachElemIndexed"; readonly bind: string }
   | { readonly op: "eachEntry"; readonly bind: string };
 
+/**
+ * Canonical `ShredSpec` v1 column/binding expression (tagged by `op`; strict keys).
+ * `SelfVal` uses canonical tag `"self"`; `coalesce` requires >= 1 candidate (`depth <= 64`,
+ * per-expression nodes `<= 4,096`, spec-wide expression nodes `<= 65,536`).
+ */
 export type ShredExpr =
   | { readonly op: "self" }
   | { readonly op: "field"; readonly name: string }
@@ -147,6 +155,11 @@ export type ShredExpr =
   | { readonly op: "const"; readonly value: unknown }
   | { readonly op: "coalesce"; readonly exprs: ReadonlyArray<ShredExpr> };
 
+/**
+ * Canonical `ShredSpec` v1 extraction rule (strict keys; explicit `null` rejected with `E013`).
+ * `bind` is an ordered array of `[name, expr]` pairs; rule tree nesting is bounded by depth `<= 64`
+ * and total rules `<= 4,096` (`E017 ResourceLimitExceeded`).
+ */
 export interface ShredRule {
   readonly path?: ReadonlyArray<ShredStep>;
   readonly rel?: string;
@@ -156,6 +169,10 @@ export interface ShredRule {
   readonly optional?: boolean;
 }
 
+/**
+ * Canonical `ShredSpec` v1 top-level wire object shared across `@latticelog/core` and `latticelog-mcp`.
+ * `maxDepth`, when specified, must be a positive `Int32` (`1..2147483647`, default `256`).
+ */
 export interface ShredSpec {
   readonly rules: ReadonlyArray<ShredRule>;
   readonly maxDepth?: number;

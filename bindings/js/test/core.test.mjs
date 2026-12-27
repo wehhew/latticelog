@@ -636,6 +636,441 @@ for (const b of BACKENDS) {
       e.dispose();
     }
   });
+
+  test(`[${b.label}] issue #92: canonical ShredSpec v1 CYCLONEDX_SHRED_SPEC golden fixture, strict validation & harmonized limits`, () => {
+    // 1. Canonical CYCLONEDX_SHRED_SPEC golden JSON string — exact cross-repo parity
+    //    with wehhew/latticelog-mcp#12 (server_wbtest.mbt & tests/test_mcp_e2e.py)
+    const CYCLONEDX_SHRED_SPEC_JSON = JSON.stringify({
+      maxDepth: 64,
+      rules: [
+        {
+          rel: "CdxMetaRoot",
+          path: [
+            { op: "field", name: "metadata" },
+            { op: "field", name: "component" },
+          ],
+          cols: [
+            {
+              op: "coalesce",
+              exprs: [
+                { op: "field", name: "bom-ref" },
+                { op: "field", name: "purl" },
+                { op: "field", name: "name" },
+              ],
+            },
+          ],
+          optional: true,
+        },
+        {
+          path: [{ op: "field", name: "components" }, { op: "eachElem" }],
+          bind: [
+            [
+              "pkg",
+              {
+                op: "coalesce",
+                exprs: [
+                  { op: "field", name: "bom-ref" },
+                  { op: "field", name: "purl" },
+                  { op: "field", name: "name" },
+                ],
+              },
+            ],
+          ],
+          children: [
+            {
+              rel: "CdxRawLicense",
+              path: [{ op: "field", name: "licenses" }, { op: "eachElem" }],
+              cols: [
+                { op: "ctx", name: "pkg" },
+                {
+                  op: "coalesce",
+                  exprs: [
+                    { op: "field", name: "expression" },
+                    { op: "path", segments: ["license", "id"] },
+                    { op: "path", segments: ["license", "name"] },
+                    { op: "const", value: "UNKNOWN" },
+                  ],
+                },
+              ],
+              optional: true,
+            },
+          ],
+          optional: true,
+        },
+        {
+          path: [{ op: "field", name: "dependencies" }, { op: "eachElem" }],
+          bind: [["parent", { op: "field", name: "ref" }]],
+          children: [
+            {
+              rel: "Dep",
+              path: [{ op: "field", name: "dependsOn" }, { op: "eachElem" }],
+              cols: [{ op: "ctx", name: "parent" }, { op: "self" }],
+              optional: true,
+            },
+          ],
+          optional: true,
+        },
+      ],
+    });
+
+    const builtCdxSpec = shredSpec(
+      [
+        shredRule({
+          rel: "CdxMetaRoot",
+          path: [shredStep.field("metadata"), shredStep.field("component")],
+          cols: [
+            shredExpr.coalesce([
+              shredExpr.field("bom-ref"),
+              shredExpr.field("purl"),
+              shredExpr.field("name"),
+            ]),
+          ],
+          optional: true,
+        }),
+        shredRule({
+          path: [shredStep.field("components"), shredStep.eachElem()],
+          bind: [
+            [
+              "pkg",
+              shredExpr.coalesce([
+                shredExpr.field("bom-ref"),
+                shredExpr.field("purl"),
+                shredExpr.field("name"),
+              ]),
+            ],
+          ],
+          children: [
+            shredRule({
+              rel: "CdxRawLicense",
+              path: [shredStep.field("licenses"), shredStep.eachElem()],
+              cols: [
+                shredExpr.ctx("pkg"),
+                shredExpr.coalesce([
+                  shredExpr.field("expression"),
+                  shredExpr.path(["license", "id"]),
+                  shredExpr.path(["license", "name"]),
+                  shredExpr.constVal("UNKNOWN"),
+                ]),
+              ],
+              optional: true,
+            }),
+          ],
+          optional: true,
+        }),
+        shredRule({
+          path: [shredStep.field("dependencies"), shredStep.eachElem()],
+          bind: [["parent", shredExpr.field("ref")]],
+          children: [
+            shredRule({
+              rel: "Dep",
+              path: [shredStep.field("dependsOn"), shredStep.eachElem()],
+              cols: [shredExpr.ctx("parent"), shredExpr.self()],
+              optional: true,
+            }),
+          ],
+          optional: true,
+        }),
+      ],
+      64,
+    );
+    assert.deepEqual(builtCdxSpec, JSON.parse(CYCLONEDX_SHRED_SPEC_JSON));
+
+    const cdxBom = {
+      bomFormat: "CycloneDX",
+      specVersion: "1.5",
+      metadata: {
+        component: { "bom-ref": "pkg:npm/acme-svc@1.0.0", name: "acme-svc" },
+      },
+      components: [
+        {
+          "bom-ref": "pkg:npm/acme-svc@1.0.0",
+          name: "acme-svc",
+          licenses: [{ license: { id: "Apache-2.0" } }],
+        },
+        {
+          "bom-ref": "pkg:npm/xml-core@3.1.0",
+          name: "xml-core",
+          licenses: [{ expression: "MIT OR GPL-3.0-only" }],
+        },
+        {
+          "bom-ref": "pkg:npm/strict-gpl@0.9.0",
+          name: "strict-gpl",
+          licenses: [{ license: { id: "GPL-3.0-only" } }],
+        },
+      ],
+      dependencies: [
+        { ref: "pkg:npm/acme-svc@1.0.0", dependsOn: ["pkg:npm/xml-core@3.1.0"] },
+        { ref: "pkg:npm/xml-core@3.1.0", dependsOn: ["pkg:npm/strict-gpl@0.9.0"] },
+      ],
+    };
+
+    const e = b.createEngine();
+    try {
+      e.loadProgram(`
+        rel CdxMetaRoot(r: Str).
+        rel CdxRawLicense(p: Str, l: Str).
+        rel Dep(a: Str, b: Str).
+        rel Msg(k: Str, v: Str).
+        rel Box(k: Str, v: Any).
+      `);
+      // Both raw canonical JSON string and builder output produce identical 6 shredded facts
+      assert.equal(e.loadJsonShred(JSON.stringify(cdxBom), CYCLONEDX_SHRED_SPEC_JSON), 6);
+      e.run();
+      const rawRoots = e.query("CdxMetaRoot");
+      const rawLics = e.query("CdxRawLicense");
+      const rawDeps = e.query("Dep");
+      assert.deepEqual(rawRoots, [{ r: "pkg:npm/acme-svc@1.0.0" }]);
+      assert.deepEqual(rawLics, [
+        { p: "pkg:npm/acme-svc@1.0.0", l: "Apache-2.0" },
+        { p: "pkg:npm/strict-gpl@0.9.0", l: "GPL-3.0-only" },
+        { p: "pkg:npm/xml-core@3.1.0", l: "MIT OR GPL-3.0-only" },
+      ]);
+      assert.deepEqual(rawDeps, [
+        { a: "pkg:npm/acme-svc@1.0.0", b: "pkg:npm/xml-core@3.1.0" },
+        { a: "pkg:npm/xml-core@3.1.0", b: "pkg:npm/strict-gpl@0.9.0" },
+      ]);
+
+      // Verify builder output executes identically on a fresh engine fork
+      e.withFork((e2) => {
+        e2.reset();
+        e2.loadProgram(`
+          rel CdxMetaRoot(r: Str).
+          rel CdxRawLicense(p: Str, l: Str).
+          rel Dep(a: Str, b: Str).
+        `);
+        assert.equal(e2.loadJsonShred(cdxBom, builtCdxSpec), 6);
+        e2.run();
+        assert.deepEqual(e2.query("CdxMetaRoot"), rawRoots);
+        assert.deepEqual(e2.query("CdxRawLicense"), rawLics);
+        assert.deepEqual(e2.query("Dep"), rawDeps);
+      });
+
+      // Canonical AsString-encoded `$interval` bounds in ShredExpr(const) round-trip identically
+      // with datalog/ and latticelog-mcp (high-precision Int64 > 2^53-1)
+      assert.equal(
+        e.loadJsonShred(
+          {},
+          shredSpec([
+            shredRule({
+              rel: "Box",
+              cols: [
+                shredExpr.constVal("iv_hi"),
+                shredExpr.constVal({
+                  $interval: { lo: "9007199254740993", hi: null },
+                }),
+              ],
+            }),
+          ]),
+        ),
+        1,
+      );
+      e.run();
+      const ivRows = e.query("Box");
+      assert.equal(ivRows.length, 1);
+      assert.equal(isIntervalValue(ivRows[0].v), true);
+      assert.equal(ivRows[0].v.lo, 9007199254740993n);
+      assert.equal(ivRows[0].v.hi, null);
+
+      // 2. Strict canonical ShredSpec v1 validation: reject explicit nulls, unknown keys & legacy MCP aliases
+      for (const badSpec of [
+        { rules: [], maxDepth: null },
+        { rules: [], maxDepth: 0 },
+        { rules: [], maxDepth: -1 },
+        { rules: [], maxDepth: 1.5 },
+        { rules: [], max_depth: 64 },
+        { rules: [], unknownField: true },
+        [{ rel: "Msg", cols: [{ op: "const", value: "a" }, { op: "const", value: "b" }] }],
+        { rules: [{ rel: null }] },
+        { rules: [{ path: null }] },
+        { rules: [{ cols: null }] },
+        { rules: [{ bind: null }] },
+        { rules: [{ optional: null }] },
+        { rules: [{ children: null }] },
+        { rules: [{ rel: "Msg", extra: 1 }] },
+        { rules: [{ path: [{ kind: "each_elem" }] }] },
+        { rules: [{ path: [{ field: "components" }] }] },
+        { rules: [{ bind: { pkg: { op: "self" } } }] },
+        { rules: [{ rel: "Msg", cols: [{ op: "selfVal" }, { op: "const", value: "b" }] }] },
+      ]) {
+        assertDatalogError(
+          () => e.loadJsonShred({}, badSpec),
+          "E013",
+          "InvalidJson",
+        );
+      }
+      // maxDepth & index overflow > INT32_MAX (both <= 2^53-1 and >= 2^53) -> E014
+      for (const overflowVal of [2_147_483_648, 9_007_199_254_740_992]) {
+        assertDatalogError(
+          () => e.loadJsonShred({}, { rules: [], maxDepth: overflowVal }),
+          "E014",
+          "JsonPrecisionError",
+        );
+        assertDatalogError(
+          () =>
+            e.loadJsonShred({}, {
+              rules: [{ path: [{ op: "index", index: overflowVal }] }],
+            }),
+          "E014",
+          "JsonPrecisionError",
+        );
+      }
+
+      // 3. Harmonized exact depth & node boundaries with datalog/json_shred.mbt:
+      //    Rule nesting depth 64 (65 levels) MUST PASS; depth 65 MUST FAIL with E017
+      const makeNestedRule = (depth, leafCols = [shredExpr.constVal("k"), shredExpr.constVal("v")]) => {
+        let cur = { rel: "Msg", cols: leafCols };
+        for (let i = 0; i < depth; i += 1) {
+          cur = { children: [cur] };
+        }
+        return cur;
+      };
+      const makeNestedCoalesce = (depth) => {
+        let cur = { op: "const", value: "ok" };
+        for (let i = 0; i < depth; i += 1) {
+          cur = { op: "coalesce", exprs: [cur] };
+        }
+        return cur;
+      };
+
+      assert.equal(e.loadJsonShred({}, { rules: [makeNestedRule(64)] }), 1);
+      // Combined depth-64 ShredRule + depth-64 Coalesce (~262 JSON levels) MUST PASS
+      assert.equal(
+        e.loadJsonShred({}, {
+          rules: [makeNestedRule(64, [shredExpr.constVal("comb"), makeNestedCoalesce(64)])],
+        }),
+        1,
+      );
+      const ruleDepthErr = assertDatalogError(
+        () => e.loadJsonShred({}, { rules: [makeNestedRule(65)] }),
+        "E017",
+        "ResourceLimitExceeded",
+      );
+      assert.match(ruleDepthErr.message, /ShredRule nesting exceeds depth limit/);
+
+      //    Coalesce nesting depth 64 MUST PASS; depth 65 MUST FAIL with E017 from shred_codec
+      assert.equal(
+        e.loadJsonShred({}, {
+          rules: [{ rel: "Msg", cols: [shredExpr.constVal("c"), makeNestedCoalesce(64)] }],
+        }),
+        1,
+      );
+      const coalDepthErr = assertDatalogError(
+        () =>
+          e.loadJsonShred({}, {
+            rules: [{ rel: "Msg", cols: [shredExpr.constVal("c"), makeNestedCoalesce(65)] }],
+          }),
+        "E017",
+        "ResourceLimitExceeded",
+      );
+      assert.match(coalDepthErr.message, /ShredExpr coalesce nesting exceeds depth limit/);
+
+      //    Per-expression node cap: 4095 leaves (4096 total nodes) PASSES; 4096 leaves (4097 nodes) FAILS E017
+      const maxValidCoalesce = {
+        op: "coalesce",
+        exprs: Array.from({ length: 4095 }, () => ({ op: "const", value: "x" })),
+      };
+      assert.equal(
+        e.loadJsonShred({}, {
+          rules: [{ rel: "Msg", cols: [shredExpr.constVal("h_ok"), maxValidCoalesce] }],
+        }),
+        1,
+      );
+      const hugeCoalesce = {
+        op: "coalesce",
+        exprs: Array.from({ length: 4096 }, () => ({ op: "const", value: "x" })),
+      };
+      const exprNodesErr = assertDatalogError(
+        () =>
+          e.loadJsonShred({}, {
+            rules: [{ rel: "Msg", cols: [shredExpr.constVal("h"), hugeCoalesce] }],
+          }),
+        "E017",
+        "ResourceLimitExceeded",
+      );
+      assert.match(exprNodesErr.message, /ShredExpr node count exceeds limit/);
+
+      //    Rule count cap: 4096 rules PASSES; 4097 rules FAILS E017
+      const rules4096 = Array.from({ length: 4096 }, () => ({ optional: true }));
+      assert.equal(e.loadJsonShred({}, { rules: rules4096 }), 0);
+      assertDatalogError(
+        () => e.loadJsonShred({}, { rules: [...rules4096, { optional: true }] }),
+        "E017",
+        "ResourceLimitExceeded",
+      );
+
+      // 4. Strict JS/TS builders (`shredStep`, `shredExpr`, `shredRule`, `shredSpec`) validate deeply & clone
+      assertDatalogError(() => shredStep.index(-1), "E013", "InvalidJson");
+      assertDatalogError(() => shredStep.index(1.5), "E013", "InvalidJson");
+      assertDatalogError(() => shredStep.index(2_147_483_648), "E014", "JsonPrecisionError");
+      assertDatalogError(() => shredStep.index(9_007_199_254_740_992), "E014", "JsonPrecisionError");
+      // -0 canonicalized to +0
+      const zeroIdxStep = shredStep.index(-0);
+      assert.equal(Object.is(zeroIdxStep.index, 0), true);
+
+      // constVal strictness
+      assertDatalogError(() => shredExpr.constVal(undefined), "E013", "InvalidJson");
+      assertDatalogError(() => shredExpr.constVal(null), "E013", "InvalidJson");
+      assertDatalogError(() => shredExpr.constVal(Number.NaN), "E012", "FloatNonFinite");
+      assertDatalogError(() => shredExpr.constVal(Number.POSITIVE_INFINITY), "E012", "FloatNonFinite");
+      assertDatalogError(() => shredExpr.constVal(1n << 100n), "E014", "JsonPrecisionError");
+      assertDatalogError(() => shredExpr.constVal({ arbitrary: 1 }), "E013", "InvalidJson");
+      assertDatalogError(() => shredExpr.coalesce([]), "E015", "DecodeError");
+      assertDatalogError(() => shredExpr.coalesce([{ op: "coalesce", exprs: [] }]), "E015", "DecodeError");
+
+      // Deep nested invalid inputs & cycles rejected at build time
+      assertDatalogError(() => shredSpec([], 0), "E013", "InvalidJson");
+      assertDatalogError(() => shredSpec([], -5), "E013", "InvalidJson");
+      assertDatalogError(() => shredSpec([], 2_147_483_648), "E014", "JsonPrecisionError");
+      assertDatalogError(() => shredRule({ rel: "Msg", unknownKey: 1 }), "E013", "InvalidJson");
+      assertDatalogError(() => shredRule({ rel: null }), "E013", "InvalidJson");
+      assertDatalogError(() => shredSpec([{ rel: null, bogus: 123 }]), "E013", "InvalidJson");
+      assertDatalogError(() => shredRule({ children: [{ rel: null, unknown: 1 }] }), "E013", "InvalidJson");
+      assertDatalogError(() => shredRule({ path: [{ kind: "each_elem", index: -5 }] }), "E013", "InvalidJson");
+      assertDatalogError(() => shredRule({ bind: [["k", { op: "bogus" }]] }), "E013", "InvalidJson");
+      assertDatalogError(() => shredSpec([makeNestedRule(65)]), "E017", "ResourceLimitExceeded");
+      const cyclicRule = { children: [] };
+      cyclicRule.children.push(cyclicRule);
+      assertDatalogError(() => shredRule(cyclicRule), "E017", "ResourceLimitExceeded");
+
+      // Prototype pollution & non-enumerable property isolation
+      const nonEnumRule = {};
+      Object.defineProperty(nonEnumRule, "rel", { value: "Msg", enumerable: false });
+      assert.deepEqual(shredRule(nonEnumRule), {});
+      Object.prototype.optional = true;
+      Object.prototype.rel = "InjectedRel";
+      try {
+        assert.deepEqual(shredRule({}), {});
+      } finally {
+        delete Object.prototype.optional;
+        delete Object.prototype.rel;
+      }
+
+      // Deep defensive cloning: mutating caller-owned nested objects never mutates built spec/rule
+      const stepObj = { op: "field", name: "orig" };
+      const pairExpr = { op: "field", name: "k" };
+      const ruleObj = {
+        rel: "Msg",
+        path: [stepObj],
+        bind: [["b", pairExpr]],
+        cols: [shredExpr.constVal(["a"]), shredExpr.constVal("b")],
+      };
+      const mutableRules = [ruleObj];
+      const specImmutable = shredSpec(mutableRules, 32);
+      stepObj.name = "mutated";
+      pairExpr.name = "mutated";
+      ruleObj.rel = "Mutated";
+      ruleObj.cols[0].value.push("evil");
+      mutableRules.push(shredRule({ rel: "Msg" }));
+      assert.equal(specImmutable.rules.length, 1);
+      assert.equal(specImmutable.maxDepth, 32);
+      assert.equal(specImmutable.rules[0].rel, "Msg");
+      assert.equal(specImmutable.rules[0].path[0].name, "orig");
+      assert.equal(specImmutable.rules[0].bind[0][1].name, "k");
+      assert.deepEqual(specImmutable.rules[0].cols[0].value, ["a"]);
+    } finally {
+      e.dispose();
+    }
+  });
 }
 
 test("dual-backend parity: queried Set and Any integer-valued Float(1.0) fed verbatim into explain() & retractKey()", () => {
