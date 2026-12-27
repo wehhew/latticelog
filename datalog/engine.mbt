@@ -551,8 +551,18 @@ fn snap_key_slice(row : ArrayView[ValId], klen : Int32) -> FixedArray[ValId] {
 }
 
 ///|
+let empty_proof_ids : FixedArray[Int32] = []
+
+///|
+let empty_agg_proofs : FixedArray[AggProofSummary] = []
+
+///|
 fn snap_key_fixed(row : FixedArray[ValId], klen : Int32) -> FixedArray[ValId] {
-  FixedArray::makei(klen, i => row.unsafe_get(i))
+  let out = FixedArray::make(klen, val_bottom)
+  for i = 0; i < klen; i = i + 1 {
+    out.unsafe_set(i, row.unsafe_get(i))
+  }
+  out
 }
 
 ///|
@@ -715,69 +725,84 @@ fn Engine::alloc_rule_derivation_unchecked(
   } else {
     None
   }
-  let premises = FixedArray::makei(rule.pos_count, i => {
-    let ptbl = self.tables[rule.pos_rel_ids.unsafe_get(i)]
-    ptbl.proofs.get(ctx.matched_tids.unsafe_get(i))
-  })
-  let negations = FixedArray::makei(rule.neg_specs.length(), i => {
-    let ns = rule.neg_specs.unsafe_get(i)
-    let ntbl = self.tables[ns.rel_id]
-    let key_pattern = FixedArray::makei(ns.key_pat_regs.length(), c => {
-      let r = ns.key_pat_regs.unsafe_get(c)
-      if r >= 0 {
-        Some(regs.unsafe_get(r))
+  let npos = rule.pos_count
+  let premises = if npos == 0 {
+    empty_proof_ids
+  } else {
+    let arr = FixedArray::make(npos, -1)
+    for i = 0; i < npos; i = i + 1 {
+      let ptbl = self.tables[rule.pos_rel_ids.unsafe_get(i)]
+      arr.unsafe_set(i, ptbl.proofs.get(ctx.matched_tids.unsafe_get(i)))
+    }
+    arr
+  }
+  let negations = if rule.neg_specs.length() == 0 {
+    empty_proof_ids
+  } else {
+    FixedArray::makei(rule.neg_specs.length(), i => {
+      let ns = rule.neg_specs.unsafe_get(i)
+      let ntbl = self.tables[ns.rel_id]
+      let key_pattern = FixedArray::makei(ns.key_pat_regs.length(), c => {
+        let r = ns.key_pat_regs.unsafe_get(c)
+        if r >= 0 {
+          Some(regs.unsafe_get(r))
+        } else {
+          None
+        }
+      })
+      let val_pattern : ValId? = if ns.val_pat_reg >= 0 {
+        Some(regs.unsafe_get(ns.val_pat_reg))
       } else {
         None
       }
-    })
-    let val_pattern : ValId? = if ns.val_pat_reg >= 0 {
-      Some(regs.unsafe_get(ns.val_pat_reg))
-    } else {
-      None
-    }
-    let reason : NegReason = if !ns.is_lat || !ns.all_keys_bound {
-      AbsentInStratum
-    } else {
-      let tid = ntbl.pk_lookup_regs(regs, ns.key_pat_regs)
-      if tid < 0 {
-        BottomValue
+      let reason : NegReason = if !ns.is_lat || !ns.all_keys_bound {
+        AbsentInStratum
       } else {
-        let actual = ntbl.cols.unsafe_get(ntbl.key_arity).get(tid)
-        let expected = match val_pattern {
-          Some(v) => v
-          None =>
-            abort(
-              "internal invariant violated: NegAtom matched lat row without val pattern",
-            )
+        let tid = ntbl.pk_lookup_regs(regs, ns.key_pat_regs)
+        if tid < 0 {
+          BottomValue
+        } else {
+          let actual = ntbl.cols.unsafe_get(ntbl.key_arity).get(tid)
+          let expected = match val_pattern {
+            Some(v) => v
+            None =>
+              abort(
+                "internal invariant violated: NegAtom matched lat row without val pattern",
+              )
+          }
+          ValueMismatch(expected~, actual~)
         }
-        ValueMismatch(expected~, actual~)
       }
-    }
-    let neg_ep = self.strata[ns.stratum].last_seen_epoch
-    self.proofs.alloc_unchecked(
-      NegatedAbsence(
-        rel_id=ns.rel_id,
-        key_pattern~,
-        val_pattern~,
-        stratum=ns.stratum,
-        epoch=neg_ep,
-        reason~,
-      ),
-    )
-  })
-  let aggregates = FixedArray::makei(rule.agg_specs.length(), i => {
-    let aspec = rule.agg_specs.unsafe_get(i)
-    let group_key = FixedArray::makei(aspec.group_regs.length(), j => {
-      regs.unsafe_get(aspec.group_regs.unsafe_get(j))
+      let neg_ep = self.strata[ns.stratum].last_seen_epoch
+      self.proofs.alloc_unchecked(
+        NegatedAbsence(
+          rel_id=ns.rel_id,
+          key_pattern~,
+          val_pattern~,
+          stratum=ns.stratum,
+          epoch=neg_ep,
+          reason~,
+        ),
+      )
     })
-    {
-      op: aspec.op,
-      rel_id: aspec.rel_id,
-      group_key,
-      matched_count: ctx.agg_counts.unsafe_get(aspec.agg_idx),
-      result: regs.unsafe_get(aspec.dst_reg),
-    }
-  })
+  }
+  let aggregates = if rule.agg_specs.length() == 0 {
+    empty_agg_proofs
+  } else {
+    FixedArray::makei(rule.agg_specs.length(), i => {
+      let aspec = rule.agg_specs.unsafe_get(i)
+      let group_key = FixedArray::makei(aspec.group_regs.length(), j => {
+        regs.unsafe_get(aspec.group_regs.unsafe_get(j))
+      })
+      {
+        op: aspec.op,
+        rel_id: aspec.rel_id,
+        group_key,
+        matched_count: ctx.agg_counts.unsafe_get(aspec.agg_idx),
+        result: regs.unsafe_get(aspec.dst_reg),
+      }
+    })
+  }
   self.proofs.alloc_unchecked(
     RuleDerivation(
       rule_id=rule.rule_id,
@@ -789,6 +814,55 @@ fn Engine::alloc_rule_derivation_unchecked(
       aggregates~,
     ),
   )
+}
+
+///|
+/// Reuses an uncommitted `StagedTable` slot's `RuleDerivation` in place when a
+/// dominating lattice derivation (`merged == cand`) arrives in the same round
+/// with no negations/aggregates. Preserves strict `child_id < parent_id` order
+/// because all premises belong to committed tables from earlier rounds.
+fn Engine::try_overwrite_staged_derivation(
+  self : Engine,
+  prev_pid : Int32,
+  head_rel_id : Int32,
+  cand : ValId,
+  ctx : EvalCtx,
+) -> Bool {
+  let rule = ctx.rule
+  if prev_pid < 0 || rule.neg_specs.length() > 0 || rule.agg_specs.length() > 0 {
+    return false
+  }
+  match self.proofs.nodes[prev_pid] {
+    RuleDerivation(head_key~, premises~, negations~, ..) if negations.length() ==
+      0 => {
+      let npos = rule.pos_count
+      let new_premises = if npos == 0 {
+        empty_proof_ids
+      } else {
+        let arr = if premises.length() == npos {
+          premises
+        } else {
+          FixedArray::make(npos, -1)
+        }
+        for i = 0; i < npos; i = i + 1 {
+          let ptbl = self.tables[rule.pos_rel_ids.unsafe_get(i)]
+          arr.unsafe_set(i, ptbl.proofs.get(ctx.matched_tids.unsafe_get(i)))
+        }
+        arr
+      }
+      self.proofs.nodes[prev_pid] = RuleDerivation(
+        rule_id=rule.rule_id,
+        head_rel_id~,
+        head_key~,
+        head_val=Some(cand),
+        premises=new_premises,
+        negations=empty_proof_ids,
+        aggregates=empty_agg_proofs,
+      )
+      true
+    }
+    _ => false
+  }
 }
 
 ///|

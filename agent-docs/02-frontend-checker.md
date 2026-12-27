@@ -72,7 +72,7 @@ Covers DSL lexing, parsing, checked arithmetic helpers, built-in signature regis
 
 - **Built-in registry synchronization**: every built-in function in `datalog/builtins.mbt` (`all_builtin_fn_names()`) MUST exist in:
   1. `datalog/e006.mbt` (exact `ValTone` transfer rule),
-  2. `datalog/eval.mbt` (`eval_builtin_or_custom_call`),
+  2. `datalog/eval.mbt` (`eval_builtin0`–`eval_builtin3`, `eval_custom_call`),
   3. `datalog/oracle_wbtest.mbt` (`RefOracle` evaluator),
   4. `editors/vscode/syntaxes/latticelog.tmLanguage.json` (sorted longest-first; verified by `tests/test_vscode_grammar.py`).
 - **Skip & fallibility parity**: any new `Skip`-producing builtin MUST be added to `expr_can_skip` (`builtins.mbt`), `e006.mbt`, and `plan.mbt` (`plan_expr_can_error` / `compiled_expr_can_error`).

@@ -160,6 +160,7 @@ priv struct DedupSet {
   mut pc_starts : FixedArray[Int32]
   mut pc_lens : FixedArray[Int32]
   pc_vals : Array[ValId]
+  pc_tids : Array[Int32]
 }
 
 ///|
@@ -194,6 +195,7 @@ fn new_dedup_set(width : Int32, max_index_entries : Int32) -> DedupSet {
     pc_starts: [],
     pc_lens: [],
     pc_vals: [],
+    pc_tids: [],
   }
 }
 
@@ -216,6 +218,7 @@ fn DedupSet::reset_generation(self : DedupSet) -> Unit {
   self.hits = 0
   self.saturated = false
   self.pc_vals.clear()
+  self.pc_tids.clear()
 }
 
 ///|

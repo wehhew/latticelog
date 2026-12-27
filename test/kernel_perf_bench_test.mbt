@@ -102,3 +102,284 @@ test "BK_iv_interval_arith_loop" (b : @bench.T) {
     }
   })
 }
+
+///|
+fn build_bk1_int_engine(prefilter : Bool) -> @latticelog.Engine {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+    ),
+  )
+  let prog = if prefilter {
+    (
+      #|rel A(id: Int, s: Int).
+      #|rel B(id: Int, y: Int).
+      #|rel C(y: Int, z: Int).
+      #|rel AHot(id: Int, s: Int).
+      #|rel Out(id: Int, z: Int).
+      #|AHot(id, s) :- A(id, s), s >= 9990.
+      #|Out(id, z) :- AHot(id, _), B(id, y), C(y, z).
+    )
+  } else {
+    (
+      #|rel A(id: Int, s: Int).
+      #|rel B(id: Int, y: Int).
+      #|rel C(y: Int, z: Int).
+      #|rel Out(id: Int, z: Int).
+      #|Out(id, z) :- A(id, s), B(id, y), C(y, z), s >= 9990.
+    )
+  }
+  try {
+    eng.load_program(prog)
+    for i = 0; i < 2000; i = i + 1 {
+      let s = if i % 200 == 0 { 9990 + i / 200 } else { (i * 37) % 9000 }
+      ignore(eng.add_fact("A", [Int(i.to_int64()), Int(s.to_int64())]))
+      for k = 0; k < 25; k = k + 1 {
+        let y = (i * 7 + k) % 400
+        ignore(eng.add_fact("B", [Int(i.to_int64()), Int(y.to_int64())]))
+      }
+    }
+    for y = 0; y < 400; y = y + 1 {
+      ignore(eng.add_fact("C", [Int(y.to_int64()), Int((y * 3).to_int64())]))
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  eng
+}
+
+///|
+test "BK1a_filter_int_inline" (b : @bench.T) {
+  let eng = build_bk1_int_engine(false)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK1b_filter_int_prefiltered" (b : @bench.T) {
+  let eng = build_bk1_int_engine(true)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+fn build_bk1_str_engine(prefilter : Bool) -> @latticelog.Engine {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+    ),
+  )
+  let prog = if prefilter {
+    (
+      #|rel A(id: Int, tag: Str).
+      #|rel B(id: Int, y: Int).
+      #|rel C(y: Int, z: Int).
+      #|rel AHot(id: Int).
+      #|rel Out(id: Int, z: Int).
+      #|AHot(id) :- A(id, tag), str_starts_with(tag, "crit_").
+      #|Out(id, z) :- AHot(id), B(id, y), C(y, z).
+    )
+  } else {
+    (
+      #|rel A(id: Int, tag: Str).
+      #|rel B(id: Int, y: Int).
+      #|rel C(y: Int, z: Int).
+      #|rel Out(id: Int, z: Int).
+      #|Out(id, z) :- A(id, tag), B(id, y), C(y, z), str_starts_with(tag, "crit_").
+    )
+  }
+  try {
+    eng.load_program(prog)
+    for i = 0; i < 2000; i = i + 1 {
+      let tag = if i % 200 == 0 { "crit_\{i}" } else { "norm_\{i}" }
+      ignore(eng.add_fact("A", [Int(i.to_int64()), Str(tag)]))
+      for k = 0; k < 25; k = k + 1 {
+        let y = (i * 7 + k) % 400
+        ignore(eng.add_fact("B", [Int(i.to_int64()), Int(y.to_int64())]))
+      }
+    }
+    for y = 0; y < 400; y = y + 1 {
+      ignore(eng.add_fact("C", [Int(y.to_int64()), Int((y * 3).to_int64())]))
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  eng
+}
+
+///|
+test "BK1c_filter_str_inline" (b : @bench.T) {
+  let eng = build_bk1_str_engine(false)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK1d_filter_str_prefiltered" (b : @bench.T) {
+  let eng = build_bk1_str_engine(true)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+fn build_bk1_set_engine(prefilter : Bool) -> @latticelog.Engine {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+    ),
+  )
+  let prog = if prefilter {
+    (
+      #|rel A(id: Int, tag: Str).
+      #|rel Watch(ws: Set).
+      #|rel B(id: Int, y: Int).
+      #|rel C(y: Int, z: Int).
+      #|rel AHot(id: Int).
+      #|rel Out(id: Int, z: Int).
+      #|Watch(set["t0", "t200", "t400", "t600", "t800", "t1000", "t1200", "t1400", "t1600", "t1800"]).
+      #|AHot(id) :- Watch(ws), A(id, tag), tag in ws.
+      #|Out(id, z) :- AHot(id), B(id, y), C(y, z).
+    )
+  } else {
+    (
+      #|rel A(id: Int, tag: Str).
+      #|rel Watch(ws: Set).
+      #|rel B(id: Int, y: Int).
+      #|rel C(y: Int, z: Int).
+      #|rel Out(id: Int, z: Int).
+      #|Watch(set["t0", "t200", "t400", "t600", "t800", "t1000", "t1200", "t1400", "t1600", "t1800"]).
+      #|Out(id, z) :- Watch(ws), A(id, tag), B(id, y), C(y, z), tag in ws.
+    )
+  }
+  try {
+    eng.load_program(prog)
+    for i = 0; i < 2000; i = i + 1 {
+      ignore(eng.add_fact("A", [Int(i.to_int64()), Str("t\{i}")]))
+      for k = 0; k < 25; k = k + 1 {
+        let y = (i * 7 + k) % 400
+        ignore(eng.add_fact("B", [Int(i.to_int64()), Int(y.to_int64())]))
+      }
+    }
+    for y = 0; y < 400; y = y + 1 {
+      ignore(eng.add_fact("C", [Int(y.to_int64()), Int((y * 3).to_int64())]))
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  eng
+}
+
+///|
+test "BK1e_filter_set_inline" (b : @bench.T) {
+  let eng = build_bk1_set_engine(false)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK1f_filter_set_prefiltered" (b : @bench.T) {
+  let eng = build_bk1_set_engine(true)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+fn build_bk2_hub_engine(prov : Bool) -> @latticelog.Engine {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=prov,
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+      max_proof_nodes=1_000_000,
+    ),
+  )
+  try {
+    eng.load_program(
+      (
+        #|rel A(x: Int, m: Int).
+        #|rel B(m: Int, y: Int).
+        #|rel C(y: Int, z: Int, w: Int).
+        #|lat Best(x: Int, z: Int; w: Min<Int>).
+        #|Best(x, z; w) :- A(x, m), B(m, y), C(y, z, w).
+      ),
+    )
+    for x = 0; x < 50; x = x + 1 {
+      for m = 0; m < 100; m = m + 1 {
+        ignore(eng.add_fact("A", [Int(x.to_int64()), Int(m.to_int64())]))
+      }
+    }
+    for m = 0; m < 100; m = m + 1 {
+      for y = 0; y < 20; y = y + 1 {
+        ignore(eng.add_fact("B", [Int(m.to_int64()), Int(y.to_int64())]))
+      }
+    }
+    for y = 0; y < 20; y = y + 1 {
+      for z = 0; z < 50; z = z + 1 {
+        ignore(
+          eng.add_fact("C", [
+            Int(y.to_int64()),
+            Int(z.to_int64()),
+            Int((y + z).to_int64()),
+          ]),
+        )
+      }
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  eng
+}
+
+///|
+test "BK2c_hub_prov_false" (b : @bench.T) {
+  let eng = build_bk2_hub_engine(false)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK2d_hub_prov_true" (b : @bench.T) {
+  let eng = build_bk2_hub_engine(true)
+  b.bench(count=3U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
