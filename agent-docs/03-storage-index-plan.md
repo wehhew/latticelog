@@ -23,7 +23,7 @@ Covers the unboxed 32-bit value arena, columnar paged tables, Min/Max Zone Maps,
 | Tag | Constant | Backing Pool / Representation |
 | :---: | :--- | :--- |
 | `0` | `TAG_INLINE_INT` | Signed 29-bit inline `Int64` in `[-2^28, 2^28 - 1]` (`0` cells). |
-| `1` | `TAG_SPECIAL` | Sentinels `val_false`, `val_true`, `val_bottom`, `val_top`, `val_interval_empty` (`0` cells). |
+| `1` | `TAG_SPECIAL` | Sentinels `val_false`, `val_true`, `val_bottom` (internal), `val_top`, `val_interval_empty`, `val_skip` (internal `Skip`, never persisted) (`0` cells). |
 | `2` | `TAG_STR` | `strings` pool (UTF-16 dedup; tracks `string_bytes`). |
 | `3` | `TAG_BIG_INT` | `int64s` pool for integers outside inline 29-bit range. |
 | `4` | `TAG_FLOAT` | `floats` + `float_bits` pool (`-0.0 -> +0.0`, finite only). |

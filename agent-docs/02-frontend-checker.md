@@ -10,7 +10,7 @@ Covers DSL lexing, parsing, checked arithmetic helpers, built-in signature regis
 | `datalog/ast.mbt` | 0 | Public schema enums (`ColType`, `LatticeKind`, `AggOp`) and private AST nodes (`ProgramAst`, `RuleStmt`, `BodyItem`, `Expr`, `Pattern`). |
 | `datalog/config.mbt` | 0 | `EngineConfig` (6 Wasm32 budgets + `widen_delay`, `enable_provenance`, `narrow_iterations`, `widen_thresholds`), `RunStats`, `LatticeOps`. |
 | `datalog/arith.mbt` | 1 | Fixed-seed 32-bit hashing (`HASH_SEED`, `mix_u32`, `finalize_hash`, `hash_str_utf16`), checked `Int64`/`Double` math, `Interval` bound math, `parse_int64_ascii`. |
-| `datalog/builtins.mbt` | 1 | `BuiltinSig`, `lookup_builtin_sig`, `lookup_builtin_arity`, `lookup_builtin_fixed_ret`, `all_builtin_fn_names()`, `expr_can_skip()`. |
+| `datalog/builtins.mbt` | 1 | `BuiltinOp`, `BuiltinSig`, `lookup_builtin_op`, `builtin_op_name`, `builtin_op_sig`, `builtin_op_arity`, `builtin_op_fixed_ret`, `lookup_builtin_arity`, `all_builtin_fn_names()`, `expr_can_skip()`. |
 | `datalog/lexer.mbt` | 2 | UTF-16-aware `Lexer` / `Token` scanner tracking offsets, 1-based line & codepoint columns, and `MinIntMagnitude`. |
 | `datalog/check_types.mbt` | 2 | Public `RelSchema`, `StratumPlan`, `PlanSummary`; private `CheckEnv`, `ExprType`, `ValTone`, `CheckedProgram`, `unify_expr_type`, `check_expr_type`, `check_lattice_val_expr_type`, `resolve_rule_body_calls`. |
 | `datalog/parser.mbt` | 3 | Depth-guarded recursive-descent + closure-free Pratt expression parser (`MAX_PARSE_DEPTH = 256`, `Parser::parse_binop_h`). |
