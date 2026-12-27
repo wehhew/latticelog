@@ -21,6 +21,7 @@ import type {
   QueryOptions,
   RunStats,
   ShredSpec,
+  ValidateProgramOptions,
 } from "./types.js";
 import { decodeTaggedValue, serializeDatalogJson } from "./values.js";
 
@@ -66,9 +67,9 @@ export function registerDefaultBridge(bridge: BridgeAdapter): void {
 function getDefaultBridge(): BridgeAdapter {
   if (defaultBridge === null) {
     throw makeBridgeValidationError(
-      "E_DISPOSED",
-      "EngineDisposed",
-      "No default JS bridge registered; import Engine from '@latticelog/core' or instantiate via '@latticelog/core/wasm'",
+      "E_WASM_INIT_REQUIRED",
+      "WasmInitRequired",
+      "No default JS bridge registered; import Engine from '@latticelog/core' or initialize asynchronously via createWasmEngine() / loadWasmRuntime() from '@latticelog/core/wasm'",
     );
   }
   return defaultBridge;
@@ -110,6 +111,19 @@ export function validateProgramWithBridge(
 ): PlanSummary {
   const env = parseEnvelope<{ plan: PlanSummary }>(
     bridge.validateProgram(assertStringArg(src, "src")),
+  );
+  return env.plan;
+}
+
+export function validateProgramWithOptionsBridge(
+  bridge: BridgeAdapter,
+  src: string,
+  options?: ValidateProgramOptions,
+): PlanSummary {
+  const optionsJson =
+    options === undefined ? "" : serializeDatalogJson(options);
+  const env = parseEnvelope<{ plan: PlanSummary }>(
+    bridge.validateProgramWith(assertStringArg(src, "src"), optionsJson),
   );
   return env.plan;
 }
@@ -340,13 +354,16 @@ export class Engine {
     return env.stats;
   }
 
-  /** Queries all live rows in `rel` sorted canonically. Defaults to lossless `'bigint'` encoding. */
-  query<Row extends Record<string, unknown> = Record<string, unknown>>(
-    rel: string,
-    options?: QueryOptions,
-  ): Row[] {
-    const h = this.#liveHandle();
-    const intEncoding = options?.intEncoding ?? "bigint";
+  #prepareQueryArgs(
+    options: QueryOptions | undefined,
+    defaultIntEncoding: IntEncoding,
+  ): {
+    bridgeEnc: "number" | "string" | "tagged";
+    colEncodingsJson: string;
+    decodedCols: Record<string, boolean>;
+    defaultTagged: boolean;
+  } {
+    const intEncoding = options?.intEncoding ?? defaultIntEncoding;
     const bridgeEnc = mapIntEncodingToBridge(intEncoding);
     let colEncodingsJson = "";
     const decodedCols: Record<string, boolean> = Object.create(null) as Record<
@@ -377,6 +394,17 @@ export class Engine {
       }
       colEncodingsJson = JSON.stringify(mapped);
     }
+    return { bridgeEnc, colEncodingsJson, decodedCols, defaultTagged };
+  }
+
+  /** Queries all live rows in `rel` sorted canonically. Defaults to lossless `'bigint'` encoding. */
+  query<Row extends Record<string, unknown> = Record<string, unknown>>(
+    rel: string,
+    options?: QueryOptions,
+  ): Row[] {
+    const h = this.#liveHandle();
+    const { bridgeEnc, colEncodingsJson, decodedCols, defaultTagged } =
+      this.#prepareQueryArgs(options, "bigint");
     const env = parseEnvelope<{ rows: Array<Record<string, unknown>> }>(
       this.#bridge.engineQuery(
         h,
@@ -405,6 +433,31 @@ export class Engine {
       }
     }
     return rows as Row[];
+  }
+
+  /**
+   * Queries all live rows in `rel` and returns the raw RFC 8259 JSON array string
+   * directly from the bridge, skipping `JSON.parse()` and JS value hydration.
+   * Defaults to lossless `'string'` integer encoding (matching core `Engine::query_json`).
+   */
+  queryJsonRaw(rel: string, options?: QueryOptions): string {
+    const h = this.#liveHandle();
+    const { bridgeEnc, colEncodingsJson } = this.#prepareQueryArgs(
+      options,
+      "string",
+    );
+    const raw = this.#bridge.engineQuery(
+      h,
+      assertStringArg(rel, "rel"),
+      bridgeEnc,
+      colEncodingsJson,
+    );
+    const okPrefix = '{"ok":true,"rows":';
+    if (raw.startsWith(okPrefix) && raw.endsWith("}")) {
+      return raw.slice(okPrefix.length, -1);
+    }
+    const env = parseEnvelope<{ rows: unknown }>(raw);
+    return JSON.stringify(env.rows);
   }
 
   /** Exports the Why-Provenance Proof DAG for `key` in `rel` (or `null` if absent). */

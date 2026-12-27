@@ -488,3 +488,159 @@ export function decodeTaggedValue(v: unknown, depth = 0): unknown {
   }
   return v;
 }
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return (
+    proto === null ||
+    proto === Object.prototype ||
+    Object.getPrototypeOf(proto) === null
+  );
+}
+
+function isOwnEnumerable(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.propertyIsEnumerable.call(obj, key);
+}
+
+function isValidRevivableIntervalBound(v: unknown): v is bigint | number | null {
+  if (v === null) return true;
+  if (typeof v === "bigint") {
+    return v >= INT64_MIN && v <= INT64_MAX;
+  }
+  if (typeof v === "number") {
+    return Number.isSafeInteger(v);
+  }
+  return false;
+}
+
+function reviveDatalogValueInner(raw: unknown, depth: number): unknown {
+  if (depth > MAX_SERIALIZE_DEPTH) {
+    throw makeBridgeValidationError(
+      "E017",
+      "ResourceLimitExceeded",
+      `reviveDatalogValue depth exceeds ${MAX_SERIALIZE_DEPTH}`,
+    );
+  }
+  if (raw === null || typeof raw !== "object") return raw;
+  if (
+    isFloatValue(raw) ||
+    isIntervalValue(raw) ||
+    isTopValue(raw) ||
+    isCustomValue(raw)
+  ) {
+    return raw;
+  }
+  if (isValSet(raw)) {
+    const elems: DatalogValue[] = new Array(raw.elements.length);
+    for (let i = 0; i < raw.elements.length; i += 1) {
+      elems[i] = reviveDatalogValueInner(
+        raw.elements[i],
+        depth + 1,
+      ) as DatalogValue;
+    }
+    return valSet(elems);
+  }
+  if (Array.isArray(raw)) {
+    const out = new Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) {
+      out[i] = reviveDatalogValueInner(raw[i], depth + 1);
+    }
+    return out;
+  }
+  if (!isPlainObject(raw)) {
+    return raw;
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  const kind = isOwnEnumerable(obj, "kind") ? obj.kind : undefined;
+
+  if (
+    kind === "float" &&
+    keys.length === 2 &&
+    isOwnEnumerable(obj, "value") &&
+    typeof obj.value === "number" &&
+    Number.isFinite(obj.value)
+  ) {
+    return float(obj.value);
+  }
+  if (
+    kind === "set" &&
+    isOwnEnumerable(obj, "elements") &&
+    Array.isArray(obj.elements) &&
+    ((keys.length === 3 &&
+      isOwnEnumerable(obj, "size") &&
+      obj.size === obj.elements.length) ||
+      keys.length === 2)
+  ) {
+    const elems: DatalogValue[] = new Array(obj.elements.length);
+    for (let i = 0; i < obj.elements.length; i += 1) {
+      elems[i] = reviveDatalogValueInner(
+        obj.elements[i],
+        depth + 1,
+      ) as DatalogValue;
+    }
+    return valSet(elems);
+  }
+  if (kind === "interval" && isOwnEnumerable(obj, "empty")) {
+    if (keys.length === 2 && obj.empty === true) {
+      return intervalEmpty();
+    }
+    if (
+      keys.length === 4 &&
+      obj.empty === false &&
+      isOwnEnumerable(obj, "lo") &&
+      isOwnEnumerable(obj, "hi") &&
+      isValidRevivableIntervalBound(obj.lo) &&
+      isValidRevivableIntervalBound(obj.hi)
+    ) {
+      return interval(obj.lo, obj.hi);
+    }
+  }
+  if (kind === "top" && keys.length === 1) {
+    return top();
+  }
+  if (
+    kind === "custom" &&
+    keys.length === 3 &&
+    isOwnEnumerable(obj, "tag") &&
+    isOwnEnumerable(obj, "payload") &&
+    typeof obj.tag === "number" &&
+    Number.isInteger(obj.tag) &&
+    obj.tag >= INT32_MIN &&
+    obj.tag <= INT32_MAX &&
+    typeof obj.payload === "string" &&
+    obj.payload.length % 2 === 0 &&
+    /^[0-9a-fA-F]*$/.test(obj.payload)
+  ) {
+    return custom(obj.tag, obj.payload);
+  }
+
+  const out: Record<string, unknown> =
+    Object.getPrototypeOf(raw) === null ? Object.create(null) : {};
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    Object.defineProperty(out, k, {
+      value: reviveDatalogValueInner(obj[k], depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+/**
+ * Recursively restores all 5 `@latticelog/core` `DatalogValue` symbol brands
+ * (`FloatValue`, `ValSet`, `IntervalValue`, `TopValue`, `CustomValue`) and
+ * `ValSet[Symbol.iterator]` after `structuredClone()` / Web Worker `postMessage()`.
+ *
+ * Works on individual values, nested `ValSet`s, arrays (including `rows.map(reviveDatalogValue)`),
+ * cross-realm plain objects, and queried row objects. Unrelated plain objects
+ * (e.g. `{ kind: "user", name: "alice" }`) are preserved without throwing.
+ */
+export function reviveDatalogValue<T = unknown>(raw: T): T {
+  return reviveDatalogValueInner(raw, 0) as T;
+}
+

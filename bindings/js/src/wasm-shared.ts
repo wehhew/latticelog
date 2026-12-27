@@ -8,10 +8,15 @@ import {
   Engine,
   createEngineWithBridge,
   validateProgramWithBridge,
+  validateProgramWithOptionsBridge,
   versionWithBridge,
 } from "./engine.js";
 import { makeBridgeValidationError } from "./errors.js";
-import type { EngineConfig, PlanSummary } from "./types.js";
+import type {
+  EngineConfig,
+  PlanSummary,
+  ValidateProgramOptions,
+} from "./types.js";
 
 /** Pure ES2022 structural binary source type (zero DOM or `@types/node` globals). */
 export type WasmBufferSource = ArrayBuffer | ArrayBufferView;
@@ -24,7 +29,12 @@ export interface WasmUrlLike {
 
 /** Pure ES2022 structural Response-like source (compatible with Fetch `Response`). */
 export interface WasmResponseLike {
+  readonly ok?: boolean;
+  readonly status?: number;
+  readonly headers?: unknown;
+  readonly body?: unknown;
   arrayBuffer(): Promise<ArrayBuffer>;
+  clone?(): WasmResponseLike;
 }
 
 /** Pure ES2022 structural pre-compiled WebAssembly.Module placeholder. */
@@ -37,24 +47,31 @@ export type WasmSource =
   | WasmModuleLike
   | WasmUrlLike
   | WasmResponseLike
+  | PromiseLike<WasmResponseLike | WasmModuleLike>
   | string;
 
 export interface WasmRuntime {
   readonly backend: "wasm-gc";
   version(): string;
   validateProgram(src: string): PlanSummary;
+  validateProgramWith(
+    src: string,
+    options?: ValidateProgramOptions,
+  ): PlanSummary;
   createEngine(config?: EngineConfig): Engine;
 }
 
 interface WebAssemblyGlobalLike {
   Module: {
     new (bytes: Uint8Array | ArrayBuffer, options?: Record<string, unknown>): unknown;
-    imports(mod: unknown): ReadonlyArray<unknown>;
+    imports(mod: unknown): ReadonlyArray<{ module?: string; name?: string; kind?: string }>;
   };
   Instance: new (
     mod: unknown,
     imports?: Record<string, unknown>,
   ) => { readonly exports: Record<string, unknown> };
+  CompileError?: new (...args: unknown[]) => Error;
+  LinkError?: new (...args: unknown[]) => Error;
   instantiate(
     source: unknown,
     imports?: Record<string, unknown>,
@@ -63,6 +80,11 @@ interface WebAssemblyGlobalLike {
     | { readonly instance: { readonly exports: Record<string, unknown> } }
     | { readonly exports: Record<string, unknown> }
   >;
+  instantiateStreaming?: (
+    source: unknown,
+    imports?: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<{ readonly instance: { readonly exports: Record<string, unknown> } }>;
 }
 
 const WASM_COMPILE_OPTIONS = {
@@ -93,10 +115,25 @@ function getWebAssemblyGlobal(): WebAssemblyGlobalLike | undefined {
     .WebAssembly;
 }
 
+function isCompileError(err: unknown, WA?: WebAssemblyGlobalLike): boolean {
+  if (WA && typeof WA.CompileError === "function" && err instanceof WA.CompileError) {
+    return true;
+  }
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { name?: unknown }).name === "CompileError"
+  );
+}
+
 /**
  * Zero-network probe verifying runtime support for Wasm-GC `js-string` builtins
  * and `importedStringConstants` (Node 24+, Chrome 130+, Firefox 134+).
- * Memoized after the first call.
+ *
+ * Memoizes definitive feature results, but NEVER poisons `cachedSupport` when
+ * `WebAssembly.CompileError` is thrown (for example under strict CSP without
+ * `'wasm-unsafe-eval'`), allowing precompiled `WebAssembly.Module` instantiation
+ * and future probes to proceed cleanly.
  */
 export function supportsWasmRuntime(): boolean {
   if (cachedSupport !== null) return cachedSupport;
@@ -118,14 +155,27 @@ export function supportsWasmRuntime(): boolean {
     new WA.Instance(mod, {});
     cachedSupport = true;
     return true;
-  } catch {
-    cachedSupport = false;
+  } catch (err) {
+    // Under strict CSP without 'wasm-unsafe-eval', new WebAssembly.Module() throws
+    // CompileError even on runtimes that support js-string builtins. Do not poison
+    // the cache so precompiled modules and later checks remain unaffected.
+    if (!isCompileError(err, WA)) {
+      cachedSupport = false;
+    }
     return false;
   }
 }
 
 export function isBufferSource(v: unknown): v is WasmBufferSource {
   return v instanceof ArrayBuffer || ArrayBuffer.isView(v);
+}
+
+export function isPromiseLike(v: unknown): v is PromiseLike<unknown> {
+  return (
+    (typeof v === "object" || typeof v === "function") &&
+    v !== null &&
+    typeof (v as { then?: unknown }).then === "function"
+  );
 }
 
 export function isResponseLike(v: unknown): v is WasmResponseLike {
@@ -145,9 +195,22 @@ export function isUrlLike(v: unknown): v is WasmUrlLike {
 }
 
 export function isCompiledWasmModule(v: unknown): boolean {
+  if (typeof v !== "object" || v === null) return false;
   const WA = getWebAssemblyGlobal();
   if (!WA || typeof WA.Module !== "function") return false;
-  return v instanceof (WA.Module as unknown as Function);
+  if (v instanceof (WA.Module as unknown as Function)) return true;
+  if (
+    Object.prototype.toString.call(v) === "[object WebAssembly.Module]" &&
+    typeof WA.Module.imports === "function"
+  ) {
+    try {
+      WA.Module.imports(v);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function toUint8Array(buf: WasmBufferSource): Uint8Array {
@@ -157,9 +220,23 @@ function toUint8Array(buf: WasmBufferSource): Uint8Array {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
+function makeWasmUnsupportedError(detail?: string): DatalogError {
+  const base =
+    "current JS runtime does not support Wasm-GC js-string builtins (requires Node >= 24, Chrome >= 130, or Firefox >= 134); use the default '@latticelog/core' JS ESM entry (or the upcoming universal linear Wasm entry)";
+  return makeBridgeValidationError(
+    "E_WASM_UNSUPPORTED",
+    "WasmUnsupported",
+    detail ? `${base} (${detail})` : base,
+  );
+}
+
 function wrapWasmExports(exportsObj: Record<string, unknown>): WasmRuntime {
   const raw = exportsObj as unknown as RawBridgeExports;
-  if (typeof raw.ll_version !== "function" || typeof raw.ll_engine_new !== "function") {
+  if (
+    typeof raw.ll_version !== "function" ||
+    typeof raw.ll_engine_new !== "function" ||
+    typeof raw.ll_validate_program_with !== "function"
+  ) {
     throw makeBridgeValidationError(
       "E015",
       "DecodeError",
@@ -171,6 +248,8 @@ function wrapWasmExports(exportsObj: Record<string, unknown>): WasmRuntime {
     backend: "wasm-gc",
     version: () => versionWithBridge(adapter),
     validateProgram: (src: string) => validateProgramWithBridge(adapter, src),
+    validateProgramWith: (src: string, options?: ValidateProgramOptions) =>
+      validateProgramWithOptionsBridge(adapter, src, options),
     createEngine: (config?: EngineConfig) =>
       createEngineWithBridge(adapter, config),
   };
@@ -178,25 +257,150 @@ function wrapWasmExports(exportsObj: Record<string, unknown>): WasmRuntime {
 
 export function assertWasmRuntimeSupported(): void {
   if (!supportsWasmRuntime()) {
-    throw makeBridgeValidationError(
-      "E017",
-      "ResourceLimitExceeded",
-      "current JS runtime does not support Wasm-GC js-string builtins (requires Node >= 24, Chrome >= 130, or Firefox >= 134); use the default '@latticelog/core' JS ESM entry",
-    );
+    throw makeWasmUnsupportedError();
   }
 }
 
-export async function instantiateWasmFromResolved(
-  resolved: WasmBufferSource | unknown,
+function isStreamableResponse(resp: WasmResponseLike): boolean {
+  const ResponseCtor = (
+    globalThis as unknown as { Response?: new (...args: unknown[]) => unknown }
+  ).Response;
+  if (typeof ResponseCtor === "function") {
+    return (
+      resp instanceof ResponseCtor ||
+      Object.prototype.toString.call(resp) === "[object Response]"
+    );
+  }
+  return Object.prototype.toString.call(resp) === "[object Response]";
+}
+
+function hasNonWasmContentType(resp: WasmResponseLike): boolean {
+  const headers = resp.headers as
+    | { get?: (name: string) => string | null }
+    | undefined;
+  if (headers && typeof headers.get === "function") {
+    const ct = headers.get("content-type");
+    if (typeof ct === "string" && ct.trim().length > 0) {
+      const mime = ct.split(";")[0].trim().toLowerCase();
+      return mime !== "application/wasm";
+    }
+  }
+  return false;
+}
+
+function cancelResponseBodyQuietly(resp: WasmResponseLike | null): void {
+  if (resp === null) return;
+  const body = resp.body as { cancel?: () => Promise<unknown> } | null | undefined;
+  if (body && typeof body.cancel === "function") {
+    try {
+      void Promise.resolve(body.cancel()).catch(() => {});
+    } catch {
+      // ignore cancel errors
+    }
+  }
+}
+
+export async function instantiateWasmFromResponse(
+  resp: WasmResponseLike,
 ): Promise<WasmRuntime> {
   assertWasmRuntimeSupported();
-  const WA = getWebAssemblyGlobal()!;
-  if (isCompiledWasmModule(resolved)) {
-    const inst = await WA.instantiate(resolved, {});
-    const exportsObj =
-      "instance" in inst ? inst.instance.exports : inst.exports;
-    return wrapWasmExports(exportsObj);
+  if (resp.ok === false) {
+    throw makeBridgeValidationError(
+      "E015",
+      "DecodeError",
+      `failed to fetch Wasm module (HTTP ${String(resp.status ?? "error")})`,
+    );
   }
+  const WA = getWebAssemblyGlobal()!;
+  if (
+    typeof WA.instantiateStreaming === "function" &&
+    isStreamableResponse(resp) &&
+    !hasNonWasmContentType(resp)
+  ) {
+    const fallbackResp = typeof resp.clone === "function" ? resp.clone() : null;
+    try {
+      const out = await WA.instantiateStreaming(resp, {}, WASM_COMPILE_OPTIONS);
+      cancelResponseBodyQuietly(fallbackResp);
+      return wrapWasmExports(out.instance.exports);
+    } catch (err) {
+      // Fallback to arrayBuffer() when streaming rejects with TypeError (e.g. missing MIME or cross-realm Response).
+      if (fallbackResp !== null && err instanceof TypeError) {
+        const bytes = toUint8Array(await fallbackResp.arrayBuffer());
+        const out = await WA.instantiate(bytes, {}, WASM_COMPILE_OPTIONS);
+        const exportsObj = "instance" in out ? out.instance.exports : out.exports;
+        return wrapWasmExports(exportsObj);
+      }
+      cancelResponseBodyQuietly(fallbackResp);
+      throw err;
+    }
+  }
+  const bytes = toUint8Array(await resp.arrayBuffer());
+  const out = await WA.instantiate(bytes, {}, WASM_COMPILE_OPTIONS);
+  const exportsObj = "instance" in out ? out.instance.exports : out.exports;
+  return wrapWasmExports(exportsObj);
+}
+
+export async function instantiateWasmFromResolved(
+  resolved: WasmBufferSource | WasmResponseLike | unknown,
+): Promise<WasmRuntime> {
+  // Precompiled WebAssembly.Module bypasses the dynamic new WebAssembly.Module()
+  // probe so strict-CSP hosts without 'wasm-unsafe-eval' can instantiate directly.
+  if (isCompiledWasmModule(resolved)) {
+    const WA = getWebAssemblyGlobal();
+    if (!WA || typeof WA.instantiate !== "function") {
+      throw makeWasmUnsupportedError();
+    }
+    try {
+      const inst = await WA.instantiate(resolved, {});
+      const exportsObj =
+        "instance" in inst ? inst.instance.exports : inst.exports;
+      return wrapWasmExports(exportsObj);
+    } catch (err) {
+      if (DatalogError.isDatalogError(err)) {
+        throw err;
+      }
+      let inspectedImports = false;
+      let hasJsStringImport = false;
+      try {
+        if (typeof WA.Module.imports === "function") {
+          const imps = WA.Module.imports(resolved);
+          inspectedImports = true;
+          hasJsStringImport = imps.some(
+            (imp) => imp.module === "wasm:js-string" || imp.module === "_",
+          );
+        }
+      } catch {
+        inspectedImports = false;
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      if (inspectedImports) {
+        if (hasJsStringImport) {
+          throw makeWasmUnsupportedError(
+            `precompiled WebAssembly.Module failed to link wasm:js-string builtins: ${detail}`,
+          );
+        }
+        throw makeBridgeValidationError(
+          "E015",
+          "DecodeError",
+          `precompiled WebAssembly.Module requires unsupported host imports: ${detail}`,
+        );
+      }
+      if (
+        (typeof WA.LinkError === "function" && err instanceof WA.LinkError) ||
+        err instanceof TypeError
+      ) {
+        throw makeWasmUnsupportedError(
+          `precompiled WebAssembly.Module failed to link wasm:js-string builtins: ${detail}`,
+        );
+      }
+      throw err;
+    }
+  }
+  if (isResponseLike(resolved)) {
+    return instantiateWasmFromResponse(resolved);
+  }
+  assertWasmRuntimeSupported();
+  const WA = getWebAssemblyGlobal()!;
   if (isBufferSource(resolved)) {
     const bytes = toUint8Array(resolved);
     const out = await WA.instantiate(bytes, {}, WASM_COMPILE_OPTIONS);
@@ -210,12 +414,10 @@ export async function instantiateWasmFromResolved(
   );
 }
 
-export async function fetchWasmBytes(urlStr: string): Promise<ArrayBuffer> {
+export async function fetchWasmResponse(urlStr: string): Promise<WasmResponseLike> {
   const fetchFn = (
     globalThis as unknown as {
-      fetch?: (
-        input: string,
-      ) => Promise<{ ok?: boolean; status?: number; arrayBuffer(): Promise<ArrayBuffer> }>;
+      fetch?: (input: string) => Promise<WasmResponseLike>;
     }
   ).fetch;
   if (typeof fetchFn !== "function") {
@@ -233,6 +435,11 @@ export async function fetchWasmBytes(urlStr: string): Promise<ArrayBuffer> {
       `failed to fetch Wasm module from "${urlStr}" (HTTP ${String(resp.status ?? "error")})`,
     );
   }
+  return resp;
+}
+
+export async function fetchWasmBytes(urlStr: string): Promise<ArrayBuffer> {
+  const resp = await fetchWasmResponse(urlStr);
   return resp.arrayBuffer();
 }
 

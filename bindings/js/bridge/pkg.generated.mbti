@@ -42,6 +42,8 @@ pub fn ll_engine_stats(Int32) -> String
 
 pub fn ll_validate_program(String) -> String
 
+pub fn ll_validate_program_with(String, String) -> String
+
 pub fn ll_version() -> String
 
 // Errors

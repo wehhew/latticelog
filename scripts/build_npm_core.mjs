@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 
 export const EXPECTED_VERSION = "0.2.2";
-export const EXPECTED_PACKAGE_VERSION = "0.2.3";
+export const EXPECTED_PACKAGE_VERSION = "0.2.4";
 const ESBUILD_VERSION = "0.28.2";
 const TSC_VERSION = "5.9.3";
 
@@ -428,6 +428,8 @@ function runVerifyPack() {
   DatalogError,
   VERSION,
   validateProgram,
+  validateProgramWith,
+  reviveDatalogValue,
   shredSpec,
   shredRule,
   shredStep,
@@ -438,6 +440,9 @@ function runVerifyPack() {
   valSet,
   top,
   custom,
+  type CustomFnSpec,
+  type ValidateProgramOptions,
+  type SerializedDatalogError,
   type ProofNode as CoreProofNode,
 } from "@latticelog/core";
 import {
@@ -452,18 +457,29 @@ import {
 import {
   supportsWasmRuntime,
   loadWasmRuntime,
+  reviveDatalogValue as reviveWasmValue,
   type ProofNode as WasmProofNode,
+  type SerializedDatalogError as WasmSerializedError,
   type WasmSource,
   type WasmRuntime,
 } from "@latticelog/core/wasm";
 
 export async function verifyTypes(src?: WasmSource): Promise<string> {
   const plan = validateProgram("rel A(x: Int).");
+  const fnSpec: CustomFnSpec = { name: "lift", arity: 1, isMonotone: true };
+  const valOpts: ValidateProgramOptions = { customLattices: ["MyLat"], customFns: [fnSpec] };
+  const planWith = validateProgramWith("rel A(x: Int).", valOpts);
   const eng = new Engine({ enableProvenance: true });
   eng.loadProgram("rel A(x: Int).");
   eng.addFact("A", [int(1n)]);
   eng.run();
   const rows = eng.query("A", { intEncoding: "bigint" });
+  const rawJson: string = eng.queryJsonRaw("A", { intEncoding: "string" });
+  const errObj = new DatalogError({ code: "E006", kind: "NonMonotoneLatticeRead", message: "m" });
+  const serErr: SerializedDatalogError = errObj.toJSON();
+  const serWasmErr: WasmSerializedError = serErr;
+  const revivedErr: DatalogError = DatalogError.fromJSON(serWasmErr);
+  const revivedVal = reviveDatalogValue(reviveWasmValue(rows));
   const proof = eng.explain("A", [1n]);
   const summary = proof
     ? summarizeProofDag(proof) + formatProofTree(proof) + String(collectProofLeaves(proof).length)
@@ -584,9 +600,10 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
   if (supportsWasmRuntime()) {
     const rt: WasmRuntime = await loadWasmRuntime(src);
     rtVer = rt.version();
+    void rt.validateProgramWith("rel A(x: Int).", valOpts);
   }
   eng.dispose();
-  void [plan, rows, spec, formattedLines, formattedVal, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
+  void [plan, planWith, rows, rawJson, revivedErr, revivedVal, spec, formattedLines, formattedVal, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
   return summary + rtVer + DatalogError.name;
 }
 `;
