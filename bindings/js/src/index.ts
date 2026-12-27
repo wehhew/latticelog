@@ -5,15 +5,16 @@ import {
   Engine,
   registerDefaultBridge,
   validateProgramWithBridge,
+  validateProgramWithOptionsBridge,
   versionWithBridge,
 } from "./engine.js";
-import type { PlanSummary } from "./types.js";
+import type { PlanSummary, ValidateProgramOptions } from "./types.js";
 
 const jsBridge = createBridgeAdapter(rawJsBridge, "js");
 registerDefaultBridge(jsBridge);
 
 /** `@latticelog/core` npm package version string (may advance patch releases independently of `version()`). */
-export const VERSION: string = "0.2.3";
+export const VERSION: string = "0.2.4";
 
 /** Returns the underlying `wehhew/latticelog` MoonBit core engine version string. */
 export function version(): string {
@@ -25,7 +26,19 @@ export function validateProgram(src: string): PlanSummary {
   return validateProgramWithBridge(jsBridge, src);
 }
 
+/**
+ * Statically validates a Lattice Datalog program with declared custom lattices
+ * and custom functions (no runtime closures required).
+ */
+export function validateProgramWith(
+  src: string,
+  options?: ValidateProgramOptions,
+): PlanSummary {
+  return validateProgramWithOptionsBridge(jsBridge, src, options);
+}
+
 export { DatalogError, Engine };
+export type { SerializedDatalogError } from "./errors.js";
 export {
   custom,
   float,
@@ -37,6 +50,7 @@ export {
   isIntervalValue,
   isTopValue,
   isValSet,
+  reviveDatalogValue,
   top,
   valSet,
 } from "./values.js";
@@ -51,6 +65,7 @@ export type {
 export { shredExpr, shredRule, shredSpec, shredStep } from "./shred.js";
 export type {
   ColType,
+  CustomFnSpec,
   EngineConfig,
   ErrorKind,
   ErrorKindName,
@@ -73,4 +88,5 @@ export type {
   ShredStep,
   Span,
   StratumPlan,
+  ValidateProgramOptions,
 } from "./types.js";

@@ -1,12 +1,13 @@
 ///|
 /// Monotonic Int32 handle-table foreign_library bridge (`wehhew/latticelog_js_bridge`)
-/// exposing all 21 `#export_name("ll_...")` primitives for JS ESM and Wasm-GC.
+/// exposing all 22 `#export_name("ll_...")` primitives for JS ESM and Wasm-GC.
 
 ///|
 priv struct EngineSlot {
   eng : @latticelog.Engine
   enable_provenance : Bool
   max_arena_cells : Int32
+  mut schemas : Map[String, @latticelog.RelSchema]
 }
 
 ///|
@@ -94,17 +95,28 @@ fn alloc_handle_slot(slot : EngineSlot) -> Int32 raise @latticelog.DatalogError 
 }
 
 ///|
-fn find_rel_schema(
-  eng : @latticelog.Engine,
-  rel : String,
-) -> @latticelog.RelSchema? {
-  let plan = eng.explain_plan()
+fn refresh_slot_schemas(slot : EngineSlot) -> Unit {
+  let plan = slot.eng.explain_plan()
+  let m : Map[String, @latticelog.RelSchema] = Map(
+    [],
+    capacity=plan.relations.length(),
+  )
   for sch in plan.relations {
-    if sch.name == rel {
-      return Some(sch)
-    }
+    m[sch.name] = sch
   }
-  None
+  slot.schemas = m
+}
+
+///|
+fn clone_schemas(
+  src : Map[String, @latticelog.RelSchema],
+) -> Map[String, @latticelog.RelSchema] {
+  let dst : Map[String, @latticelog.RelSchema] = Map(
+    [],
+    capacity=src.length(),
+  )
+  src.each((k, v) => dst[k] = v)
+  dst
 }
 
 ///|
@@ -251,11 +263,125 @@ pub fn ll_version() -> String {
 }
 
 ///|
+fn parse_validate_options(
+  options_json : String,
+) -> (Array[String], Array[(String, Int32, Bool)]) raise @latticelog.DatalogError {
+  let custom_lattices : Array[String] = []
+  let custom_fns : Array[(String, Int32, Bool)] = []
+  if options_json.trim().length() == 0 {
+    return (custom_lattices, custom_fns)
+  }
+  let parsed = parse_json_strict(options_json)
+  guard parsed is Object(obj) else {
+    raise @latticelog.DatalogError::make(
+      InvalidJson,
+      "ValidateProgramOptions must be a JSON object",
+    )
+  }
+  check_strict_keys_map(
+    obj,
+    ["customLattices", "customFns"],
+    "ValidateProgramOptions",
+  )
+  match obj.get("customLattices") {
+    None => ()
+    Some(Array(arr)) =>
+      for item in arr {
+        guard item is String(name) else {
+          raise @latticelog.DatalogError::make(
+            InvalidJson,
+            "customLattices entries must be strings",
+          )
+        }
+        custom_lattices.push(name)
+      }
+    _ =>
+      raise @latticelog.DatalogError::make(
+        InvalidJson,
+        "ValidateProgramOptions field `customLattices` must be an array of strings",
+      )
+  }
+  match obj.get("customFns") {
+    None => ()
+    Some(Array(arr)) =>
+      for item in arr {
+        guard item is Object(fn_obj) else {
+          raise @latticelog.DatalogError::make(
+            InvalidJson,
+            "customFns entries must be JSON objects",
+          )
+        }
+        check_strict_keys_map(
+          fn_obj,
+          ["name", "arity", "isMonotone"],
+          "CustomFnSpec",
+        )
+        let name = match fn_obj.get("name") {
+          Some(String(s)) => s
+          _ =>
+            raise @latticelog.DatalogError::make(
+              InvalidJson,
+              "CustomFnSpec field `name` must be a string",
+            )
+        }
+        let arity = match fn_obj.get("arity") {
+          Some(v) =>
+            parse_nonneg_int32_json(v, "arity") catch {
+              e =>
+                raise @latticelog.DatalogError::make(
+                  e.kind(),
+                  "CustomFnSpec field `arity` must be a non-negative Int32",
+                )
+            }
+          None =>
+            raise @latticelog.DatalogError::make(
+              InvalidJson,
+              "CustomFnSpec missing required field `arity`",
+            )
+        }
+        let is_monotone = match fn_obj.get("isMonotone") {
+          Some(True) => true
+          Some(False) => false
+          _ =>
+            raise @latticelog.DatalogError::make(
+              InvalidJson,
+              "CustomFnSpec field `isMonotone` must be a boolean",
+            )
+        }
+        custom_fns.push((name, arity, is_monotone))
+      }
+    _ =>
+      raise @latticelog.DatalogError::make(
+        InvalidJson,
+        "ValidateProgramOptions field `customFns` must be an array",
+      )
+  }
+  (custom_lattices, custom_fns)
+}
+
+///|
 /// Statically lexes, parses, typechecks, and E006-validates a Lattice Datalog program.
 #export_name("ll_validate_program")
 pub fn ll_validate_program(src : String) -> String {
   try {
     let plan = @latticelog.validate_program(src)
+    ok_json([("plan", ToJson::to_json(plan))])
+  } catch {
+    e => make_err_json(e)
+  }
+}
+
+///|
+/// Statically validates a Lattice Datalog program with declared custom lattices and custom functions.
+#export_name("ll_validate_program_with")
+pub fn ll_validate_program_with(src : String, options_json : String) -> String {
+  try {
+    let (custom_lattices, custom_fns) = parse_validate_options(options_json)
+    let plan = @latticelog.validate_program_with(
+      src,
+      custom_lattices~,
+      custom_fns~,
+    )
     ok_json([("plan", ToJson::to_json(plan))])
   } catch {
     e => make_err_json(e)
@@ -271,7 +397,12 @@ pub fn ll_engine_new(config_json : String) -> String {
       config_json,
     )
     let eng = @latticelog.Engine::new(config=cfg)
-    let h = alloc_handle_slot({ eng, enable_provenance, max_arena_cells })
+    let h = alloc_handle_slot({
+      eng,
+      enable_provenance,
+      max_arena_cells,
+      schemas: Map([]),
+    })
     ok_json([("handle", Json::number(h.to_double()))])
   } catch {
     e => make_err_json(e)
@@ -292,6 +423,7 @@ pub fn ll_engine_load_program(handle : Int32, src : String) -> String {
   guard handles.get(handle) is Some(slot) else { return make_disposed_json() }
   try {
     slot.eng.load_program(src)
+    refresh_slot_schemas(slot)
     ok_json([])
   } catch {
     e => make_err_json(e)
@@ -311,7 +443,7 @@ pub fn ll_engine_add_fact(
     if slot.eng.is_aborted() {
       raise @latticelog.DatalogError::engine_aborted()
     }
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.load_json_rows(rel, Json::array([])))
@@ -344,7 +476,7 @@ pub fn ll_engine_add_facts(
     if slot.eng.is_aborted() {
       raise @latticelog.DatalogError::engine_aborted()
     }
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.load_json_rows(rel, Json::array([])))
@@ -391,7 +523,7 @@ pub fn ll_engine_load_json_rows(
     if slot.eng.is_aborted() {
       raise @latticelog.DatalogError::engine_aborted()
     }
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.load_json_rows(rel, Json::array([])))
@@ -477,6 +609,7 @@ pub fn ll_engine_load_json_doc(
       )
     }
     let root_id = slot.eng.load_json_str_doc(data_json, prefix~, max_depth~)
+    refresh_slot_schemas(slot)
     ok_json([("root_id", Json::string(root_id.to_string()))])
   } catch {
     e => make_err_json(e)
@@ -493,7 +626,7 @@ pub fn ll_engine_retract(
 ) -> String {
   guard handles.get(handle) is Some(slot) else { return make_disposed_json() }
   try {
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.retract(rel, []))
@@ -524,7 +657,7 @@ pub fn ll_engine_retract_key(
 ) -> String {
   guard handles.get(handle) is Some(slot) else { return make_disposed_json() }
   try {
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.retract_key(rel, []))
@@ -572,7 +705,7 @@ pub fn ll_engine_query(
       raise @latticelog.DatalogError::engine_aborted()
     }
     let default_enc = parse_col_encoding_str(int_encoding)
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.query_json(rel))
@@ -724,7 +857,7 @@ pub fn ll_engine_explain(
         "provenance tracking is disabled; construct Engine with `enableProvenance: true`",
       )
     }
-    let sch = match find_rel_schema(slot.eng, rel) {
+    let sch = match slot.schemas.get(rel) {
       Some(s) => s
       None => {
         ignore(slot.eng.explain(rel, []))
@@ -767,6 +900,7 @@ pub fn ll_engine_fork(handle : Int32) -> String {
       eng: child,
       enable_provenance: slot.enable_provenance,
       max_arena_cells: slot.max_arena_cells,
+      schemas: clone_schemas(slot.schemas),
     })
     ok_json([("handle", Json::number(new_h.to_double()))])
   } catch {
@@ -789,6 +923,7 @@ pub fn ll_engine_clear_derived(handle : Int32) -> String {
 pub fn ll_engine_reset(handle : Int32) -> String {
   guard handles.get(handle) is Some(slot) else { return make_disposed_json() }
   slot.eng.reset()
+  slot.schemas = Map([])
   ok_json([])
 }
 

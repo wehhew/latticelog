@@ -20,7 +20,9 @@ export type ErrorKind =
   | "ResourceLimitExceeded"
   | "EngineAborted"
   | "ProvenanceDisabled"
-  | "EngineDisposed";
+  | "EngineDisposed"
+  | "WasmUnsupported"
+  | "WasmInitRequired";
 
 export type ErrorKindName = ErrorKind | (string & {});
 
@@ -97,6 +99,17 @@ export interface EngineConfig {
   readonly narrowIterations?: number;
   readonly enableProvenance?: boolean;
   readonly widenThresholds?: ReadonlyArray<number | bigint | string>;
+}
+
+export interface CustomFnSpec {
+  readonly name: string;
+  readonly arity: number;
+  readonly isMonotone: boolean;
+}
+
+export interface ValidateProgramOptions {
+  readonly customLattices?: ReadonlyArray<string>;
+  readonly customFns?: ReadonlyArray<CustomFnSpec>;
 }
 
 export type IntEncoding = "bigint" | "number" | "string" | "tagged";
