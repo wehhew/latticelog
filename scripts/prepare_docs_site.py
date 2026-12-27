@@ -291,6 +291,12 @@ def prepare_docs_site(out_dir: Path = DEFAULT_OUT) -> list[str]:
         peer="contributing.md",
     )
 
+    og_src = REPO_ROOT / "playground" / "web" / "og-card.png"
+    if og_src.is_file():
+        og_dst = out_dir / "assets" / "og-card.png"
+        og_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(og_src, og_dst)
+
     return written
 
 

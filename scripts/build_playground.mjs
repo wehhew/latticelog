@@ -481,6 +481,274 @@ AnyBox(9007199254740993, "i64").
   return outputs;
 }
 
+async function runFeatureSmoke(jsOutputs, samples) {
+  const shareMod = await import(pathToFileURL(path.join(WEB_DIR, 'share.js')).href);
+  const exportMod = await import(pathToFileURL(path.join(WEB_DIR, 'export.js')).href);
+  const runtimeMod = await import(pathToFileURL(path.join(WEB_DIR, 'runtime.js')).href);
+
+  // 1. #code= URL hash sharing round-trip (compressed z: + uncompressed u: + size/malformed guards)
+  const sampleDsl = `${samples.PLAYGROUND_PRESETS.guard.dsl}\n// 中文注释 & \`backtick\` \${interp}\n`;
+  const zToken = await shareMod.encodeSharePayload({
+    dsl: sampleDsl,
+    prov: true,
+    narrowIters: 6,
+    thresholds: '0,+8,64,9007199254740993',
+    activeRel: 'DenyReason',
+    preset: 'guard',
+  });
+  assert.ok(zToken.startsWith('z:'), `expected deflate-raw z: prefix, got ${zToken.slice(0, 6)}`);
+  const shareUrl = shareMod.buildShareUrl('https://wehhew.github.io/latticelog/playground/?preset=sbom', zToken);
+  assert.ok(!shareUrl.includes('preset=sbom'), 'buildShareUrl should strip conflicting ?preset=');
+  const decodedZ = await shareMod.decodeShareHash(new URL(shareUrl).hash);
+  assert.ok(decodedZ, 'decodeShareHash(z:) returned null');
+  assert.strictEqual(decodedZ.dsl, sampleDsl);
+  assert.strictEqual(decodedZ.prov, true);
+  assert.strictEqual(decodedZ.narrowIters, 6);
+  assert.strictEqual(decodedZ.thresholds, '0,+8,64,9007199254740993');
+  assert.strictEqual(decodedZ.activeRel, 'DenyReason');
+  assert.strictEqual(decodedZ.preset, 'guard');
+
+  const uToken = await shareMod.encodeSharePayload(
+    { dsl: 'rel P(x: Str). P("ok").', prov: false, narrowIters: 0, thresholds: '' },
+    { compress: false },
+  );
+  assert.ok(uToken.startsWith('u:'), 'expected uncompressed u: fallback token');
+  const decodedU = await shareMod.decodeShareHash(`#code=${uToken}`);
+  assert.ok(decodedU && decodedU.dsl === 'rel P(x: Str). P("ok").' && decodedU.prov === false);
+
+  // Enforce MAX_SHARE_ENCODED_CHARS on encode so encodeSharePayload never emits undecodable tokens
+  await assert.rejects(
+    () => shareMod.encodeSharePayload({ dsl: 'x'.repeat(100_000) }, { compress: false }),
+    /exceeds maximum URL hash length/,
+  );
+
+  assert.strictEqual(await shareMod.decodeShareHash(''), null);
+  assert.strictEqual(await shareMod.decodeShareHash('#code=z:!!!invalid!!!'), null);
+  assert.strictEqual(await shareMod.decodeShareHash('#code=x:abc'), null);
+
+  // 2. Copy as @latticelog/core TS snippet (verify real Engine API methods!)
+  const ts = shareMod.generateCoreTsSnippet({
+    dsl: sampleDsl,
+    activeRel: 'DenyReason',
+    prov: true,
+    narrowIters: 4,
+    thresholds: '0,+8,64,9007199254740993',
+  });
+  assert.ok(ts.includes("import { Engine } from '@latticelog/core';"), 'TS snippet missing @latticelog/core import');
+  assert.ok(ts.includes('new Engine({'), 'TS snippet missing Engine constructor');
+  assert.ok(ts.includes('widenDelay: 2,'), 'TS snippet should match playground widenDelay=2');
+  assert.ok(
+    ts.includes('widenThresholds: [0, 8, 64, "9007199254740993"]'),
+    'TS snippet missing parsed Int64-safe widenThresholds',
+  );
+  assert.ok(ts.includes('engine.loadProgram(DSL)'), 'TS snippet missing loadProgram');
+  assert.ok(ts.includes('engine.query("DenyReason")'), 'TS snippet missing query(activeRel)');
+  assert.ok(ts.includes('engine.explainPlan().relations'), 'TS snippet must use engine.explainPlan().relations');
+  assert.ok(!ts.includes('engine.schemas('), 'TS snippet must not call nonexistent engine.schemas()');
+  assert.ok(ts.includes('engine.explain("DenyReason", key)'), 'TS snippet missing explain call');
+  assert.ok(ts.includes('\\`backtick\\`') && ts.includes('\\${interp}'), 'TS snippet failed to escape template literal');
+  // Cross-check every `engine.<method>(` in generated TS exists on bindings/js/src/engine.ts
+  const engineTs = fs.readFileSync(path.join(REPO_ROOT, 'bindings', 'js', 'src', 'engine.ts'), 'utf8');
+  for (const m of ts.matchAll(/\bengine\.([a-zA-Z0-9_]+)\s*\(/g)) {
+    const methodName = m[1];
+    assert.ok(
+      new RegExp(`^\\s+(?:async\\s+)?${methodName}\\s*(?:<[^\\n]+>)?\\s*\\(`, 'm').test(engineTs),
+      `Generated TS calls nonexistent Engine.${methodName}()`,
+    );
+  }
+
+  // 3. Standalone SVG Proof DAG export (Audit VulnImpact + Playground SSA + XML 1.0 control char stripping + zh)
+  const npmExp = JSON.parse(jsOutputs.get('audit:npm:explain_vuln'));
+  const ssaExp = JSON.parse(jsOutputs.get('preset:ssa:explain'));
+  for (const [tag, expObj, lang] of [
+    ['audit-vuln', npmExp, 'en'],
+    ['pg-ssa', ssaExp, 'zh'],
+  ]) {
+    const svg = exportMod.buildStandaloneProofDagSvg(expObj.dag, {
+      lang,
+      title: `Proof <${tag}> & "check"\u0000\u0007`,
+    });
+    assert.ok(svg.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), `[${tag}] SVG missing XML header`);
+    assert.ok(svg.includes('<svg xmlns="http://www.w3.org/2000/svg"'), `[${tag}] SVG missing xmlns`);
+    assert.ok(svg.includes('<style>') && svg.includes('<defs>'), `[${tag}] SVG missing inline style/defs`);
+    assert.ok(svg.includes('&lt;') && svg.includes('&amp;'), `[${tag}] SVG did not XML-escape title`);
+    assert.ok(!/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(svg), `[${tag}] SVG leaked XML 1.0 illegal control char`);
+    if (lang === 'zh') {
+      assert.ok(svg.includes('个节点'), '[zh] SVG footer must localize node count');
+    }
+    assert.ok(svg.trim().endsWith('</svg>'), `[${tag}] SVG missing closing </svg>`);
+    for (const nid of Object.keys(expObj.dag.nodes)) {
+      assert.ok(svg.includes(`data-node-id="${nid}"`), `[${tag}] SVG missing node ${nid}`);
+    }
+  }
+
+  // 4. Schema-valid SARIF 2.1.0 export (Audit + CycloneDX + Playground + RFC 3986 URI encoding)
+  const RFC3986_URI_REF_RE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/;
+  const validateSarif = (sarif, minResults, label) => {
+    assert.strictEqual(sarif.version, '2.1.0', `[${label}] SARIF version must be 2.1.0`);
+    assert.ok(String(sarif.$schema).includes('sarif-2.1.0'), `[${label}] SARIF missing 2.1.0 $schema`);
+    assert.ok(Array.isArray(sarif.runs) && sarif.runs.length === 1, `[${label}] SARIF requires 1 run`);
+    const run = sarif.runs[0];
+    assert.strictEqual(run.tool.driver.name, 'latticelog');
+    assert.ok(Array.isArray(run.tool.driver.rules) && run.tool.driver.rules.length > 0);
+    assert.ok(Array.isArray(run.results) && run.results.length >= minResults, `[${label}] too few SARIF results`);
+    const validLevels = new Set(['error', 'warning', 'note', 'none']);
+    for (const r of run.results) {
+      assert.ok(validLevels.has(r.level), `[${label}] invalid SARIF level: ${r.level}`);
+      assert.strictEqual(run.tool.driver.rules[r.ruleIndex]?.id, r.ruleId, `[${label}] ruleIndex mismatch`);
+      assert.ok(r.message && typeof r.message.text === 'string' && r.message.text.length > 0);
+      const uri = r.locations?.[0]?.physicalLocation?.artifactLocation?.uri;
+      assert.ok(
+        typeof uri === 'string' && uri.length > 0 && RFC3986_URI_REF_RE.test(uri),
+        `[${label}] invalid RFC 3986 SARIF artifactLocation.uri: ${JSON.stringify(uri)}`,
+      );
+    }
+  };
+  const npmAudit = JSON.parse(jsOutputs.get('audit:npm'));
+  validateSarif(
+    exportMod.buildSarifReport({
+      mode: 'audit',
+      auditData: npmAudit,
+      sourceName: 'package-lock.json',
+      engineVersion: EXPECTED_VERSION,
+    }),
+    npmAudit.vuln_impacts.length + npmAudit.license_conflicts.length,
+    'sarif-audit-npm',
+  );
+  const cdxAudit = JSON.parse(jsOutputs.get('audit:cdx'));
+  const cdxSarif = exportMod.buildSarifReport({
+    mode: 'audit',
+    auditData: cdxAudit,
+    sourceName: 'my dir/payment-api (CDX 1.5).json',
+    engineVersion: EXPECTED_VERSION,
+  });
+  validateSarif(cdxSarif, cdxAudit.vuln_impacts.length + cdxAudit.license_conflicts.length, 'sarif-audit-cdx');
+  assert.strictEqual(
+    cdxSarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+    'my%20dir/payment-api%20(CDX%201.5).json',
+  );
+  const guardPg = JSON.parse(jsOutputs.get('preset:guard:run'));
+  const guardSarif = exportMod.buildSarifReport({
+    mode: 'playground',
+    pgData: guardPg,
+    activeRel: 'DenyReason',
+    sourceName: 'custom policy.dl',
+    engineVersion: EXPECTED_VERSION,
+  });
+  validateSarif(guardSarif, 2, 'sarif-pg-guard');
+  assert.strictEqual(
+    guardSarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+    'custom%20policy.dl',
+  );
+
+  // 5. WorkerRuntimeClient lifecycle: init, call, failed switch, timeout, double cancel & stale worker error isolation
+  let spawnCount = 0;
+  let terminateCount = 0;
+  let busyTransitions = [];
+  const spawnedWorkers = [];
+  const createMockWorker = () => {
+    spawnCount += 1;
+    const listeners = { message: [], error: [] };
+    let terminated = false;
+    const w = {
+      addEventListener(type, fn) {
+        listeners[type].push(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners[type] = listeners[type].filter((f) => f !== fn);
+      },
+      emitError(message) {
+        for (const fn of [...listeners.error]) fn({ message });
+      },
+      terminate() {
+        terminated = true;
+        terminateCount += 1;
+      },
+      postMessage(msg) {
+        if (terminated) return;
+        const emit = (data) => {
+          if (terminated) return;
+          for (const fn of [...listeners.message]) fn({ data });
+        };
+        if (msg.type === 'init' && msg.preferred === 'wasm-gc') {
+          setTimeout(
+            () =>
+              emit({
+                id: msg.id,
+                ok: false,
+                error: { $datalogError: true, name: 'DatalogError', code: 'E_WASM', kind: 'WasmUnsupported', message: 'No wasm-gc' },
+              }),
+            5,
+          );
+        } else if (msg.type === 'init') {
+          setTimeout(() => emit({ id: msg.id, ok: true, backend: 'js-esm', version: EXPECTED_VERSION }), 5);
+        } else if (msg.type === 'call' && msg.method === 'hang') {
+          // Intentionally never replies to test timeout / cancel
+        } else if (msg.type === 'call') {
+          setTimeout(() => emit({ id: msg.id, ok: true, result: '{"ok":true}', elapsedMs: 1.2, backend: 'js-esm' }), 5);
+        }
+      },
+    };
+    spawnedWorkers.push(w);
+    return w;
+  };
+
+  const client = runtimeMod.createWorkerRuntime({
+    preferred: 'js-esm',
+    timeoutMs: 80,
+    workerFactory: createMockWorker,
+    onBusyChange: (b) => busyTransitions.push(b),
+  });
+  const initInfo = await client.init('js-esm');
+  assert.strictEqual(initInfo.usingWorker, true);
+  assert.strictEqual(initInfo.backend, 'js-esm');
+
+  // Failed backend switch to unsupported wasm-gc must NOT overwrite preferred='js-esm'
+  await assert.rejects(() => client.init('wasm-gc'), (err) => err.code === 'E_WASM');
+  assert.strictEqual(client.preferred, 'js-esm', 'failed backend switch must preserve previous preferred');
+  assert.strictEqual(client.usingWorker, true);
+
+  const okCall = await client.call('engine_version', []);
+  assert.strictEqual(okCall.result, '{"ok":true}');
+
+  // Timeout terminates worker with structured DatalogError ($datalogError + kind + code=E_TIMEOUT)
+  await assert.rejects(
+    () => client.call('hang', [], { timeoutMs: 30 }),
+    (err) =>
+      err instanceof runtimeMod.WorkerDatalogError &&
+      err.code === 'E_TIMEOUT' &&
+      err.toJSON().$datalogError === true &&
+      err.toJSON().kind === 'Timeout',
+  );
+  assert.strictEqual(terminateCount, 1, 'timeout must terminate runaway worker');
+
+  // Next call cleanly respawns worker using preserved preferred='js-esm'
+  const afterTimeout = await client.call('engine_version', []);
+  assert.strictEqual(afterTimeout.result, '{"ok":true}');
+  assert.strictEqual(spawnCount, 2, 'worker must respawn after timeout');
+
+  // Stale error from terminated worker #1 must NOT kill active worker #2
+  spawnedWorkers[0].emitError('stale crash');
+  assert.strictEqual(terminateCount, 1, 'stale worker error must be ignored');
+
+  // Overlapping double cancel must keep usingWorker=true and respawn cleanly
+  const hangingPromise = client.call('hang', [], { timeoutMs: 5000 });
+  const c1 = client.cancel('Stop 1');
+  const c2 = client.cancel('Stop 2');
+  await assert.rejects(
+    () => hangingPromise,
+    (err) => err instanceof runtimeMod.WorkerDatalogError && err.code === 'E_CANCELLED',
+  );
+  await Promise.all([c1, c2]);
+  assert.strictEqual(client.usingWorker, true, 'double cancel must not drop worker isolation');
+  const afterCancel = await client.call('engine_version', []);
+  assert.strictEqual(afterCancel.result, '{"ok":true}');
+  assert.ok(busyTransitions.includes(true) && busyTransitions[busyTransitions.length - 1] === false);
+  client.dispose();
+
+  console.log('[smoke] Playground UX features (#code=, TS snippet, SVG DAG, SARIF 2.1.0, Worker lifecycle) PASSED.');
+}
+
 async function runSmoke(requireWasm) {
   const samples = await import(pathToFileURL(path.join(WEB_DIR, 'samples.js')).href);
   const npm520Json = fs.readFileSync(path.join(WEB_DIR, 'samples', 'npm-lock-520pkgs.json'), 'utf8');
@@ -490,6 +758,8 @@ async function runSmoke(requireWasm) {
   const jsApi = wrapJsModule(jsMod);
   const jsOutputs = runSuiteOnBackend(jsApi, samples, npm520Json, 'js-esm');
   console.log(`[smoke] JS ESM PASSED (${jsOutputs.size} checks verified).`);
+
+  await runFeatureSmoke(jsOutputs, samples);
 
   const wasmOk = await supportsWasmJsString();
   if (!wasmOk) {
