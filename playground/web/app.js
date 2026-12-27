@@ -1,4 +1,4 @@
-import { loadRuntime } from './runtime.js';
+import { createWorkerRuntime } from './runtime.js';
 import {
   SAMPLE_NPM_LOCKFILE,
   SAMPLE_CYCLONEDX_SBOM,
@@ -7,6 +7,13 @@ import {
 } from './samples.js';
 import { ProofDagViewer, formatProofValue } from './dag.js';
 import { DslCodeEditor } from './editor.js';
+import {
+  buildShareUrl,
+  decodeShareHash,
+  encodeSharePayload,
+  generateCoreTsSnippet,
+} from './share.js';
+import { buildSarifReport, buildStandaloneProofDagSvg } from './export.js';
 import {
   DOCS_URL,
   DSL_CHEATSHEET,
@@ -28,6 +35,15 @@ const state = {
   lang: 'en',
   guideHidden: false,
   mode: 'audit', // 'audit' | 'playground'
+  workerBusy: false,
+  auditSeq: 0,
+  pgSeq: 0,
+  dagSeq: 0,
+  hashSeq: 0,
+  auditWorkerGen: -1,
+  pgWorkerGen: -1,
+  auditOps: [],
+  lastPgRun: null,
   // Audit state
   auditInitialized: false,
   auditBackend: null,
@@ -52,7 +68,7 @@ const state = {
   pgData: null,
   pgActiveRel: null,
   pgPreset: 'sbom',
-  pgScenario: 'sbom', // 'sbom' | 'guard' | 'rbac' | 'mesh' | 'ssa' | 'e006' | 'audit-rules'
+  pgScenario: 'sbom', // 'sbom' | 'guard' | 'rbac' | 'mesh' | 'ssa' | 'e006' | 'audit-rules' | 'shared'
   pgSelectedRowIdx: 0,
   lastDiagCode: null,
   lastDiagLine: null,
@@ -69,6 +85,84 @@ const state = {
 
 function dict() {
   return I18N[state.lang] || I18N.en;
+}
+
+async function copyTextToClipboard(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback on restricted / non-secure origins
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } finally {
+    document.body.removeChild(ta);
+  }
+  if (!ok) throw new Error('Clipboard write unavailable');
+  return true;
+}
+
+function triggerFileDownload(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const feedbackTimers = new WeakMap();
+function flashButtonFeedback(btn, tempText, restoreText, ok = true) {
+  if (!btn) return;
+  const prev = feedbackTimers.get(btn);
+  if (prev) clearTimeout(prev);
+  btn.textContent = tempText;
+  btn.classList.toggle('copied-ok', ok);
+  const t = setTimeout(() => {
+    btn.classList.remove('copied-ok');
+    btn.textContent = restoreText();
+    feedbackTimers.delete(btn);
+  }, 1600);
+  feedbackTimers.set(btn, t);
+}
+
+function syncWorkerBusyUi(busy) {
+  state.workerBusy = Boolean(busy);
+  const cancelBtn = $('btn-pg-cancel');
+  if (cancelBtn) {
+    cancelBtn.classList.toggle('hidden', !state.workerBusy || !state.rt?.usingWorker);
+  }
+  if (state.workerBusy) {
+    const statTime = $('stat-time');
+    if (statTime) statTime.textContent = dict().statusRunning;
+  } else {
+    updateTopStats(state.lastStats, state.lastElapsedMs);
+  }
+}
+
+function registerServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  if (typeof window === 'undefined') return;
+  const proto = window.location.protocol;
+  if (proto !== 'https:' && proto !== 'http:') return;
+  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => {
+    console.info('[latticelog] Service Worker registration skipped:', err?.message || err);
+  });
 }
 
 function fmtMs(ms) {
@@ -95,6 +189,13 @@ function getAuditSourceDisplayName() {
   if (state.auditSourceKind === 'cdx') return d.sampleCdxName;
   if (state.auditSourceKind === '520') return d.sample520Name;
   return state.auditCustomName || 'custom.json';
+}
+
+function getAuditSourceFilename() {
+  if (state.auditSourceKind === 'npm') return 'package-lock.json';
+  if (state.auditSourceKind === 'cdx') return 'cyclonedx-sbom.json';
+  if (state.auditSourceKind === '520') return 'npm-lock-520pkgs.json';
+  return state.auditCustomName || 'manifest.json';
 }
 
 function renderLoadedSourceLabel() {
@@ -315,6 +416,11 @@ function renderDagHeaderText() {
   $('btn-dag-fit').textContent = d.btnFit;
   $('btn-dag-fit').title = d.btnFitTitle;
   $('btn-dag-zoom-in').title = d.btnZoomInTitle;
+  const svgBtn = $('btn-dag-export-svg');
+  if (svgBtn) {
+    svgBtn.textContent = d.btnExportSvg;
+    svgBtn.title = d.btnExportSvgTitle;
+  }
   $('btn-dag-toggle-json').textContent = state.dagJsonMode ? d.btnSvgGraph : d.btnRawJson;
   syncCameraModeButtons(state.dagViewer?.cameraMode || 'fit');
 
@@ -398,6 +504,11 @@ function applyLanguage(lang, { persist = false } = {}) {
   $('btn-sample-npm').textContent = d.btnSampleNpm;
   $('btn-sample-cdx').textContent = d.btnSampleCdx;
   $('btn-sample-520').textContent = d.btnSample520;
+  const auditSarifBtn = $('btn-audit-export-sarif');
+  if (auditSarifBtn) {
+    auditSarifBtn.textContent = d.btnExportSarif;
+    auditSarifBtn.title = d.btnExportSarifTitle;
+  }
   $('btn-open-audit-rules').textContent = d.btnInspectRules;
   $('btn-open-audit-rules').title = d.btnInspectRulesTitle;
   $('audit-error-title').textContent = d.auditErrorTitle;
@@ -436,6 +547,28 @@ function applyLanguage(lang, { persist = false } = {}) {
   $('pg-prov-label').textContent = d.pgProvLabel;
   $('pg-narrow-label').textContent = d.pgNarrowLabel;
   $('pg-thresh-label').textContent = d.pgThreshLabel;
+  if ($('pg-timeout-label')) $('pg-timeout-label').textContent = d.pgTimeoutLabel;
+  if ($('pg-timeout-off-opt')) $('pg-timeout-off-opt').textContent = d.pgTimeoutOff;
+  const shareBtn = $('btn-pg-share');
+  if (shareBtn && !feedbackTimers.has(shareBtn)) {
+    shareBtn.textContent = d.btnShareLink;
+    shareBtn.title = d.btnShareLinkTitle;
+  }
+  const copyTsBtn = $('btn-pg-copy-ts');
+  if (copyTsBtn && !feedbackTimers.has(copyTsBtn)) {
+    copyTsBtn.textContent = d.btnCopyTs;
+    copyTsBtn.title = d.btnCopyTsTitle;
+  }
+  const cancelBtn = $('btn-pg-cancel');
+  if (cancelBtn) {
+    cancelBtn.textContent = d.btnCancelRun;
+    cancelBtn.title = d.btnCancelRunTitle;
+  }
+  const pgSarifBtn = $('btn-pg-export-sarif');
+  if (pgSarifBtn) {
+    pgSarifBtn.textContent = d.btnExportSarif;
+    pgSarifBtn.title = d.btnExportSarifTitle;
+  }
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || '');
   $('btn-pg-run').textContent = d.btnPgRun;
   $('btn-pg-run').title = `${d.btnPgRun} (${isMac ? '⌘↵' : 'Ctrl+↵'})`;
@@ -505,7 +638,7 @@ function setMode(mode) {
     if (state.editor) state.editor.updateMetrics();
     if (!state.pgInitialized) {
       loadPlaygroundPreset(state.pgPreset, true);
-    } else if (state.pgData && state.pgBackend !== state.rt?.backend) {
+    } else if (state.pgData && (state.pgBackend !== state.rt?.backend || state.pgWorkerGen !== state.rt?.generation)) {
       runPlayground(state.pgActiveRel);
     } else if (state.pgData) {
       updateTopStats(state.pgData.stats, state.pgElapsedMs);
@@ -522,7 +655,10 @@ function setMode(mode) {
   } else if (mode === 'audit') {
     if (!state.auditInitialized) {
       loadAuditDocument(JSON.stringify(SAMPLE_NPM_LOCKFILE), 'npm');
-    } else if (state.auditData && state.auditBackend !== state.rt?.backend) {
+    } else if (
+      state.auditData &&
+      (state.auditBackend !== state.rt?.backend || state.auditWorkerGen !== state.rt?.generation)
+    ) {
       loadAuditDocument(state.auditRawDoc, state.auditSourceKind, state.auditCustomName);
     } else if (state.auditData) {
       updateTopStats(state.auditData.stats, state.auditElapsedMs);
@@ -645,11 +781,34 @@ function clearAuditDisplay() {
   renderLoadedSourceLabel();
 }
 
-function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
+async function ensureAuditSessionLive() {
+  if (
+    state.auditRawDoc &&
+    (state.auditWorkerGen !== state.rt.generation || state.auditBackend !== state.rt.backend)
+  ) {
+    const { result: reloadRaw } = await state.rt.call('audit_load', [state.auditRawDoc, '[]']);
+    let latest = JSON.parse(reloadRaw);
+    if (!latest.ok) {
+      throw new Error(latest.diagnostic || latest.message || 'Failed to restore audit session');
+    }
+    for (const op of state.auditOps) {
+      const { result: opRaw } = await state.rt.call(op.method, op.args);
+      const opRes = JSON.parse(opRaw);
+      if (opRes.ok) latest = opRes;
+    }
+    state.auditData = latest;
+    state.auditWorkerGen = state.rt.generation;
+    state.auditBackend = state.rt.backend;
+  }
+}
+
+async function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
+  const reqSeq = ++state.auditSeq;
   state.auditInitialized = true;
   state.auditRawDoc = jsonStr;
   state.auditSourceKind = sourceKind;
   state.auditCustomName = customName;
+  state.auditOps = [];
   syncActiveSampleButtons(sourceKind);
   state.lastWhatIfAction = null;
   state.auditSelectedKey = null;
@@ -661,9 +820,28 @@ function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
   clearAuditError();
   $('whatif-banner').classList.remove('visible');
 
-  const t0 = performance.now();
-  const raw = state.rt.api.audit_load(jsonStr, '[]');
-  const elapsed = performance.now() - t0;
+  let raw;
+  let elapsed = 0;
+  try {
+    const res = await state.rt.call('audit_load', [jsonStr, '[]']);
+    raw = res.result;
+    elapsed = res.elapsedMs;
+  } catch (err) {
+    if (reqSeq !== state.auditSeq) return;
+    const code = err?.code || 'E_WORKER';
+    clearAuditDisplay();
+    state.auditBackend = null;
+    state.lastAuditErrCode = code;
+    renderScenarioCard();
+    showAuditError(err?.diagnostic || err?.message || String(err));
+    if (state.mode === 'audit') {
+      updateTopStats(null, elapsed);
+      clearProofDag(dict().dagEmptyDiagError(code), { kind: 'diag_error', code });
+    }
+    return;
+  }
+  if (reqSeq !== state.auditSeq) return;
+
   const data = JSON.parse(raw);
   state.auditElapsedMs = elapsed;
 
@@ -683,6 +861,7 @@ function loadAuditDocument(jsonStr, sourceKind = 'custom', customName = '') {
 
   state.auditData = data;
   state.auditBackend = state.rt.backend;
+  state.auditWorkerGen = state.rt.generation;
   state.auditBaseline = {
     prod: data.prod_dist.length,
     vuln: data.vuln_impacts.length,
@@ -775,11 +954,23 @@ function renderAuditAll(elapsedMs, whatIfAction, { autoExplain = false } = {}) {
   renderWhatIfVex();
 }
 
-function explainAuditRow(rel, keyArr) {
-  const t0 = performance.now();
-  const resp = state.rt.api.audit_explain(rel, JSON.stringify(keyArr));
-  const elapsed = performance.now() - t0;
-  showProofDag(rel, keyArr, resp, elapsed);
+async function explainAuditRow(rel, keyArr) {
+  const dagSeq = ++state.dagSeq;
+  try {
+    await ensureAuditSessionLive();
+    const { result: resp, elapsedMs } = await state.rt.call('audit_explain', [rel, JSON.stringify(keyArr)]);
+    if (dagSeq !== state.dagSeq) return;
+    showProofDag(rel, keyArr, resp, elapsedMs);
+  } catch (err) {
+    if (dagSeq !== state.dagSeq) return;
+    const errPayload = JSON.stringify({
+      ok: false,
+      code: err?.code || 'E_WORKER',
+      message: err?.message || String(err),
+      diagnostic: err?.diagnostic || err?.message || String(err),
+    });
+    showProofDag(rel, keyArr, errPayload, 0);
+  }
 }
 
 function buildTableHead(cols) {
@@ -1026,17 +1217,30 @@ function renderWhatIfEdges() {
     );
     btn.type = 'button';
     btn.setAttribute('data-edge-toggle', '');
-    btn.addEventListener('click', () => {
-      const t0 = performance.now();
-      const raw = state.rt.api.audit_toggle_edge(e.src, e.dst, !e.removed);
-      const elapsed = performance.now() - t0;
-      const next = JSON.parse(raw);
-      if (next.ok) {
-        clearAuditError();
-        state.auditData = next;
-        renderAuditAll(elapsed, `${!e.removed ? 'retract' : 'add_fact'} ${e.src}→${e.dst}`, { autoExplain: true });
-      } else {
-        showAuditError(next.diagnostic || next.message);
+    btn.addEventListener('click', async () => {
+      const reqSeq = ++state.auditSeq;
+      try {
+        await ensureAuditSessionLive();
+        const { result: raw, elapsedMs: elapsed } = await state.rt.call('audit_toggle_edge', [
+          e.src,
+          e.dst,
+          !e.removed,
+        ]);
+        if (reqSeq !== state.auditSeq) return;
+        const next = JSON.parse(raw);
+        if (next.ok) {
+          clearAuditError();
+          state.auditOps.push({ method: 'audit_toggle_edge', args: [e.src, e.dst, !e.removed] });
+          state.auditData = next;
+          state.auditBackend = state.rt.backend;
+          state.auditWorkerGen = state.rt.generation;
+          renderAuditAll(elapsed, `${!e.removed ? 'retract' : 'add_fact'} ${e.src}→${e.dst}`, { autoExplain: true });
+        } else {
+          showAuditError(next.diagnostic || next.message);
+        }
+      } catch (err) {
+        if (reqSeq !== state.auditSeq) return;
+        showAuditError(err?.diagnostic || err?.message || String(err));
       }
     });
 
@@ -1070,19 +1274,29 @@ function renderWhatIfVex() {
     cb.type = 'checkbox';
     cb.checked = Boolean(c.exempt);
     cb.setAttribute('data-vex-toggle', '');
-    cb.addEventListener('change', (ev) => {
+    cb.addEventListener('change', async (ev) => {
       const exempt = ev.target.checked;
-      const t0 = performance.now();
-      const raw = state.rt.api.audit_toggle_vex(c.pkg, c.cve, exempt);
-      const elapsed = performance.now() - t0;
-      const next = JSON.parse(raw);
-      if (next.ok) {
-        clearAuditError();
-        state.auditData = next;
-        renderAuditAll(elapsed, `${exempt ? 'VEX exempt' : 'un-exempt'} ${c.cve}`, { autoExplain: true });
-      } else {
+      const reqSeq = ++state.auditSeq;
+      try {
+        await ensureAuditSessionLive();
+        const { result: raw, elapsedMs: elapsed } = await state.rt.call('audit_toggle_vex', [c.pkg, c.cve, exempt]);
+        if (reqSeq !== state.auditSeq) return;
+        const next = JSON.parse(raw);
+        if (next.ok) {
+          clearAuditError();
+          state.auditOps.push({ method: 'audit_toggle_vex', args: [c.pkg, c.cve, exempt] });
+          state.auditData = next;
+          state.auditBackend = state.rt.backend;
+          state.auditWorkerGen = state.rt.generation;
+          renderAuditAll(elapsed, `${exempt ? 'VEX exempt' : 'un-exempt'} ${c.cve}`, { autoExplain: true });
+        } else {
+          ev.target.checked = !exempt;
+          showAuditError(next.diagnostic || next.message);
+        }
+      } catch (err) {
+        if (reqSeq !== state.auditSeq) return;
         ev.target.checked = !exempt;
-        showAuditError(next.diagnostic || next.message);
+        showAuditError(err?.diagnostic || err?.message || String(err));
       }
     });
 
@@ -1143,7 +1357,50 @@ function syncQueryBarEnabled() {
   if (btn) btn.disabled = !enabled;
 }
 
-function runPlayground(preferredRel = null) {
+function showPlaygroundErrorState(code, diagText, prov, elapsed) {
+  state.lastDiagCode = code;
+  state.lastDiagLine = parseDiagnosticLine(diagText);
+  state.pgData = null;
+  state.pgBackend = null;
+  state.pgActiveRel = null;
+  state.pgSelectedRowIdx = -1;
+  state.pgProvEnabled = prov;
+  syncQueryBarEnabled();
+  if (state.editor) state.editor.setErrorLine(state.lastDiagLine);
+  $('pg-diag-box').classList.add('visible');
+  $('pg-diag-title').textContent = dict().pgDiagTitle(code);
+  $('pg-diag-pre').textContent = diagText;
+  syncDiagJumpButton();
+  renderPlaygroundTabs();
+  renderPlaygroundTable({ autoExplainFirst: false });
+  if (state.mode === 'playground') {
+    clearProofDag(
+      dict().dagEmptyDiagError(code),
+      { kind: 'diag_error', code },
+      makeDiagJumpAction(),
+    );
+    updateTopStats(null, elapsed);
+  }
+}
+
+async function ensurePlaygroundSessionLive() {
+  if (
+    state.lastPgRun &&
+    (state.pgWorkerGen !== state.rt.generation || state.pgBackend !== state.rt.backend)
+  ) {
+    const { src, prov, narrowIters, thresholdsCsv } = state.lastPgRun;
+    const { result: raw } = await state.rt.call('playground_run_opts', [src, prov, narrowIters, thresholdsCsv]);
+    const data = JSON.parse(raw);
+    if (!data.ok) {
+      throw new Error(data.diagnostic || data.message || 'Failed to restore playground session');
+    }
+    state.pgWorkerGen = state.rt.generation;
+    state.pgBackend = state.rt.backend;
+  }
+}
+
+async function runPlayground(preferredRel = null) {
+  const reqSeq = ++state.pgSeq;
   state.pgInitialized = true;
   const src = $('dsl-editor').value;
   const prov = $('pg-prov-toggle').checked;
@@ -1157,42 +1414,34 @@ function runPlayground(preferredRel = null) {
   if (state.editor) state.editor.setErrorLine(null);
   syncDiagJumpButton();
 
-  const t0 = performance.now();
-  const raw = state.rt.api.playground_run_opts(src, prov, narrowIters, thresholdsCsv);
-  const elapsed = performance.now() - t0;
+  let raw;
+  let elapsed = 0;
+  try {
+    const res = await state.rt.call('playground_run_opts', [src, prov, narrowIters, thresholdsCsv]);
+    raw = res.result;
+    elapsed = res.elapsedMs;
+  } catch (err) {
+    if (reqSeq !== state.pgSeq) return;
+    const code = err?.code || 'E_WORKER';
+    const diagText = err?.diagnostic || err?.message || String(err);
+    state.pgElapsedMs = elapsed;
+    showPlaygroundErrorState(code, diagText, prov, elapsed);
+    return;
+  }
+  if (reqSeq !== state.pgSeq) return;
+
   const data = JSON.parse(raw);
   state.pgElapsedMs = elapsed;
 
   if (!data.ok) {
-    const diagText = data.diagnostic || data.message;
-    state.lastDiagCode = data.code;
-    state.lastDiagLine = parseDiagnosticLine(diagText);
-    state.pgData = null;
-    state.pgBackend = null;
-    state.pgActiveRel = null;
-    state.pgSelectedRowIdx = -1;
-    state.pgProvEnabled = prov;
-    syncQueryBarEnabled();
-    if (state.editor) state.editor.setErrorLine(state.lastDiagLine);
-    $('pg-diag-box').classList.add('visible');
-    $('pg-diag-title').textContent = dict().pgDiagTitle(data.code);
-    $('pg-diag-pre').textContent = diagText;
-    syncDiagJumpButton();
-    renderPlaygroundTabs();
-    renderPlaygroundTable({ autoExplainFirst: false });
-    if (state.mode === 'playground') {
-      clearProofDag(
-        dict().dagEmptyDiagError(data.code),
-        { kind: 'diag_error', code: data.code },
-        makeDiagJumpAction(),
-      );
-      updateTopStats(null, elapsed);
-    }
+    showPlaygroundErrorState(data.code || 'ERR', data.diagnostic || data.message, prov, elapsed);
     return;
   }
 
   state.pgData = data;
+  state.lastPgRun = { src, prov, narrowIters, thresholdsCsv };
   state.pgBackend = state.rt.backend;
+  state.pgWorkerGen = state.rt.generation;
   state.pgProvEnabled = prov;
   syncQueryBarEnabled();
   if (state.mode === 'playground') {
@@ -1279,15 +1528,30 @@ function renderPlaygroundTabs() {
   wrap.replaceChildren(frag);
 }
 
-function explainPlaygroundRow(relObj, row) {
+async function explainPlaygroundRow(relObj, row) {
+  const dagSeq = ++state.dagSeq;
   const keyArr = [];
   for (let i = 0; i < relObj.key_arity; i++) {
     keyArr.push(row[relObj.cols[i]]);
   }
-  const t0 = performance.now();
-  const resp = state.rt.api.playground_explain(relObj.name, JSON.stringify(keyArr));
-  const elapsed = performance.now() - t0;
-  showProofDag(relObj.name, keyArr, resp, elapsed);
+  try {
+    await ensurePlaygroundSessionLive();
+    const { result: resp, elapsedMs } = await state.rt.call('playground_explain', [
+      relObj.name,
+      JSON.stringify(keyArr),
+    ]);
+    if (dagSeq !== state.dagSeq) return;
+    showProofDag(relObj.name, keyArr, resp, elapsedMs);
+  } catch (err) {
+    if (dagSeq !== state.dagSeq) return;
+    const errPayload = JSON.stringify({
+      ok: false,
+      code: err?.code || 'E_WORKER',
+      message: err?.message || String(err),
+      diagnostic: err?.diagnostic || err?.message || String(err),
+    });
+    showProofDag(relObj.name, keyArr, errPayload, 0);
+  }
 }
 
 function renderPlaygroundTable({ autoExplainFirst = false } = {}) {
@@ -1360,9 +1624,46 @@ function parseBootParams() {
 }
 
 async function initBackend(preferred = 'auto') {
-  state.rt = await loadRuntime(preferred);
+  if (!state.rt) {
+    const initialTimeout = Number($('pg-timeout-ms')?.value ?? 10000);
+    state.rt = createWorkerRuntime({
+      preferred,
+      timeoutMs: Number.isFinite(initialTimeout) ? initialTimeout : 10000,
+      onBusyChange: syncWorkerBusyUi,
+    });
+  }
+  await state.rt.init(preferred);
   $('engine-version').textContent = `v${state.rt.version}`;
   renderBackendBadge();
+}
+
+function hydrateSharedPayload(shared) {
+  state.pgInitialized = true;
+  const matchedPreset = shared.preset && Object.hasOwn(PLAYGROUND_PRESETS, shared.preset) ? shared.preset : null;
+  if (matchedPreset) {
+    state.pgPreset = matchedPreset;
+  }
+  state.pgScenario = matchedPreset || 'shared';
+  document.querySelectorAll('[data-preset]').forEach((b) => {
+    b.classList.toggle('active-preset', Boolean(matchedPreset && b.getAttribute('data-preset') === matchedPreset));
+  });
+  $('pg-prov-toggle').checked = shared.prov !== false;
+  if ($('pg-narrow-iters')) $('pg-narrow-iters').value = String(shared.narrowIters ?? 4);
+  if ($('pg-thresholds')) $('pg-thresholds').value = shared.thresholds ?? '0,8,64,128';
+  if (state.editor) {
+    state.editor.setValue(shared.dsl);
+  } else {
+    $('dsl-editor').value = shared.dsl;
+  }
+  state.mode = 'playground';
+  $('mode-audit-btn').classList.remove('active');
+  $('mode-playground-btn').classList.add('active');
+  $('audit-view').classList.add('hidden');
+  $('playground-view').classList.remove('hidden');
+  renderMobileTabLabels();
+  renderScenarioCard();
+  if (state.editor) state.editor.updateMetrics();
+  runPlayground(shared.activeRel || null);
 }
 
 async function main() {
@@ -1390,6 +1691,7 @@ async function main() {
     ro.observe($('dag-svg-container'));
   }
   applyLanguage(state.lang, { persist: false });
+  registerServiceWorker();
 
   await initBackend(boot.backend);
 
@@ -1454,7 +1756,24 @@ async function main() {
       showAuditError(dict().sample520Failed(err.message));
     }
   });
-  $('btn-open-audit-rules').addEventListener('click', () => {
+  $('btn-audit-export-sarif')?.addEventListener('click', () => {
+    if (!state.auditData) {
+      showAuditError(dict().auditNeedDocSarif);
+      return;
+    }
+    const report = buildSarifReport({
+      mode: 'audit',
+      auditData: state.auditData,
+      sourceName: getAuditSourceFilename(),
+      engineVersion: state.rt?.version || '0.2.2',
+    });
+    triggerFileDownload(
+      'latticelog-audit.sarif.json',
+      `${JSON.stringify(report, null, 2)}\n`,
+      'application/sarif+json;charset=utf-8',
+    );
+  });
+  $('btn-open-audit-rules').addEventListener('click', async () => {
     state.pgInitialized = true;
     state.pgScenario = 'audit-rules';
     document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active-preset'));
@@ -1465,12 +1784,17 @@ async function main() {
     $('playground-view').classList.remove('hidden');
     renderMobileTabLabels();
     renderScenarioCard();
-    const rulesSrc =
-      state.rt.api.audit_rules_dsl() +
-      '\n// Add facts below and click Run!\nRoot("app").\nPkg("app", "app", "1.0.0", false).\nPkgLic("app", "MIT").\n';
-    state.editor.setValue(rulesSrc);
-    state.editor.updateMetrics();
-    runPlayground('ProdDist');
+    try {
+      const { result: auditRules } = await state.rt.call('audit_rules_dsl', []);
+      const rulesSrc =
+        auditRules +
+        '\n// Add facts below and click Run!\nRoot("app").\nPkg("app", "app", "1.0.0", false).\nPkgLic("app", "MIT").\n';
+      state.editor.setValue(rulesSrc);
+      state.editor.updateMetrics();
+      runPlayground('ProdDist');
+    } catch (err) {
+      showPlaygroundErrorState(err?.code || 'E_WORKER', err?.diagnostic || err?.message || String(err), true, 0);
+    }
   });
 
   // Full-workspace drag-and-drop overlay + toolbar file picker
@@ -1565,7 +1889,7 @@ async function main() {
   $('btn-reset-whatif').addEventListener('click', () => {
     if (state.auditRawDoc) loadAuditDocument(state.auditRawDoc, state.auditSourceKind, state.auditCustomName);
   });
-  $('custom-cve-form').addEventListener('submit', (e) => {
+  $('custom-cve-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.auditData) {
       showAuditError(dict().auditNeedDoc);
@@ -1576,23 +1900,31 @@ async function main() {
     const sev = $('cve-sev').value;
     const sum = $('cve-sum').value.trim();
     if (!pkg || !cve) return;
-    const t0 = performance.now();
-    const raw = state.rt.api.audit_add_cve(pkg, cve, sev, sum);
-    const elapsed = performance.now() - t0;
-    const next = JSON.parse(raw);
-    if (next.ok) {
-      clearAuditError();
-      state.auditData = next;
-      state.auditBackend = state.rt.backend;
-      renderAuditAll(elapsed, `add_fact Cve(${pkg}, ${cve})`, { autoExplain: true });
-      $('cve-pkg').value = '';
-      $('cve-id').value = '';
-    } else {
-      showAuditError(next.diagnostic || next.message);
+    const reqSeq = ++state.auditSeq;
+    try {
+      await ensureAuditSessionLive();
+      const { result: raw, elapsedMs: elapsed } = await state.rt.call('audit_add_cve', [pkg, cve, sev, sum]);
+      if (reqSeq !== state.auditSeq) return;
+      const next = JSON.parse(raw);
+      if (next.ok) {
+        clearAuditError();
+        state.auditOps.push({ method: 'audit_add_cve', args: [pkg, cve, sev, sum] });
+        state.auditData = next;
+        state.auditBackend = state.rt.backend;
+        state.auditWorkerGen = state.rt.generation;
+        renderAuditAll(elapsed, `add_fact Cve(${pkg}, ${cve})`, { autoExplain: true });
+        $('cve-pkg').value = '';
+        $('cve-id').value = '';
+      } else {
+        showAuditError(next.diagnostic || next.message);
+      }
+    } catch (err) {
+      if (reqSeq !== state.auditSeq) return;
+      showAuditError(err?.diagnostic || err?.message || String(err));
     }
   });
 
-  // Playground presets & execution
+  // Playground presets, timeout, cancel, share, TS export & execution
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => loadPlaygroundPreset(btn.getAttribute('data-preset'), true));
   });
@@ -1603,6 +1935,66 @@ async function main() {
     state.editor.setValue(E006_ERROR_SNIPPET);
     runPlayground();
   });
+  $('pg-timeout-ms')?.addEventListener('change', (e) => {
+    state.rt?.setTimeoutMs(Number(e.target.value));
+  });
+  $('btn-pg-cancel')?.addEventListener('click', async () => {
+    await state.rt?.cancel();
+  });
+  $('btn-pg-share')?.addEventListener('click', async () => {
+    const btn = $('btn-pg-share');
+    try {
+      const token = await encodeSharePayload({
+        dsl: $('dsl-editor').value,
+        prov: $('pg-prov-toggle').checked,
+        narrowIters: Number($('pg-narrow-iters')?.value ?? 4) || 0,
+        thresholds: $('pg-thresholds')?.value ?? '0,8,64,128',
+        activeRel: state.pgActiveRel,
+        preset: state.pgScenario === state.pgPreset ? state.pgPreset : null,
+      });
+      const shareUrl = buildShareUrl(window.location.href, token);
+      try {
+        window.history.replaceState(null, '', shareUrl);
+      } catch {
+        // Ignore history restrictions on opaque origins
+      }
+      await copyTextToClipboard(shareUrl);
+      flashButtonFeedback(btn, dict().btnShareCopied, () => dict().btnShareLink, true);
+    } catch {
+      flashButtonFeedback(btn, dict().btnShareFailed, () => dict().btnShareLink, false);
+    }
+  });
+  $('btn-pg-copy-ts')?.addEventListener('click', async () => {
+    const btn = $('btn-pg-copy-ts');
+    try {
+      const snippet = generateCoreTsSnippet({
+        dsl: $('dsl-editor').value,
+        activeRel: state.pgActiveRel,
+        prov: $('pg-prov-toggle').checked,
+        narrowIters: Number($('pg-narrow-iters')?.value ?? 4) || 0,
+        thresholds: $('pg-thresholds')?.value ?? '0,8,64,128',
+      });
+      await copyTextToClipboard(snippet);
+      flashButtonFeedback(btn, dict().btnCopyTsCopied, () => dict().btnCopyTs, true);
+    } catch {
+      flashButtonFeedback(btn, dict().btnShareFailed, () => dict().btnCopyTs, false);
+    }
+  });
+  $('btn-pg-export-sarif')?.addEventListener('click', () => {
+    if (!state.pgData) return;
+    const report = buildSarifReport({
+      mode: 'playground',
+      pgData: state.pgData,
+      activeRel: state.pgActiveRel,
+      sourceName: 'playground.dl',
+      engineVersion: state.rt?.version || '0.2.2',
+    });
+    triggerFileDownload(
+      'latticelog-playground.sarif.json',
+      `${JSON.stringify(report, null, 2)}\n`,
+      'application/sarif+json;charset=utf-8',
+    );
+  });
   $('btn-diag-jump').addEventListener('click', () => jumpToEditorLine(state.lastDiagLine));
   $('btn-pg-run').addEventListener('click', () => runPlayground(state.pgActiveRel));
   $('dsl-editor').addEventListener('keydown', (e) => {
@@ -1611,7 +2003,7 @@ async function main() {
       runPlayground(state.pgActiveRel);
     }
   });
-  $('btn-pg-query-rel').addEventListener('click', () => {
+  $('btn-pg-query-rel').addEventListener('click', async () => {
     const rel = $('pg-rel-input').value.trim();
     if (!rel) return;
     const box = $('pg-query-diag');
@@ -1623,23 +2015,48 @@ async function main() {
       return;
     }
     state.lastQueryNeedRun = false;
-    const res = JSON.parse(state.rt.api.playground_query_rel(rel));
-    if (!res.ok) {
-      pre.textContent = res.diagnostic || res.message;
-    } else {
-      pre.textContent = `${dict().pgQueryOk(res.rel, res.rows.length)}\n${JSON.stringify(res.rows, null, 2)}`;
+    try {
+      await ensurePlaygroundSessionLive();
+      const { result: raw } = await state.rt.call('playground_query_rel', [rel]);
+      const res = JSON.parse(raw);
+      if (!res.ok) {
+        pre.textContent = res.diagnostic || res.message;
+      } else {
+        pre.textContent = `${dict().pgQueryOk(res.rel, res.rows.length)}\n${JSON.stringify(res.rows, null, 2)}`;
+      }
+    } catch (err) {
+      pre.textContent = err?.diagnostic || err?.message || String(err);
     }
   });
 
-  // DAG controls
+  // DAG controls + standalone SVG download
   $('btn-dag-focus').addEventListener('click', () => state.dagViewer.focusRoot());
   $('btn-dag-zoom-in').addEventListener('click', () => state.dagViewer.zoomBy(1.2));
   $('btn-dag-zoom-out').addEventListener('click', () => state.dagViewer.zoomBy(0.83));
   $('btn-dag-fit').addEventListener('click', () => state.dagViewer.fitToView());
+  $('btn-dag-export-svg')?.addEventListener('click', () => {
+    if (!state.lastDag) return;
+    const svgXml = buildStandaloneProofDagSvg(state.lastDag, {
+      lang: state.lang,
+      title: $('dag-target')?.textContent || 'latticelog Proof DAG',
+    });
+    triggerFileDownload('latticelog-proof-dag.svg', svgXml, 'image/svg+xml;charset=utf-8');
+  });
   $('btn-dag-toggle-json').addEventListener('click', () => setDagJsonMode(!state.dagJsonMode));
 
-  // Race-free initial route based on URLSearchParams
-  if (boot.preset) {
+  // React to `#code=` hash updates without reloading
+  window.addEventListener('hashchange', async () => {
+    const seq = ++state.hashSeq;
+    const shared = await decodeShareHash(window.location.hash);
+    if (seq !== state.hashSeq) return;
+    if (shared) hydrateSharedPayload(shared);
+  });
+
+  // Race-free initial route: `#code=` hash takes precedence over URLSearchParams
+  const initialShared = await decodeShareHash(window.location.hash);
+  if (initialShared) {
+    hydrateSharedPayload(initialShared);
+  } else if (boot.preset) {
     state.pgPreset = boot.preset;
     state.pgScenario = boot.preset;
     setMode('playground');

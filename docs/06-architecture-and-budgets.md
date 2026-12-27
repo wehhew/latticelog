@@ -38,7 +38,7 @@ Bits `[31:29]` hold a 3-bit type tag and bits `[28:0]` hold a 29-bit payload (`M
 | Tag | Name | What Lives in the Payload / Backing Pool | Arena Budget Charge |
 | :-: | :--- | :--- | :--- |
 | `0` | `TAG_INLINE_INT` | 29-bit two's-complement signed `Int64` in `[-2^28, 2^28 - 1]` (`[-268_435_456, 268_435_455]`) | **0 cells** (zero heap alloc) |
-| `1` | `TAG_SPECIAL` | Built-in constants: `0=false`, `1=true`, `2=val_bottom` (internal), `3=val_top`, `4=val_interval_empty` | **0 cells** |
+| `1` | `TAG_SPECIAL` | Built-in constants: `0=false`, `1=true`, `2=val_bottom` (internal), `3=val_top`, `4=val_interval_empty`, `5=val_skip` (internal `Skip` sentinel, never persisted) | **0 cells** |
 | `2` | `TAG_STR` | Deduplicated UTF-16 `strings: Array[String]` (zero-alloc lookup on `StringView` hit) | `1` cell + `2 * utf16_len` bytes |
 | `3` | `TAG_BIG_INT` | Overflow `Int64` pool strictly outside `[-2^28, 2^28 - 1]` | `2` cells |
 | `4` | `TAG_FLOAT` | Canonical finite `Double` pool (`-0.0 -> +0.0`, keyed by `UInt64` bit pattern; rejects `NaN`/`±Inf`) | `2` cells |

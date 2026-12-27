@@ -102,13 +102,27 @@ test "taint: unsanitized Assign/CallArg flow raises TaintAlert with explain_json
   ignore(
     eng.load_json_str_rows(
       "Sink",
-      "[{\"sink\":\"exec\",\"var\":\"cmd\"}]",
+      "[{\"sink\":\"exec\",\"var\":\"cmd\",\"label\":\"untrusted\",\"file\":\"main.ts\",\"line\":10}]",
       strict_keys=true,
     ),
   )
   ignore(eng.run())
-  assert_true(query_has(eng, "TaintAlert", [Str("exec"), Str("cmd")]))
-  assert_proof_dag(eng, "TaintAlert", [Str("exec"), Str("cmd")])
+  assert_true(
+    query_has(eng, "TaintAlert", [
+      Str("exec"),
+      Str("cmd"),
+      Str("untrusted"),
+      Str("main.ts"),
+      Int(10L),
+    ]),
+  )
+  assert_proof_dag(eng, "TaintAlert", [
+    Str("exec"),
+    Str("cmd"),
+    Str("untrusted"),
+    Str("main.ts"),
+    Int(10L),
+  ])
 
   // Same fixture through the provenance runner.
   let facts =
@@ -116,10 +130,12 @@ test "taint: unsanitized Assign/CallArg flow raises TaintAlert with explain_json
     #|  "Source": [{"var":"user","label":"untrusted"}],
     #|  "Assign": [{"dst":"tmp","src":"user"}],
     #|  "CallArg": [{"callee_param":"cmd","arg":"tmp"}],
-    #|  "Sink": [{"sink":"exec","var":"cmd"}]
+    #|  "Sink": [{"sink":"exec","var":"cmd","label":"untrusted","file":"main.ts","line":10}]
     #|}
   let ran = run_taint_analysis(facts)
-  assert_eq(ran.query("TaintAlert"), [[Str("exec"), Str("cmd")]])
+  assert_eq(ran.query("TaintAlert"), [
+    [Str("exec"), Str("cmd"), Str("untrusted"), Str("main.ts"), Int(10L)],
+  ])
 }
 
 ///|
@@ -128,11 +144,16 @@ test "taint: sanitized flow produces 0 false TaintAlert rows" {
     #|{
     #|  "Source": [{"var":"user","label":"untrusted"}],
     #|  "Assign": [{"dst":"clean","src":"user"},{"dst":"out","src":"clean"}],
-    #|  "Sanitized": [{"var":"clean"}],
-    #|  "Sink": [{"sink":"exec","var":"out"},{"sink":"exec","var":"clean"}]
+    #|  "Sanitized": [{"var":"clean","label":"untrusted"}],
+    #|  "Sink": [
+    #|    {"sink":"exec","var":"out","label":"untrusted","file":"main.ts","line":20},
+    #|    {"sink":"exec","var":"clean","label":"untrusted","file":"main.ts","line":21}
+    #|  ]
     #|}
   let eng = run_taint_analysis(facts)
   assert_eq(eng.query("TaintAlert"), [])
+  // Verify clean/out do not hold empty Set([]) entries in Taint
+  assert_eq(eng.query("Taint"), [[Str("user"), Set([Str("untrusted")])]])
 }
 
 ///|
@@ -180,14 +201,21 @@ test "interval: undersized ArrayLen raises OutOfBoundsAlert with proof DAG" {
     #|  "LoopBound": [{"var":"i","limit":99}],
     #|  "LoopStep": [{"var":"i","delta":1}],
     #|  "ArrayLen": [{"site":"buf","max_idx":50}],
-    #|  "ArrayAccess": [{"site":"buf","var":"i"}]
+    #|  "ArrayAccess": [{"site":"buf","var":"i","file":"buf.mbt","line":14}]
     #|}
   let eng = run_interval_bounds(facts)
   assert_eq(eng.query("Bound"), [
     [Str("i"), Interval(lo=Some(0L), hi=Some(100L))],
   ])
-  assert_eq(eng.query("OutOfBoundsAlert"), [[Str("buf"), Str("i")]])
-  assert_proof_dag(eng, "OutOfBoundsAlert", [Str("buf"), Str("i")])
+  assert_eq(eng.query("OutOfBoundsAlert"), [
+    [Str("buf"), Str("i"), Str("buf.mbt"), Int(14L)],
+  ])
+  assert_proof_dag(eng, "OutOfBoundsAlert", [
+    Str("buf"),
+    Str("i"),
+    Str("buf.mbt"),
+    Int(14L),
+  ])
   let st = eng.stats()
   assert_true(st.widening_applied() >= 1)
   assert_true(st.narrowing_applied() >= 1)
@@ -228,7 +256,7 @@ test "interval: in-bounds narrowed loop [0, 100] produces 0 OutOfBoundsAlert" {
   ignore(
     eng.load_json_str_rows(
       "ArrayAccess",
-      "[{\"site\":\"buf\",\"var\":\"i\"}]",
+      "[{\"site\":\"buf\",\"var\":\"i\",\"file\":\"buf.mbt\",\"line\":22}]",
       strict_keys=true,
     ),
   )
@@ -343,7 +371,7 @@ test "ir loader rejects unknown table keys instead of silently reporting 0 alert
   let typo_json =
     #|{
     #|  "Soruce": [{"var":"user","label":"untrusted"}],
-    #|  "Sink": [{"sink":"exec","var":"user"}]
+    #|  "Sink": [{"sink":"exec","var":"user","label":"untrusted","file":"a.ts","line":1}]
     #|}
   let code = try {
     ignore(run_taint_analysis(typo_json))
@@ -396,4 +424,182 @@ test "resource: release then re-acquire produces 0 false alerts and attributes l
     }
     None => fail("MayLeak proof missing for re-acquired leak")
   }
+}
+
+///|
+test "issue #93: taint label-specific SanitizedSet + diff prevents label-washing and preserves Proof DAG" {
+  let facts =
+    #|{
+    #|  "Source": [
+    #|    {"var":"req_q","label":"xss"},
+    #|    {"var":"req_q","label":"sqli"}
+    #|  ],
+    #|  "Assign": [
+    #|    {"dst":"html_safe","src":"req_q"},
+    #|    {"dst":"sql_param","src":"html_safe"}
+    #|  ],
+    #|  "Sanitized": [
+    #|    {"var":"html_safe","label":"xss"}
+    #|  ],
+    #|  "Sink": [
+    #|    {"sink":"innerHTML","var":"html_safe","label":"xss","file":"web.ts","line":12},
+    #|    {"sink":"db.exec","var":"sql_param","label":"sqli","file":"db.ts","line":42}
+    #|  ]
+    #|}
+  let eng = run_taint_analysis(facts)
+  // `html_safe` stripped ONLY `xss`, retaining `sqli` as a SetUnion lattice value
+  assert_true(query_has(eng, "Taint", [Str("html_safe"), Set([Str("sqli")])]))
+  assert_true(query_has(eng, "Taint", [Str("sql_param"), Set([Str("sqli")])]))
+  // `xss` alert suppressed; `sqli` alert caught with full source coordinates & Proof DAG
+  assert_eq(eng.query("TaintAlert"), [
+    [Str("db.exec"), Str("sql_param"), Str("sqli"), Str("db.ts"), Int(42L)],
+  ])
+  assert_proof_dag(eng, "TaintAlert", [
+    Str("db.exec"),
+    Str("sql_param"),
+    Str("sqli"),
+    Str("db.ts"),
+    Int(42L),
+  ])
+}
+
+///|
+test "issue #93: const_prop Sub (flat_sub) and Mul (flat_mul) fold constants and propagate Top" {
+  let facts =
+    #|{
+    #|  "ConstDef": [
+    #|    {"var":"a","k":20},
+    #|    {"var":"b","k":7},
+    #|    {"var":"c","k":3},
+    #|    {"var":"ambig","k":1},
+    #|    {"var":"ambig","k":2}
+    #|  ],
+    #|  "Sub": [
+    #|    {"dst":"diff_ab","lhs":"a","rhs":"b"},
+    #|    {"dst":"diff_top","lhs":"a","rhs":"ambig"}
+    #|  ],
+    #|  "Mul": [
+    #|    {"dst":"prod","lhs":"diff_ab","rhs":"c"},
+    #|    {"dst":"prod_top","lhs":"ambig","rhs":"c"}
+    #|  ]
+    #|}
+  let eng = run_const_prop(facts)
+  let folded = eng.query("Folded")
+  assert_true(folded.contains([Str("diff_ab"), Int(13L)]))
+  assert_true(folded.contains([Str("prod"), Int(39L)]))
+  let conflicts = eng.query("ConstConflict")
+  assert_true(conflicts.contains([Str("ambig")]))
+  assert_true(conflicts.contains([Str("diff_top")]))
+  assert_true(conflicts.contains([Str("prod_top")]))
+}
+
+///|
+test "issue #93: interval DivZeroAlert triggers when 0 is in range and stays silent when excluded" {
+  let facts =
+    #|{
+    #|  "LoopInit": [
+    #|    {"var":"zero_idx","start":0},
+    #|    {"var":"pos_idx","start":1},
+    #|    {"var":"neg_span","start":-5},
+    #|    {"var":"neg_span","start":5},
+    #|    {"var":"strict_neg","start":-10},
+    #|    {"var":"strict_neg","start":-2}
+    #|  ],
+    #|  "LoopBound": [
+    #|    {"var":"zero_idx","limit":10},
+    #|    {"var":"pos_idx","limit":10}
+    #|  ],
+    #|  "LoopStep": [
+    #|    {"var":"zero_idx","delta":1},
+    #|    {"var":"pos_idx","delta":1}
+    #|  ],
+    #|  "DivOp": [
+    #|    {"site":"div_zero","divisor":"zero_idx","file":"math.mbt","line":18},
+    #|    {"site":"div_pos","divisor":"pos_idx","file":"math.mbt","line":24},
+    #|    {"site":"div_span","divisor":"neg_span","file":"math.mbt","line":30},
+    #|    {"site":"div_neg","divisor":"strict_neg","file":"math.mbt","line":36}
+    #|  ]
+    #|}
+  let eng = run_interval_bounds(facts)
+  assert_eq(eng.query("DivZeroAlert"), [
+    [Str("div_span"), Str("neg_span"), Str("math.mbt"), Int(30L)],
+    [Str("div_zero"), Str("zero_idx"), Str("math.mbt"), Int(18L)],
+  ])
+  assert_proof_dag(eng, "DivZeroAlert", [
+    Str("div_zero"),
+    Str("zero_idx"),
+    Str("math.mbt"),
+    Int(18L),
+  ])
+  assert_proof_dag(eng, "DivZeroAlert", [
+    Str("div_span"),
+    Str("neg_span"),
+    Str("math.mbt"),
+    Int(30L),
+  ])
+}
+
+///|
+test "issue #93: cyclic taint flow, direct Source+Sanitized, multi-label sanitize & negative OOB" {
+  // Cyclic Assign + CallArg with partial sanitization on both source & cycle node
+  let taint_facts =
+    #|{
+    #|  "Source": [
+    #|    {"var":"a","label":"xss"},
+    #|    {"var":"a","label":"sqli"},
+    #|    {"var":"a","label":"cmdi"}
+    #|  ],
+    #|  "Sanitized": [
+    #|    {"var":"a","label":"cmdi"},
+    #|    {"var":"b","label":"xss"},
+    #|    {"var":"p_san","label":"xss"},
+    #|    {"var":"clean_all","label":"xss"},
+    #|    {"var":"clean_all","label":"sqli"}
+    #|  ],
+    #|  "Assign": [
+    #|    {"dst":"b","src":"a"},
+    #|    {"dst":"a","src":"b"},
+    #|    {"dst":"clean_all","src":"a"}
+    #|  ],
+    #|  "CallArg": [
+    #|    {"callee_param":"p","arg":"b"},
+    #|    {"callee_param":"p_san","arg":"a"}
+    #|  ],
+    #|  "Sink": [
+    #|    {"sink":"sh","var":"a","label":"cmdi","file":"c.ts","line":1},
+    #|    {"sink":"html","var":"p","label":"xss","file":"c.ts","line":2},
+    #|    {"sink":"sql","var":"p","label":"sqli","file":"c.ts","line":3},
+    #|    {"sink":"sql","var":"clean_all","label":"sqli","file":"c.ts","line":4},
+    #|    {"sink":"html","var":"p_san","label":"xss","file":"c.ts","line":5},
+    #|    {"sink":"sql","var":"p_san","label":"sqli","file":"c.ts","line":6}
+    #|  ]
+    #|}
+  let eng = run_taint_analysis(taint_facts)
+  // `a` keeps xss+sqli (cmdi stripped at source); `b`, `p`, `p_san` keep only sqli; `clean_all` has no Taint row
+  assert_true(query_has(eng, "Taint", [Str("a"), Set([Str("sqli"), Str("xss")])]))
+  assert_true(query_has(eng, "Taint", [Str("b"), Set([Str("sqli")])]))
+  assert_true(query_has(eng, "Taint", [Str("p"), Set([Str("sqli")])]))
+  assert_true(query_has(eng, "Taint", [Str("p_san"), Set([Str("sqli")])]))
+  assert_eq(eng.query("Taint").length(), 4)
+  assert_eq(eng.query("TaintAlert"), [
+    [Str("sql"), Str("p"), Str("sqli"), Str("c.ts"), Int(3L)],
+    [Str("sql"), Str("p_san"), Str("sqli"), Str("c.ts"), Int(6L)],
+  ])
+
+  // Negative index OutOfBoundsAlert preserves (file, line)
+  let oob_facts =
+    #|{
+    #|  "LoopInit": [{"var":"neg","start":-1}],
+    #|  "ArrayAccess": [{"site":"arr","var":"neg","file":"neg.mbt","line":77}]
+    #|}
+  let iv_eng = run_interval_bounds(oob_facts)
+  assert_eq(iv_eng.query("OutOfBoundsAlert"), [
+    [Str("arr"), Str("neg"), Str("neg.mbt"), Int(77L)],
+  ])
+  assert_proof_dag(iv_eng, "OutOfBoundsAlert", [
+    Str("arr"),
+    Str("neg"),
+    Str("neg.mbt"),
+    Int(77L),
+  ])
 }

@@ -578,6 +578,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 /* Inline hairline metric strip */
@@ -1065,8 +1066,38 @@ table.data-table tbody tr.selected-row {
 .editor-opts {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
+}
+
+.editor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.timeout-select {
+  height: 24px;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+
+.btn.danger-btn {
+  background: rgba(229, 72, 77, 0.16);
+  border-color: rgba(229, 72, 77, 0.55);
+  color: #ff9ea2;
+}
+.btn.danger-btn:hover {
+  background: rgba(229, 72, 77, 0.28);
+  border-color: rgba(229, 72, 77, 0.78);
+  color: #ffd6d8;
+}
+
+.ghost-btn.copied-ok {
+  border-color: rgba(63, 185, 80, 0.55);
+  color: #77d484;
+  background: rgba(63, 185, 80, 0.12);
 }
 
 .inline-opt {
@@ -1263,6 +1294,7 @@ table.data-table tbody tr.selected-row {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .dag-title-group {
@@ -1290,6 +1322,7 @@ table.data-table tbody tr.selected-row {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
 }
 
 .dag-target {

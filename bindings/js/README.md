@@ -1,9 +1,9 @@
 # `@latticelog/core`
 
-Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — package `0.2.3` (`VERSION`) compiled from pure MoonBit 1.0 kernel `wehhew/latticelog@0.2.2` (`version()`).
+Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — package `0.2.4` (`VERSION`) compiled from pure MoonBit 1.0 kernel `wehhew/latticelog@0.2.2` (`version()`).
 
 - **Monotone fixed-point evaluation** over 9 built-in lattices (`Min<Int>`, `Max<Int>`, `Min<Float>`, `Max<Float>`, `BoolOr`, `BoolAnd`, `SetUnion`, `Flat<T>`, `Interval` with threshold widening & bounded narrowing), stratified `not`, and 6 aggregates.
-- **Static `E006` loop-safety checking** at program load time (`validateProgram` / `engine.loadProgram`).
+- **Static `E006` loop-safety checking** at program load time (`validateProgram` / `validateProgramWith` / `engine.loadProgram`).
 - **Why-Provenance DAGs** (`engine.explain()`) with all 6 proof node kinds (`EdbFact`, `RuleDerivation`, `LatticeJoin`, `Widened`, `Narrowed`, `NegatedAbsence`) plus zero-dep tree/summary helpers (`@latticelog/core/proof`).
 - **Isolated counterfactual What-If** via `engine.withFork(...)` / `engine.withForkAsync(...)` / `engine.fork()`.
 - **Synchronous zero-setup JS ESM default** (`@latticelog/core`, including Node `>= 20.19` sync `require()` with zero top-level `await`) + **tree-shakable optional Wasm-GC acceleration** (`@latticelog/core/wasm`).
@@ -12,7 +12,7 @@ Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloud
 
 ## Subpath Exports & Bundle Sizes
 
-Measured on `@latticelog/core@0.2.3` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-rc3`, `esbuild@0.28.2`, pure `ES2022` `.d.ts` with `types: []` and `skipLibCheck: false`):
+Measured on `@latticelog/core@0.2.4` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-rc3`, `esbuild@0.28.2`, pure `ES2022` `.d.ts` with `types: []` and `skipLibCheck: false`):
 
 | Entrypoint | Purpose | Measured Output Size | Tree-Shakes `bridge-js.js`? |
 | :--- | :--- | :--- | :---: |
@@ -117,10 +117,11 @@ const engine = supportsWasmRuntime()
 
 On **Cloudflare Workers (`workerd`)**, the synchronous JS ESM default (`@latticelog/core`) works out-of-the-box with zero Wasm-GC setup and zero `node:*` imports.
 
-On browsers or edge runtimes (where the `browser` / `workerd` export condition resolves to `dist/wasm-browser.js` with zero `node:*` imports), pass a `URL`, `Response`, `ArrayBuffer`, `Uint8Array`, or pre-compiled `WebAssembly.Module` to `loadWasmRuntime(source)`:
+On browsers or edge runtimes (where the `browser` / `workerd` export condition resolves to `dist/wasm-browser.js` with zero `node:*` imports), pass a `URL`, `Response`, `Promise<Response>`, `ArrayBuffer`, `Uint8Array`, or pre-compiled `WebAssembly.Module` to `loadWasmRuntime(source)`:
 
-- Passing `ArrayBuffer`, `Uint8Array`, `Response`, or `URL` compiles the `.wasm` bytes with `{ builtins: ["js-string"], importedStringConstants: "_" }` automatically.
-- **Pre-compiled `WebAssembly.Module` caveat**: passing a pre-compiled `WebAssembly.Module` (including static `.wasm` imports on runtimes such as Cloudflare Workers) requires that module to have been compiled with `{ builtins: ["js-string"], importedStringConstants: "_" }` beforehand, because `WebAssembly.instantiate(module, imports)` cannot attach compile-time string builtins after compilation. Where static `.wasm` imports do not support those compile options, use the default synchronous `@latticelog/core` JS ESM entrypoint.
+- Passing `ArrayBuffer`, `Uint8Array`, `Response`, `Promise<Response>`, or `URL` compiles the `.wasm` bytes with `{ builtins: ["js-string"], importedStringConstants: "_" }` automatically (using `WebAssembly.instantiateStreaming` for streamable `Response` objects with automatic `arrayBuffer()` fallback).
+- `createWasmEngine(config)` caches the default compiled `WasmRuntime` when no explicit `source` is provided, avoiding repeated Wasm compilation across requests.
+- **Strict-CSP & pre-compiled `WebAssembly.Module`**: passing a pre-compiled `WebAssembly.Module` bypasses the dynamic `supportsWasmRuntime()` probe (and CSP `CompileError`s never poison `cachedSupport`), enabling strict-CSP hosts without `'wasm-unsafe-eval'`. Pre-compiled modules must still have been compiled with `{ builtins: ["js-string"], importedStringConstants: "_" }`; otherwise `loadWasmRuntime()` rejects with `DatalogError` (`code: "E_WASM_UNSUPPORTED"`, `kind: "WasmUnsupported"`). Calling `new Engine()` from `@latticelog/core/wasm` without async initialization throws `code: "E_WASM_INIT_REQUIRED"` (`kind: "WasmInitRequired"`). Where static `.wasm` imports do not support `js-string` builtins (such as current Cloudflare Workers), use the default synchronous `@latticelog/core` JS ESM entrypoint.
 
 ---
 
@@ -173,7 +174,10 @@ if (bagDag && ctrDag) {
 
 ## Selective JSON Shredding (`shredSpec` / `loadJsonShred`)
 
-Project nested JSON documents (CycloneDX SBOMs, manifests, lockfiles) directly into Datalog tables inside the engine:
+Project nested JSON documents (CycloneDX SBOMs, manifests, lockfiles) directly into Datalog tables inside the engine using the **canonical `ShredSpec` v1 JSON wire schema** (shared verbatim with `wehhew/latticelog-mcp`):
+
+- Builders (`shredStep`, `shredExpr`, `shredRule`, `shredSpec`) and `engine.loadJsonShred()` enforce strict keys, reject explicit `null` on optional typed fields (`E013`), validate `Int32` ranges (`E013`/`E014`), and harmonize depth/node caps with `datalog/` (`depth <= 64`, `rules <= 4,096`, per-expression nodes `<= 4,096`, spec-wide expression nodes `<= 65,536` -> `E017 ResourceLimitExceeded`).
+- Full normative wire reference & `CYCLONEDX_SHRED_SPEC` golden fixture: [Provenance, JSON & FromRow Guide](https://wehhew.github.io/latticelog/guides/04-provenance-json-rowview/).
 
 ```ts
 import { Engine, shredExpr, shredRule, shredSpec, shredStep } from "@latticelog/core";
@@ -199,7 +203,7 @@ const spec = shredSpec([
     ],
     optional: true,
   }),
-]);
+], 64);
 ```
 
 ---
@@ -210,6 +214,9 @@ const spec = shredSpec([
 - **`float(n)`**: disambiguates exact JS numbers (`float(42)`) as Datalog `Float` (rejected on `Int` columns with `E004`; large `BigInt` values exceeding `±(2^53 - 1)` on `Float` columns throw `E014`).
 - **`interval(lo, hi)`**, **`intervalEmpty()`**, **`valSet([...])`**, **`top()`**, **`custom(tag, hex)`**: lossless round-trip across `addFact`, `addFacts`, and `query`.
 - **`query(rel, { intEncoding: "bigint" | "string" | "number", colEncodings })`**: per-column `Int64` decoding with safe-integer checks.
+- **`queryJsonRaw(rel, { intEncoding, colEncodings })`**: returns the raw RFC 8259 JSON array string directly from the bridge (defaulting to `'string'` integer encoding), skipping `JSON.parse()` and JS value hydration.
+- **`validateProgramWith(src, { customLattices, customFns })`**: statically validates programs referencing custom lattices or custom functions without needing runtime closures.
+- **Web Worker / `structuredClone` helpers**: use `err.toJSON()` + `DatalogError.fromJSON(raw)` to transport structured `DatalogError` fields (`code`, `kind`, `span`, `hint`, `diagnostic`) across `postMessage()`, and `reviveDatalogValue(raw)` to recursively restore all 5 `DatalogValue` symbol brands and `ValSet[Symbol.iterator]` after `structuredClone()`.
 
 ---
 

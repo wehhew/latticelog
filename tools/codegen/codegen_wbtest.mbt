@@ -328,3 +328,97 @@ test "generated add_* avoids unnecessary @latticelog prefix, engine param clash,
   assert_true(src.contains("  type_ : String"))
   assert_true(src.contains("  type__2 : Int64"))
 }
+
+///|
+test "issue #91: all 113 MoonBit 1.0 keywords and reserved words are escaped" {
+  let all_113 : Array[String] = [
+    // 39 existing
+    "as", "async", "break", "catch", "const", "continue", "derive", "else", "enum",
+    "extern", "false", "fn", "for", "guard", "if", "impl", "in", "is", "let",
+    "loop", "match", "module", "mut", "noraise", "priv", "pub", "raise", "return",
+    "struct", "suberror", "test", "trait", "true", "try", "type", "typealias",
+    "using", "while", "with",
+    // 19 hard parse errors
+    "and", "declare", "defer", "enumview", "errdefer", "extend", "extenum", "import",
+    "letrec", "lexmatch", "lexscan", "nobreak", "nocancel", "proof_assert",
+    "proof_let", "readonly", "throw", "var", "where",
+    // 30 [0035] reserved words listed in issue #91
+    "abstract", "alias", "assert", "await", "comptime", "do", "dyn", "export",
+    "final", "local", "macro", "method", "move", "namespace", "override",
+    "package", "protected", "recur", "ref", "resume", "sealed", "static",
+    "super", "typeof", "unsafe", "use", "virtual", "void", "volatile", "yield",
+    // 24 additional live moonc v1.0.0-rc3 [0035] reserved words
+    "anyframe", "anytype", "asm", "assume", "atomic", "constructor", "define",
+    "downcast", "dynclass", "dynobj", "dynrec", "finally", "include", "inherit",
+    "isnot", "lazy", "member", "mixin", "noasync", "opaque", "orelse",
+    "threadlocal", "unreachable", "upcast",
+    // 1 defensive wildcard token
+    "_",
+  ]
+  assert_eq(all_113.length(), 113)
+  for kw in all_113 {
+    assert_true(is_moonbit_keyword(kw))
+    assert_eq(sanitize_ident(kw), "\{kw}_")
+  }
+  assert_eq(sanitize_field_ident("_"), "__")
+  // Real-world analysis_kit (`var`), mcp_sbom_audit (`ref`), and moonc rc3 (`member`/`include`/`define`/`lazy`) columns
+  let src = generate_moonbit_bindings(
+    (
+      #|rel Taint(var: Str, var_: Int, ref: Str, alias: Str, method: Str, member: Str, include: Str, define: Str, lazy: Bool).
+    ),
+  )
+  assert_true(src.contains("  var_ : String"))
+  assert_true(src.contains("  var__2 : Int64"))
+  assert_true(src.contains("  ref_ : String"))
+  assert_true(src.contains("  alias_ : String"))
+  assert_true(src.contains("  method_ : String"))
+  assert_true(src.contains("  member_ : String"))
+  assert_true(src.contains("  include_ : String"))
+  assert_true(src.contains("  define_ : String"))
+  assert_true(src.contains("  lazy_ : Bool"))
+}
+
+///|
+test "issue #91: cross-relation PascalCase and snake_case collisions are deterministically deduplicated" {
+  let dsl =
+    #|rel FooBar(a: Int).
+    #|rel foo_bar(b: Str).
+    #|rel _foo(c: Int).
+    #|rel Foo(d: Bool).
+    #|rel foo(e: Float).
+    #|rel A_B(f: Int).
+    #|rel AB(g: Str).
+    #|rel var(x: Int).
+    #|rel var_(y: Str).
+    #|rel Flag().
+    #|rel flag().
+  let src = generate_moonbit_bindings(dsl)
+  // Struct names disambiguated
+  assert_true(src.contains("pub(all) struct FooBarRow {"))
+  assert_true(src.contains("pub(all) struct FooBarRow_2 {"))
+  assert_true(src.contains("pub(all) struct FooRow {"))
+  assert_true(src.contains("pub(all) struct FooRow_2 {"))
+  assert_true(src.contains("pub(all) struct FooRow_3 {"))
+  assert_true(src.contains("pub(all) struct ABRow {"))
+  assert_true(src.contains("pub(all) struct ABRow_2 {"))
+  assert_true(src.contains("pub(all) struct VarRow {"))
+  assert_true(src.contains("pub(all) struct VarRow_2 {"))
+  assert_true(src.contains("pub(all) struct FlagRow {"))
+  assert_true(src.contains("pub(all) struct FlagRow_2 {"))
+  // Helper functions disambiguated while preserving original DSL relation strings
+  assert_true(src.contains("pub fn add_foo_bar("))
+  assert_true(src.contains("pub fn add_foo_bar_2("))
+  assert_true(src.contains("pub fn query_foo_bar("))
+  assert_true(src.contains("pub fn query_foo_bar_2("))
+  assert_true(src.contains("pub fn add_foo("))
+  assert_true(src.contains("pub fn add_foo_2("))
+  assert_true(src.contains("pub fn add_var_("))
+  assert_true(src.contains("pub fn add_var__2("))
+  assert_true(src.contains("engine.query_typed_rows(\"FooBar\")"))
+  assert_true(src.contains("engine.query_typed_rows(\"foo_bar\")"))
+  assert_true(src.contains("engine.query_typed_rows(\"_foo\")"))
+  assert_true(src.contains("engine.query_typed_rows(\"Foo\")"))
+  assert_true(src.contains("engine.query_typed_rows(\"foo\")"))
+  assert_true(src.contains("engine.query_typed_rows(\"A_B\")"))
+  assert_true(src.contains("engine.query_typed_rows(\"AB\")"))
+}

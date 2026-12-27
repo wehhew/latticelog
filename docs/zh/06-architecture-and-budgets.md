@@ -38,7 +38,7 @@ flowchart TD
 | 标签 | 名称 | 载荷 / 底层去重池 | Arena 预算计费 |
 | :-: | :--- | :--- | :--- |
 | `0` | `TAG_INLINE_INT` | 29 位补码有符号 `Int64`，覆盖 `[-2^28, 2^28 - 1]`（`[-268_435_456, 268_435_455]`） | **0 单元**（零堆分配） |
-| `1` | `TAG_SPECIAL` | 立即常量：`0=false`、`1=true`、`2=val_bottom`（内部用）、`3=val_top`、`4=val_interval_empty` | **0 单元** |
+| `1` | `TAG_SPECIAL` | 立即常量：`0=false`、`1=true`、`2=val_bottom`（内部用）、`3=val_top`、`4=val_interval_empty`、`5=val_skip`（内部 `Skip` 哨兵，禁止入库） | **0 单元** |
 | `2` | `TAG_STR` | 去重 UTF-16 `strings: Array[String]`（命中 `StringView` 时零分配查找） | `1` 单元 + `2 * utf16_len` 字节 |
 | `3` | `TAG_BIG_INT` | 超出 `[-2^28, 2^28 - 1]` 的大 `Int64` 池 | `2` 单元 |
 | `4` | `TAG_FLOAT` | 规范有限 `Double` 池（`-0.0 -> +0.0`，按 `UInt64` 位模式去重；拒绝 `NaN`/`±Inf`） | `2` 单元 |

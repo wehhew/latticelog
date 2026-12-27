@@ -12,6 +12,7 @@ export declare function createWasmEngine(
 ): Promise<Engine>;
 
 export { DatalogError, Engine } from "./engine.js";
+export type { SerializedDatalogError } from "./errors.js";
 export type {
   WasmBufferSource,
   WasmModuleLike,
@@ -31,6 +32,7 @@ export {
   isIntervalValue,
   isTopValue,
   isValSet,
+  reviveDatalogValue,
   top,
   valSet,
 } from "./values.js";
@@ -45,6 +47,7 @@ export type {
 export { shredExpr, shredRule, shredSpec, shredStep } from "./shred.js";
 export type {
   ColType,
+  CustomFnSpec,
   EngineConfig,
   ErrorKind,
   ErrorKindName,
@@ -67,4 +70,5 @@ export type {
   ShredStep,
   Span,
   StratumPlan,
+  ValidateProgramOptions,
 } from "./types.js";

@@ -229,34 +229,6 @@ fn ext_max(a : ExtBound, b : ExtBound) -> ExtBound {
 }
 
 ///|
-fn sat_add_ext(a : Int64, b : Int64) -> ExtBound {
-  let s = a + b
-  if ((a ^ s) & (b ^ s)) < 0L {
-    if a < 0L {
-      NegInf
-    } else {
-      PosInf
-    }
-  } else {
-    Fin(s)
-  }
-}
-
-///|
-fn sat_sub_ext(a : Int64, b : Int64) -> ExtBound {
-  let d = a - b
-  if ((a ^ b) & (a ^ d)) < 0L {
-    if a < 0L {
-      NegInf
-    } else {
-      PosInf
-    }
-  } else {
-    Fin(d)
-  }
-}
-
-///|
 fn sat_mul_ext(a : ExtBound, b : ExtBound) -> ExtBound {
   match (a, b) {
     (Fin(0L), _) | (_, Fin(0L)) => Fin(0L)
@@ -311,42 +283,6 @@ fn ext_to_hi(b : ExtBound) -> Int64? {
     Fin(v) => Some(v)
     NegInf => Some(@int64.MIN_VALUE)
   }
-}
-
-///|
-fn interval_add_bounds(
-  l1 : Int64?,
-  h1 : Int64?,
-  l2 : Int64?,
-  h2 : Int64?,
-) -> (Int64?, Int64?) {
-  let lo = match (l1, l2) {
-    (None, _) | (_, None) => None
-    (Some(a), Some(b)) => ext_to_lo(sat_add_ext(a, b))
-  }
-  let hi = match (h1, h2) {
-    (None, _) | (_, None) => None
-    (Some(a), Some(b)) => ext_to_hi(sat_add_ext(a, b))
-  }
-  (lo, hi)
-}
-
-///|
-fn interval_sub_bounds(
-  l1 : Int64?,
-  h1 : Int64?,
-  l2 : Int64?,
-  h2 : Int64?,
-) -> (Int64?, Int64?) {
-  let lo = match (l1, h2) {
-    (None, _) | (_, None) => None
-    (Some(a), Some(b)) => ext_to_lo(sat_sub_ext(a, b))
-  }
-  let hi = match (h1, l2) {
-    (None, _) | (_, None) => None
-    (Some(a), Some(b)) => ext_to_hi(sat_sub_ext(a, b))
-  }
-  (lo, hi)
 }
 
 ///|

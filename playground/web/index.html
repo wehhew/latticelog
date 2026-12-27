@@ -3,8 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="100% offline browser SBOM auditor and Lattice Datalog playground powered by MoonBit Wasm-GC with static E006 loop checks, What-If simulations, and Why-Provenance Proof DAGs." />
+  <meta name="theme-color" content="#0b0d10" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="latticelog" />
+  <meta property="og:title" content="latticelog — Offline SBOM Auditor &amp; Lattice Datalog Workbench" />
+  <meta property="og:description" content="Zero-upload offline SBOM vulnerability/license auditor and interactive Lattice Datalog workbench with cyclic fixpoints, E006 loop safety, and SVG Proof DAGs." />
+  <meta property="og:url" content="https://wehhew.github.io/latticelog/playground/" />
+  <meta property="og:image" content="https://wehhew.github.io/latticelog/playground/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="latticelog — Offline SBOM Auditor and Lattice Datalog Workbench" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="latticelog — Offline SBOM Auditor &amp; Lattice Datalog Workbench" />
+  <meta name="twitter:description" content="100% offline browser SBOM auditor &amp; Lattice Datalog playground powered by MoonBit Wasm-GC with Why-Provenance Proof DAGs and SARIF 2.1.0 export." />
+  <meta name="twitter:image" content="https://wehhew.github.io/latticelog/playground/og-card.png" />
+  <meta name="twitter:image:alt" content="latticelog — Offline SBOM Auditor and Lattice Datalog Workbench" />
   <title>latticelog — Offline SBOM Auditor &amp; Lattice Datalog Workbench</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101318' stroke='%23e6edf3' stroke-width='1.5'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='700' font-size='15' fill='%23f2f4f8'%3E%CE%BB%E2%8A%94%3C/text%3E%3C/svg%3E" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -99,6 +117,7 @@
           </div>
           <div class="sample-meta" id="loaded-source-label">In-browser evaluation · zero uploads</div>
           <div class="sample-actions">
+            <button class="ghost-btn sm" id="btn-audit-export-sarif" title="Export findings as SARIF 2.1.0 JSON" data-testid="btn-audit-export-sarif">SARIF</button>
             <button class="ghost-btn sm" id="btn-open-audit-rules" title="Inspect and edit underlying Datalog rules">Rules</button>
             <label class="btn primary sm">
               <span id="choose-file-text">Import JSON</span>
@@ -242,8 +261,22 @@
               <span id="pg-thresh-label">Thresholds</span>
               <input id="pg-thresholds" class="input thresh-input" type="text" value="0,8,64,128" data-testid="pg-thresholds" />
             </label>
+            <label class="inline-opt">
+              <span id="pg-timeout-label">Timeout</span>
+              <select id="pg-timeout-ms" class="input timeout-select" data-testid="pg-timeout-ms">
+                <option value="3000">3s</option>
+                <option value="10000" selected>10s</option>
+                <option value="30000">30s</option>
+                <option value="0" id="pg-timeout-off-opt">Off</option>
+              </select>
+            </label>
           </div>
-          <button class="btn primary sm" id="btn-pg-run" data-testid="btn-pg-run">Run ⌘↵</button>
+          <div class="editor-actions">
+            <button type="button" class="ghost-btn sm" id="btn-pg-share" title="Copy compressed #code= share link" data-testid="btn-pg-share">Copy Share Link</button>
+            <button type="button" class="ghost-btn sm" id="btn-pg-copy-ts" title="Copy runnable @latticelog/core TypeScript snippet" data-testid="btn-pg-copy-ts">Copy TS</button>
+            <button type="button" class="btn danger-btn sm hidden" id="btn-pg-cancel" title="Terminate and respawn Worker" data-testid="btn-pg-cancel">Cancel</button>
+            <button type="button" class="btn primary sm" id="btn-pg-run" data-testid="btn-pg-run">Run ⌘↵</button>
+          </div>
         </div>
 
         <!-- Diagnostic Output (wraps cleanly, zero horizontal clipping) -->
@@ -265,6 +298,7 @@
         <section class="pane-section pg-results-section">
           <div class="section-bar">
             <span class="section-label" id="pg-derived-title">Relations</span>
+            <button type="button" class="ghost-btn sm" id="btn-pg-export-sarif" title="Export findings as SARIF 2.1.0 JSON" data-testid="btn-pg-export-sarif">Export SARIF</button>
           </div>
           <div class="pg-rel-groups" id="pg-rel-tabs" data-testid="pg-rel-tabs"></div>
           <div class="table-wrap pg-table-wrap">
@@ -302,6 +336,7 @@
             <button class="ghost-btn sm icon-only" id="btn-dag-zoom-out" title="Zoom out">−</button>
             <button class="ghost-btn sm" id="btn-dag-fit" title="Zoom to fit full graph">Fit all</button>
             <button class="ghost-btn sm icon-only" id="btn-dag-zoom-in" title="Zoom in">+</button>
+            <button class="ghost-btn sm" id="btn-dag-export-svg" title="Download standalone SVG Proof DAG" data-testid="btn-dag-export-svg">SVG</button>
             <button class="ghost-btn sm" id="btn-dag-toggle-json" data-testid="btn-dag-toggle-json">JSON</button>
           </div>
         </div>

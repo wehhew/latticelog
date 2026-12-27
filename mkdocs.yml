@@ -11,6 +11,7 @@ site_dir: _build/site
 
 theme:
   name: material
+  custom_dir: docs/overrides
   language: en
   palette:
     - media: "(prefers-color-scheme: light)"

@@ -755,74 +755,74 @@ fn Table::zone_update_row(
   for c = 0; c < self.zone_maps.length(); c = c + 1 {
     match self.zone_maps.unsafe_get(c) {
       None => ()
-      Some(IntZone(mins, maxs, valid)) =>
-        match vt.as_int(row[c]) {
-          Some(v) =>
-            if is_first {
-              if p == valid.length() {
-                mins.push(v)
-                maxs.push(v)
-                valid.push(true)
-              } else {
-                mins[p] = v
-                maxs[p] = v
-                valid[p] = true
-              }
-            } else if valid[p] {
-              if v < mins[p] {
-                mins[p] = v
-              }
-              if v > maxs[p] {
-                maxs[p] = v
-              }
-            }
-          None =>
-            if is_first {
-              if p == valid.length() {
-                mins.push(0L)
-                maxs.push(0L)
-                valid.push(false)
-              } else {
-                valid[p] = false
-              }
+      Some(IntZone(mins, maxs, valid)) => {
+        let vid = row[c]
+        if vid.is_int() {
+          let v = vt.int_val_unchecked(vid)
+          if is_first {
+            if p == valid.length() {
+              mins.push(v)
+              maxs.push(v)
+              valid.push(true)
             } else {
-              valid[p] = false
+              mins[p] = v
+              maxs[p] = v
+              valid[p] = true
             }
+          } else if valid[p] {
+            if v < mins[p] {
+              mins[p] = v
+            }
+            if v > maxs[p] {
+              maxs[p] = v
+            }
+          }
+        } else if is_first {
+          if p == valid.length() {
+            mins.push(0L)
+            maxs.push(0L)
+            valid.push(false)
+          } else {
+            valid[p] = false
+          }
+        } else {
+          valid[p] = false
         }
-      Some(FloatZone(mins, maxs, valid)) =>
-        match vt.as_float(row[c]) {
-          Some(v) =>
-            if is_first {
-              if p == valid.length() {
-                mins.push(v)
-                maxs.push(v)
-                valid.push(true)
-              } else {
-                mins[p] = v
-                maxs[p] = v
-                valid[p] = true
-              }
-            } else if valid[p] {
-              if v < mins[p] {
-                mins[p] = v
-              }
-              if v > maxs[p] {
-                maxs[p] = v
-              }
-            }
-          None =>
-            if is_first {
-              if p == valid.length() {
-                mins.push(0.0)
-                maxs.push(0.0)
-                valid.push(false)
-              } else {
-                valid[p] = false
-              }
+      }
+      Some(FloatZone(mins, maxs, valid)) => {
+        let vid = row[c]
+        if vid.is_float() {
+          let v = vt.float_val_unchecked(vid)
+          if is_first {
+            if p == valid.length() {
+              mins.push(v)
+              maxs.push(v)
+              valid.push(true)
             } else {
-              valid[p] = false
+              mins[p] = v
+              maxs[p] = v
+              valid[p] = true
             }
+          } else if valid[p] {
+            if v < mins[p] {
+              mins[p] = v
+            }
+            if v > maxs[p] {
+              maxs[p] = v
+            }
+          }
+        } else if is_first {
+          if p == valid.length() {
+            mins.push(0.0)
+            maxs.push(0.0)
+            valid.push(false)
+          } else {
+            valid[p] = false
+          }
+        } else {
+          valid[p] = false
         }
+      }
     }
   }
 }
@@ -926,49 +926,47 @@ fn Table::zone_page_excluded(
         if page < valid.length() {
           if !valid[page] {
             let col_data = self.cols.unsafe_get(pred.col)
-            match vt.as_int(col_data.get(start)) {
-              None => continue
-              Some(v0) => {
-                let mut lo = v0
-                let mut hi = v0
-                let mut all_ok = true
-                for t = start + 1; t < end; t = t + 1 {
-                  match vt.as_int(col_data.get(t)) {
-                    Some(v) => {
-                      if v < lo {
-                        lo = v
-                      }
-                      if v > hi {
-                        hi = v
-                      }
-                    }
-                    None => {
-                      all_ok = false
-                      break
-                    }
-                  }
+            let vid0 = col_data.get(start)
+            if !vid0.is_int() {
+              continue
+            }
+            let v0 = vt.int_val_unchecked(vid0)
+            let mut lo = v0
+            let mut hi = v0
+            let mut all_ok = true
+            for t = start + 1; t < end; t = t + 1 {
+              let vid = col_data.get(t)
+              if vid.is_int() {
+                let v = vt.int_val_unchecked(vid)
+                if v < lo {
+                  lo = v
                 }
-                if !all_ok {
-                  continue
+                if v > hi {
+                  hi = v
                 }
-                mins[page] = lo
-                maxs[page] = hi
-                valid[page] = true
+              } else {
+                all_ok = false
+                break
               }
             }
+            if !all_ok {
+              continue
+            }
+            mins[page] = lo
+            maxs[page] = hi
+            valid[page] = true
           }
-          match vt.as_int(regs.unsafe_get(pred.bound_reg)) {
-            None => ()
-            Some(b) => {
-              let excl = match pred.op {
-                ZLt => mins[page] >= b
-                ZLe => mins[page] > b
-                ZGt => maxs[page] <= b
-                ZGe => maxs[page] < b
-              }
-              if excl {
-                return true
-              }
+          let bvid = regs.unsafe_get(pred.bound_reg)
+          if bvid.is_int() {
+            let b = vt.int_val_unchecked(bvid)
+            let excl = match pred.op {
+              ZLt => mins[page] >= b
+              ZLe => mins[page] > b
+              ZGt => maxs[page] <= b
+              ZGe => maxs[page] < b
+            }
+            if excl {
+              return true
             }
           }
         }
@@ -976,49 +974,47 @@ fn Table::zone_page_excluded(
         if page < valid.length() {
           if !valid[page] {
             let col_data = self.cols.unsafe_get(pred.col)
-            match vt.as_float(col_data.get(start)) {
-              None => continue
-              Some(v0) => {
-                let mut lo = v0
-                let mut hi = v0
-                let mut all_ok = true
-                for t = start + 1; t < end; t = t + 1 {
-                  match vt.as_float(col_data.get(t)) {
-                    Some(v) => {
-                      if v < lo {
-                        lo = v
-                      }
-                      if v > hi {
-                        hi = v
-                      }
-                    }
-                    None => {
-                      all_ok = false
-                      break
-                    }
-                  }
+            let vid0 = col_data.get(start)
+            if !vid0.is_float() {
+              continue
+            }
+            let v0 = vt.float_val_unchecked(vid0)
+            let mut lo = v0
+            let mut hi = v0
+            let mut all_ok = true
+            for t = start + 1; t < end; t = t + 1 {
+              let vid = col_data.get(t)
+              if vid.is_float() {
+                let v = vt.float_val_unchecked(vid)
+                if v < lo {
+                  lo = v
                 }
-                if !all_ok {
-                  continue
+                if v > hi {
+                  hi = v
                 }
-                mins[page] = lo
-                maxs[page] = hi
-                valid[page] = true
+              } else {
+                all_ok = false
+                break
               }
             }
+            if !all_ok {
+              continue
+            }
+            mins[page] = lo
+            maxs[page] = hi
+            valid[page] = true
           }
-          match vt.as_float(regs.unsafe_get(pred.bound_reg)) {
-            None => ()
-            Some(b) => {
-              let excl = match pred.op {
-                ZLt => mins[page] >= b
-                ZLe => mins[page] > b
-                ZGt => maxs[page] <= b
-                ZGe => maxs[page] < b
-              }
-              if excl {
-                return true
-              }
+          let bvid = regs.unsafe_get(pred.bound_reg)
+          if bvid.is_float() {
+            let b = vt.float_val_unchecked(bvid)
+            let excl = match pred.op {
+              ZLt => mins[page] >= b
+              ZLe => mins[page] > b
+              ZGt => maxs[page] <= b
+              ZGe => maxs[page] < b
+            }
+            if excl {
+              return true
             }
           }
         }

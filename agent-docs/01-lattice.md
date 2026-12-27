@@ -65,7 +65,7 @@ Package `wehhew/latticelog/lattice` is a zero-dependency, standalone algebraic l
 ## 4. Cross-Module Coupling
 
 - **Dual `Interval` implementation**:
-  - The engine mirrors `Interval` directly on unboxed 32-bit `ValId`s in `datalog/arith.mbt` (`interval_add_bounds`, `interval_sub_bounds`, `interval_mul_bounds`) and `datalog/value_ops.mbt` (`ValTable::interval_join`, `ValTable::interval_meet`, `ValTable::interval_widen_thresholds`, `ValTable::interval_narrow`, `ValTable::interval_add`, `ValTable::interval_sub`, `ValTable::interval_mul`).
+  - The engine mirrors `Interval` directly on unboxed 32-bit `ValId`s in `datalog/arith.mbt` (`interval_mul_bounds`) and `datalog/value_ops.mbt` (`ValTable::interval_join`, `ValTable::interval_meet`, `ValTable::interval_widen_thresholds`, `ValTable::interval_narrow`, `ValTable::interval_add`, `ValTable::interval_sub`, `ValTable::interval_mul`).
   - Any semantic change to `Interval` in `datalog/lattice/builtins.mbt` MUST be mirrored bit-for-bit in `datalog/arith.mbt`, `datalog/value_ops.mbt`, `datalog/oracle_wbtest.mbt` (which delegates to `@lattice.*`), and `scripts/lattice_diff.py`.
 - **Method exports & `.mbti`**:
   - Adding a new public lattice type requires a matching `pub extend <Type> with Eq::{equal}` entry in `datalog/lattice/extends.mbt` and regenerating `datalog/lattice/pkg.generated.mbti` via `moon -C datalog info`.

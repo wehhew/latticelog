@@ -14,24 +14,22 @@ fn Engine::eval_ground_fact(
   let row : Array[ValId] = Array(capacity=total_cols)
   for ci = 0; ci < klen; ci = ci + 1 {
     let ce = compile_expr(f.keys[ci], empty_vars, self.vt)
-    match eval_compiled_expr(ce, empty_regs, self.vt, self.custom_fns) {
-      Skip => return None
-      Val(vid) => {
-        check_valid_col_type(sch.key_cols[ci].1, vid, sch.name)
-        row.push(vid)
-      }
+    let vid = eval_compiled_expr(ce, empty_regs, self.vt, self.custom_fns)
+    if vid == val_skip {
+      return None
     }
+    check_valid_col_type(sch.key_cols[ci].1, vid, sch.name)
+    row.push(vid)
   }
   match (sch.lattice, f.lat_val) {
     (Some((_, lk)), Some(ve)) => {
       let ce = compile_expr(ve, empty_vars, self.vt)
-      match eval_compiled_expr(ce, empty_regs, self.vt, self.custom_fns) {
-        Skip => return None
-        Val(vid) => {
-          check_valid_lattice_type(lk, vid, sch.name)
-          row.push(vid)
-        }
+      let vid = eval_compiled_expr(ce, empty_regs, self.vt, self.custom_fns)
+      if vid == val_skip {
+        return None
       }
+      check_valid_lattice_type(lk, vid, sch.name)
+      row.push(vid)
     }
     _ => ()
   }

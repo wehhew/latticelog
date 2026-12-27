@@ -17,30 +17,31 @@ fn Engine::emit_head(
   let rule = ctx.rule
   let sch_name = self.tables[head_rel_id].name
   for c = 0; c < klen; c = c + 1 {
-    match
-      eval_compiled_expr(
-        key_exprs.unsafe_get(c),
-        regs,
-        self.vt,
-        self.custom_fns,
-      ) {
-      Skip => return
-      Val(vid) => {
-        check_valid_col_type(rule.head_key_types.unsafe_get(c), vid, sch_name)
-        ctx.row_buf.unsafe_set(c, vid)
-      }
+    let ke = key_exprs.unsafe_get(c)
+    let vid = match ke {
+      Reg(r) => regs.unsafe_get(r)
+      Const(v) => v
+      _ => eval_compiled_expr(ke, regs, self.vt, self.custom_fns)
     }
+    if vid == val_skip {
+      return
+    }
+    check_valid_col_type(rule.head_key_types.unsafe_get(c), vid, sch_name)
+    ctx.row_buf.unsafe_set(c, vid)
   }
-  match (lat_expr, rule.head_lat_kind) {
-    (Some(le), Some(lk)) =>
-      match eval_compiled_expr(le, regs, self.vt, self.custom_fns) {
-        Skip => return
-        Val(vid) => {
-          check_valid_lattice_type(lk, vid, sch_name)
-          ctx.row_buf.unsafe_set(klen, vid)
-        }
+  if lat_expr is Some(le) {
+    if rule.head_lat_kind is Some(lk) {
+      let vid = match le {
+        Reg(r) => regs.unsafe_get(r)
+        Const(v) => v
+        _ => eval_compiled_expr(le, regs, self.vt, self.custom_fns)
       }
-    _ => ()
+      if vid == val_skip {
+        return
+      }
+      check_valid_lattice_type(lk, vid, sch_name)
+      ctx.row_buf.unsafe_set(klen, vid)
+    }
   }
   self.stage_merge(head_rel_id, regs, ctx)
 }
@@ -250,6 +251,39 @@ fn Engine::exec_intersect_ordered(
 }
 
 ///|
+fn Engine::exec_scan_page_fast1(
+  self : Engine,
+  tbl : Table,
+  col0 : PagedU32,
+  br0 : Int32,
+  pos_idx : Int32,
+  lo_excl : Int32,
+  hi_incl : Int32,
+  page : Int32,
+  ops : FixedArray[PlanOp],
+  next_idx : Int32,
+  regs : FixedArray[ValId],
+  ctx : EvalCtx,
+) -> Unit raise DatalogError {
+  let page_start = page * PAGE_SIZE
+  let rem = tbl.len - page_start
+  let page_len = if rem < PAGE_SIZE { rem } else { PAGE_SIZE }
+  let ep_pg = tbl.epochs.pages.unsafe_get(page)
+  let c0_pg = col0.pages.unsafe_get(page)
+  let track_prov = ctx.enable_provenance
+  for off = 0; off < page_len; off = off + 1 {
+    let ep = ep_pg.unsafe_get(off)
+    if ep > lo_excl && ep <= hi_incl {
+      if track_prov {
+        ctx.matched_tids.unsafe_set(pos_idx, page_start + off)
+      }
+      regs.unsafe_set(br0, c0_pg.unsafe_get(off))
+      self.exec_ops(ops, next_idx, regs, ctx)
+    }
+  }
+}
+
+///|
 /// Linear `PlanOp` executor (`Cut 4`): uses a flat `while` loop for non-branching
 /// steps and recurses ONLY across looping joins (`ScanFull` / `ProbeIndex` / `ProbeIntersectMin`).
 fn Engine::exec_ops(
@@ -300,15 +334,41 @@ fn Engine::exec_ops(
             }
           }
         } else if zone_preds.length() == 0 {
-          for tid = 0; tid < tbl.len; tid = tid + 1 {
-            if win.matches(tbl.epochs.get(tid)) &&
-              check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
-              ctx.matched_tids.unsafe_set(pos_idx, tid)
-              bind_row_cols(tbl, tid, regs, binds)
-              self.exec_ops(ops, idx + 1, regs, ctx)
+          if eq_checks.length() == 0 &&
+            intra_eq.length() == 0 &&
+            binds.length() == 1 {
+            let (bc0, br0) = binds.unsafe_get(0)
+            let col0 = tbl.cols.unsafe_get(bc0)
+            let n_pages = (tbl.len + PAGE_SIZE - 1) >> PAGE_SHIFT
+            for page = 0; page < n_pages; page = page + 1 {
+              self.exec_scan_page_fast1(
+                tbl,
+                col0,
+                br0,
+                pos_idx,
+                win.lo_excl,
+                win.hi_incl,
+                page,
+                ops,
+                idx + 1,
+                regs,
+                ctx,
+              )
+            }
+          } else {
+            for tid = 0; tid < tbl.len; tid = tid + 1 {
+              if win.matches(tbl.epochs.get(tid)) &&
+                check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                ctx.matched_tids.unsafe_set(pos_idx, tid)
+                bind_row_cols(tbl, tid, regs, binds)
+                self.exec_ops(ops, idx + 1, regs, ctx)
+              }
             }
           }
         } else {
+          let fast1 = eq_checks.length() == 0 &&
+            intra_eq.length() == 0 &&
+            binds.length() == 1
           let mut page = 0
           let mut page_start = 0
           while page_start < tbl.len {
@@ -319,12 +379,29 @@ fn Engine::exec_ops(
               tbl.len
             }
             if !tbl.zone_page_excluded(page, zone_preds, regs, self.vt) {
-              for tid = page_start; tid < page_end; tid = tid + 1 {
-                if win.matches(tbl.epochs.get(tid)) &&
-                  check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
-                  ctx.matched_tids.unsafe_set(pos_idx, tid)
-                  bind_row_cols(tbl, tid, regs, binds)
-                  self.exec_ops(ops, idx + 1, regs, ctx)
+              if fast1 {
+                let (bc0, br0) = binds.unsafe_get(0)
+                self.exec_scan_page_fast1(
+                  tbl,
+                  tbl.cols.unsafe_get(bc0),
+                  br0,
+                  pos_idx,
+                  win.lo_excl,
+                  win.hi_incl,
+                  page,
+                  ops,
+                  idx + 1,
+                  regs,
+                  ctx,
+                )
+              } else {
+                for tid = page_start; tid < page_end; tid = tid + 1 {
+                  if win.matches(tbl.epochs.get(tid)) &&
+                    check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                    ctx.matched_tids.unsafe_set(pos_idx, tid)
+                    bind_row_cols(tbl, tid, regs, binds)
+                    self.exec_ops(ops, idx + 1, regs, ctx)
+                  }
                 }
               }
             }
@@ -727,31 +804,54 @@ fn Engine::exec_ops(
         }
         idx += 1
       }
-      Filter(expr) =>
-        match eval_compiled_expr(expr, regs, self.vt, self.custom_fns) {
-          Val(v) if v == val_true => idx += 1
-          Val(v) if v == val_false => return
-          Skip => return
-          _ => raise DatalogError::type_mismatch("filter expects Bool")
-        }
-      EvalLet(dst_reg~, expr~) =>
-        match eval_compiled_expr(expr, regs, self.vt, self.custom_fns) {
-          Skip => return
-          Val(v) => {
-            regs.unsafe_set(dst_reg, v)
-            idx += 1
+      Filter(expr) => {
+        if expr is Binary(op, Reg(r0), Reg(r1)) {
+          let lv = regs.unsafe_get(r0)
+          let rv = regs.unsafe_get(r1)
+          if (lv.0 | rv.0) < 0x2000_0000U {
+            let a = (lv.0 << 3).reinterpret_as_int()
+            let b = (rv.0 << 3).reinterpret_as_int()
+            let res = match op {
+              Lt => if a < b { 1 } else { 0 }
+              Le => if a <= b { 1 } else { 0 }
+              Gt => if a > b { 1 } else { 0 }
+              Ge => if a >= b { 1 } else { 0 }
+              Eq => if a == b { 1 } else { 0 }
+              Ne => if a != b { 1 } else { 0 }
+              _ => -1
+            }
+            if res == 1 {
+              idx += 1
+              continue
+            } else if res == 0 {
+              return
+            }
           }
         }
-      CheckLetEq(dst_reg~, expr~) =>
-        match eval_compiled_expr(expr, regs, self.vt, self.custom_fns) {
-          Skip => return
-          Val(v) =>
-            if regs.unsafe_get(dst_reg) != v {
-              return
-            } else {
-              idx += 1
-            }
+        let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
+        if v == val_true {
+          idx += 1
+        } else if v == val_false || v == val_skip {
+          return
+        } else {
+          raise DatalogError::type_mismatch("filter expects Bool")
         }
+      }
+      EvalLet(dst_reg~, expr~) => {
+        let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
+        if v == val_skip {
+          return
+        }
+        regs.unsafe_set(dst_reg, v)
+        idx += 1
+      }
+      CheckLetEq(dst_reg~, expr~) => {
+        let v = eval_compiled_expr(expr, regs, self.vt, self.custom_fns)
+        if v == val_skip || regs.unsafe_get(dst_reg) != v {
+          return
+        }
+        idx += 1
+      }
       Agg(
         cache_slot~,
         agg_idx~,
@@ -766,7 +866,7 @@ fn Engine::exec_ops(
         eq_checks~,
         intra_eq~,
       ) => {
-        let (outcome, cnt) = eval_agg_step(
+        let v = eval_agg_step(
           ctx.agg_caches[cache_slot],
           self.tables[rel_id],
           op,
@@ -780,15 +880,14 @@ fn Engine::exec_ops(
           regs,
           self.vt,
           self.idx_budget.max_entries,
+          ctx.agg_counts,
+          agg_idx,
         )
-        ctx.agg_counts.unsafe_set(agg_idx, cnt)
-        match outcome {
-          Skip => return
-          Val(v) => {
-            regs.unsafe_set(dst_reg, v)
-            idx += 1
-          }
+        if v == val_skip {
+          return
         }
+        regs.unsafe_set(dst_reg, v)
+        idx += 1
       }
       EmitHead(head_rel_id~, key_exprs~, lat_expr~) => {
         self.emit_head(head_rel_id, key_exprs, lat_expr, regs, ctx)
