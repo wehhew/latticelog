@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="100% offline browser Kubernetes YAML RBAC auditor compiled from pure MoonBit 1.0: yuxuan-fan/moonmark YAML 1.2 parser + wehhew/latticelog Lattice Datalog with interactive SVG Proof DAGs and Engine::fork() What-If simulation." />
+  <meta name="theme-color" content="#0b0d10" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="latticelog × moonmark" />
+  <meta property="og:title" content="latticelog × moonmark — Offline Kubernetes YAML RBAC Auditor" />
+  <meta property="og:description" content="Zero-upload pure MoonBit Wasm-GC Kubernetes YAML RBAC escalation auditor with interactive SVG Proof DAGs and sub-ms fork() What-If exemptions." />
+  <meta property="og:url" content="https://wehhew.github.io/latticelog/k8s-audit/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="latticelog × moonmark — Offline Kubernetes YAML RBAC Auditor" />
+  <meta name="twitter:description" content="100% offline browser K8s YAML RBAC auditor powered by yuxuan-fan/moonmark + wehhew/latticelog Wasm-GC with SVG Proof DAGs and fork() What-If." />
+  <title>latticelog × moonmark — Offline Kubernetes YAML RBAC Auditor</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Single crisp 46px workbench header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="20" height="20" rx="4" stroke="currentColor" stroke-width="1.5" />
+        <path d="M6.8 6.8L11.6 17.2M9.2 12L6.6 17.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M13.8 11.2V17H18V11.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span class="brand-title">latticelog<span class="brand-partner"> <span class="brand-cross">×</span> moonmark</span></span>
+      <span id="engine-version" class="brand-version">loading…</span>
+    </div>
+
+    <div class="mode-switch" role="tablist">
+      <button id="mode-audit-btn" class="mode-btn active" data-mode="audit" data-testid="mode-audit-btn">
+        RBAC Audit
+      </button>
+      <button id="mode-editor-btn" class="mode-btn" data-mode="editor" data-testid="mode-editor-btn">
+        YAML &amp; Rules
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <span id="pill-offline-wrap" class="offline-indicator" title="100% browser-local Wasm-GC execution · Zero upload">
+        <span class="status-dot ok"></span>
+        <span id="pill-offline">Offline</span>
+      </span>
+      <button id="lang-toggle" class="hdr-btn lang-toggle" title="Switch language (中文 / EN)" data-testid="lang-toggle">
+        中文 / EN
+      </button>
+      <button id="btn-show-guide" class="hdr-btn icon-btn" title="Toggle quickstart guide" data-testid="guide-restore-btn">
+        ?
+      </button>
+      <nav class="nav-links" aria-label="Project links">
+        <a id="link-playground" class="nav-link" href="https://wehhew.github.io/latticelog/playground/?lang=en" target="_blank" rel="noopener noreferrer" data-testid="link-playground">Playground</a>
+        <a id="link-docs" class="nav-link" href="https://wehhew.github.io/latticelog/" target="_blank" rel="noopener noreferrer" data-testid="link-docs">Docs</a>
+        <a id="link-latticelog" class="nav-link" href="https://github.com/wehhew/latticelog" target="_blank" rel="noopener noreferrer" data-testid="link-latticelog">latticelog</a>
+        <a id="link-moonmark" class="nav-link" href="https://github.com/yuxuan-fan/moonmark" target="_blank" rel="noopener noreferrer" data-testid="link-moonmark">moonmark</a>
+      </nav>
+    </div>
+  </header>
+
+  <div id="boot-error" class="diag-box boot-banner" role="alert" data-testid="boot-error">
+    <div class="diag-header"><span id="boot-error-title">Runtime Boot Error</span></div>
+    <pre class="diag-pre" id="boot-error-pre" data-testid="boot-error-pre"></pre>
+  </div>
+
+  <!-- Ultra-slim collapsible onboarding strip -->
+  <div id="onboarding-guide" class="onboarding-guide hidden" data-testid="onboarding-guide">
+    <div class="onboarding-text" id="onboarding-text"></div>
+    <button class="ghost-btn sm" id="btn-hide-guide" data-testid="onboarding-hide-btn">Hide</button>
+  </div>
+
+  <!-- Sticky mobile segmented view tabs (shown only <= 1120px) -->
+  <nav id="mobile-pane-tabs" class="mobile-pane-tabs" aria-label="Workspace views">
+    <button type="button" class="mobile-tab-btn active" data-mobile-pane="primary" id="mobile-tab-primary">Findings</button>
+    <button type="button" class="mobile-tab-btn" data-mobile-pane="dag" id="mobile-tab-dag">Proof DAG</button>
+    <button type="button" class="mobile-tab-btn" data-mobile-pane="secondary" id="mobile-tab-secondary">What-If</button>
+  </nav>
+
+  <main class="workspace" id="workspace" data-mobile-active="primary">
+    <!-- Full-pane drag-drop overlay -->
+    <div id="drop-overlay" class="drop-overlay" aria-hidden="true">
+      <div class="drop-overlay-inner" id="drop-overlay-title">Drop Kubernetes YAML file to audit locally offline</div>
+    </div>
+
+    <!-- LEFT PANE -->
+    <section class="left-pane" id="left-pane">
+      <div id="scenario-card" class="scenario-card" data-testid="scenario-card">
+        <div class="scenario-main">
+          <span class="scenario-badge" id="scenario-badge"></span>
+          <strong class="scenario-title" id="scenario-title"></strong>
+        </div>
+        <p class="scenario-meta">
+          <span id="scenario-what"></span>
+          <span class="scenario-sep">·</span>
+          <span class="scenario-tip" id="scenario-try"></span>
+        </p>
+      </div>
+
+      <div id="audit-error" class="diag-box" data-testid="audit-error">
+        <div class="diag-header"><span id="audit-error-title">Parse / Audit Error</span></div>
+        <pre class="diag-pre" id="audit-error-pre" data-testid="audit-error-pre"></pre>
+      </div>
+
+      <!-- ==================== AUDIT MODE ==================== -->
+      <div id="audit-view" class="audit-view">
+        <div class="sample-toolbar" id="dropzone" data-testid="dropzone">
+          <div class="sample-group">
+            <button class="seg-btn active-sample" id="btn-preset-sample" data-testid="btn-preset-sample">5-Doc Sample</button>
+            <button class="seg-btn" id="btn-preset-omitted" data-testid="btn-preset-omitted">Omitted-NS Demo</button>
+          </div>
+          <div class="ns-control" id="ns-control">
+            <label class="ns-label" for="ns-input" id="ns-label">-n</label>
+            <input id="ns-input" class="input ns-input" type="text" placeholder="default ns" data-testid="ns-input" />
+            <button type="button" class="ghost-btn sm" id="btn-ns-apply" data-testid="btn-ns-apply">Apply</button>
+          </div>
+          <div class="sample-actions">
+            <button type="button" class="ghost-btn sm" id="btn-export-sarif" data-testid="btn-export-sarif">SARIF</button>
+            <button type="button" class="ghost-btn sm" id="btn-export-json" data-testid="btn-export-json">JSON</button>
+            <label class="btn primary sm">
+              <span id="choose-file-text">Import .yaml</span>
+              <input id="file-input" type="file" accept=".yaml,.yml,text/yaml,application/x-yaml,text/plain" class="hidden" />
+            </label>
+          </div>
+        </div>
+
+        <div class="source-strip" id="source-strip">
+          <span id="loaded-source-label">Manifest: sample_rbac.yaml</span>
+          <span id="pipeline-label">moonmark 0.36.3 → ShredSpec → latticelog</span>
+        </div>
+
+        <div id="ns-hint-bar" class="ns-hint-bar" data-testid="ns-hint-bar">
+          <span id="ns-hint-text"></span>
+          <button type="button" class="ghost-btn sm" id="btn-ns-hint-apply" data-testid="btn-ns-hint-apply">Set -n argocd</button>
+        </div>
+
+        <!-- 4-column hairline metric strip -->
+        <div class="metric-strip">
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="metric-label" id="kpi-docs-label">YAML Docs</span></span>
+            <span class="metric-val" id="kpi-docs" data-testid="kpi-docs">—</span>
+            <span class="metric-sub" id="kpi-docs-sub">—</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="status-dot crit"></span><span class="metric-label" id="kpi-findings-label">High-Risk Bindings</span></span>
+            <span class="metric-val" id="kpi-findings" data-testid="kpi-findings">—</span>
+            <span class="metric-sub" id="kpi-findings-sub">—</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="status-dot warn"></span><span class="metric-label" id="kpi-subjects-label">Subjects at Risk</span></span>
+            <span class="metric-val" id="kpi-subjects" data-testid="kpi-subjects">—</span>
+            <span class="metric-sub" id="kpi-subjects-sub">—</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label-row"><span class="metric-label" id="kpi-time-label">Eval Time</span></span>
+            <span class="metric-val mono-val" id="kpi-time" data-testid="kpi-time">—</span>
+            <span class="metric-sub" id="kpi-time-sub">—</span>
+          </div>
+        </div>
+
+        <div class="delta-banner" id="whatif-banner" data-testid="whatif-banner">
+          <span id="whatif-banner-text"></span>
+          <button type="button" class="ghost-btn sm" id="btn-reset-whatif" data-testid="btn-reset-whatif">Reset</button>
+        </div>
+
+        <!-- Audit Result Tables -->
+        <section class="pane-section audit-results-section">
+          <div class="section-bar">
+            <div class="tab-bar" id="audit-tabs">
+              <button type="button" class="tab-btn active" data-tab="bindings" data-testid="tab-bindings">
+                <span id="tab-bindings-label">High-Risk Bindings</span> <span class="tab-count" id="cnt-bindings">0</span>
+              </button>
+              <button type="button" class="tab-btn" data-tab="subjects" data-testid="tab-subjects">
+                <span id="tab-subjects-label">Subject Max Risk</span> <span class="tab-count" id="cnt-subjects">0</span>
+              </button>
+            </div>
+            <input id="audit-search" class="input sm-input" type="search" placeholder="Filter subject / role / resource…" data-testid="audit-search" />
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="audit-table" data-testid="audit-table">
+              <thead id="audit-thead"></thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- De-boxed What-If ServiceAccount Exemption Simulator -->
+        <section class="pane-section audit-whatif-section">
+          <div class="section-bar">
+            <span class="section-label" id="whatif-title">What-If Simulator (Isolated Engine::fork())</span>
+            <span class="count-meta" id="whatif-count-pill">0 SAs · 0 exempt</span>
+          </div>
+          <div class="filter-row">
+            <input id="whatif-filter" class="input sm-input" type="search" placeholder="Filter ServiceAccounts…" style="flex:1;" data-testid="whatif-filter" />
+          </div>
+          <div class="whatif-list" id="whatif-list" data-testid="whatif-list"></div>
+        </section>
+      </div>
+
+      <!-- ==================== YAML & RULES MODE ==================== -->
+      <div id="editor-view" class="editor-view hidden">
+        <section class="pane-section editor-yaml-section">
+          <div class="section-bar">
+            <span class="section-label" id="editor-yaml-title">Kubernetes YAML Input</span>
+            <div class="sample-actions">
+              <button type="button" class="ghost-btn sm" id="btn-editor-sample">5-Doc Sample</button>
+              <button type="button" class="ghost-btn sm" id="btn-editor-omitted">Omitted-NS Demo</button>
+              <button type="button" class="btn primary sm" id="btn-editor-run" data-testid="btn-editor-run">Run Audit ⌘↵</button>
+            </div>
+          </div>
+          <div class="yaml-editor-shell">
+            <textarea id="yaml-editor" class="yaml-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" data-testid="yaml-editor"></textarea>
+          </div>
+        </section>
+
+        <section class="pane-section editor-rules-section">
+          <div class="section-bar">
+            <span class="section-label" id="editor-rules-title">Underlying Lattice Datalog Policy (K8S_RBAC_RULES)</span>
+            <div class="sample-actions">
+              <button type="button" class="ghost-btn sm" id="btn-copy-rules" data-testid="btn-copy-rules">Copy Rules</button>
+              <a id="link-open-playground" class="ghost-btn sm" style="text-decoration:none;" href="https://wehhew.github.io/latticelog/playground/?lang=en" target="_blank" rel="noopener noreferrer">Open Playground</a>
+            </div>
+          </div>
+          <pre id="rules-pre" class="rules-pre" data-testid="rules-pre"></pre>
+        </section>
+      </div>
+    </section>
+
+    <!-- RIGHT PANE: PERSISTENT PROOF DAG VIEWER -->
+    <aside class="dag-pane" id="dag-pane">
+      <div class="dag-header">
+        <div class="dag-title-line">
+          <div class="dag-title-group">
+            <strong id="dag-heading">Proof DAG</strong>
+            <span class="dag-meta-text" id="dag-meta" data-testid="dag-meta">idle</span>
+          </div>
+          <div class="dag-controls" id="dag-controls">
+            <button type="button" class="ghost-btn sm" id="btn-dag-focus">Focus</button>
+            <button type="button" class="ghost-btn sm icon-only" id="btn-dag-zoom-out">−</button>
+            <button type="button" class="ghost-btn sm" id="btn-dag-fit">Fit all</button>
+            <button type="button" class="ghost-btn sm icon-only" id="btn-dag-zoom-in">+</button>
+            <button type="button" class="ghost-btn sm" id="btn-dag-export-svg" data-testid="btn-dag-export-svg">SVG</button>
+            <button type="button" class="ghost-btn sm" id="btn-dag-toggle-json" data-testid="btn-dag-toggle-json">JSON</button>
+          </div>
+        </div>
+        <div class="dag-target" id="dag-target" data-testid="dag-target">Select any row to trace its proof</div>
+        <div class="legend-row" id="dag-legend">
+          <span class="legend-chip" data-legend-type="EdbFact"><span class="legend-dot" style="background:#58A6FF"></span><span class="legend-text">Fact</span></span>
+          <span class="legend-chip" data-legend-type="RuleDerivation"><span class="legend-dot" style="background:#6E7F91"></span><span class="legend-text">Rule</span></span>
+          <span class="legend-chip" data-legend-type="LatticeJoin"><span class="legend-dot" style="background:#A371F7"></span><span class="legend-text">Join</span></span>
+          <span class="legend-chip" data-legend-type="NegatedAbsence"><span class="legend-dot" style="background:#DB61A2"></span><span class="legend-text">Absent</span></span>
+        </div>
+      </div>
+
+      <div class="dag-stage">
+        <div id="dag-svg-container" class="dag-svg-container" data-testid="dag-svg-container">
+          <div class="dag-empty">Select a row on the left to inspect its Proof DAG.</div>
+        </div>
+        <div id="dag-json-wrap" class="dag-json-wrap" data-testid="dag-json-wrap">
+          <pre id="dag-json-pre" class="dag-json-pre" data-testid="dag-json-pre"></pre>
+        </div>
+      </div>
+
+      <div id="dag-inspector" class="inspector" data-testid="dag-inspector">
+        <div class="inspector-empty">No node selected</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Quiet 26px IDE Status Bar -->
+  <footer class="statusbar" id="stats-strip" data-testid="stats-strip">
+    <div class="status-left">
+      <span class="status-item" id="stat-time">eval —</span>
+      <span class="status-item" id="stat-facts">facts —</span>
+      <span class="status-item" id="stat-iters">iters —</span>
+      <span class="status-item" id="stat-strata">strata —</span>
+      <span class="status-item" id="stat-proofs">proofs —</span>
+    </div>
+    <div class="status-right">
+      <button type="button" id="backend-toggle" class="status-btn" title="Switch Wasm-GC / minified JS ESM backend" data-testid="backend-toggle">
+        …
+      </button>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

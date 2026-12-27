@@ -335,6 +335,56 @@ class PlaygroundBuildContractTests(unittest.TestCase):
             self.assertTrue(og_asset.is_file(), "prepare_docs_site must stage assets/og-card.png")
             self.assertTrue(og_asset.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
+    def test_k8s_audit_web_demo_hygiene_security_and_pages_contract(self) -> None:
+        self.assertIn(
+            "examples/k8s_yaml_audit/web/dist/*",
+            check_repo_hygiene._FORBIDDEN_GLOBS,
+            "check_repo_hygiene.py must block examples/k8s_yaml_audit/web/dist/* from being committed",
+        )
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn(
+            "examples/k8s_yaml_audit/web/dist/",
+            gitignore.splitlines(),
+            ".gitignore must ignore examples/k8s_yaml_audit/web/dist/",
+        )
+
+        web_dir = REPO_ROOT / "examples" / "k8s_yaml_audit" / "web"
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Content-Security-Policy", index_html)
+        self.assertIn("default-src 'self'", index_html)
+        self.assertIn("object-src 'none'", index_html)
+        self.assertIsNone(
+            re.search(r'<script[^>]+src="https?://', index_html, re.IGNORECASE),
+            "k8s-audit index.html must not load external CDN scripts",
+        )
+        self.assertIsNone(
+            re.search(r'<link[^>]+rel="stylesheet"[^>]+href="https?://', index_html, re.IGNORECASE),
+            "k8s-audit index.html must not load external CDN stylesheets",
+        )
+
+        unsafe_sink_re = re.compile(r"\.(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument\.write\b")
+        for js_name in ("app.js", "dag.js", "export.js", "i18n.js", "runtime.js"):
+            js_text = (web_dir / js_name).read_text(encoding="utf-8")
+            self.assertIsNone(
+                unsafe_sink_re.search(js_text),
+                f"examples/k8s_yaml_audit/web/{js_name} must never use unsafe HTML sinks",
+            )
+
+        runtime_js = (web_dir / "runtime.js").read_text(encoding="utf-8")
+        self.assertIn("latticelog_k8s_yaml_audit.wasm", runtime_js)
+        self.assertIn("latticelog_k8s_yaml_audit.js", runtime_js)
+        self.assertLess(
+            runtime_js.index("supportsWasmGcJsString"),
+            runtime_js.index("fetch("),
+            "k8s-audit runtime.js must probe Wasm-GC js-string support before fetching .wasm",
+        )
+
+        wf_text = (REPO_ROOT / ".github" / "workflows" / "docs-pages.yml").read_text(encoding="utf-8")
+        self.assertIn("examples/k8s_yaml_audit/**", wf_text)
+        self.assertIn("moon -C examples/k8s_yaml_audit update", wf_text)
+        self.assertIn("node examples/k8s_yaml_audit/build_web.mjs --smoke --require-wasm", wf_text)
+        self.assertIn("_build/site/k8s-audit", wf_text)
+
 
 if __name__ == "__main__":
     unittest.main()

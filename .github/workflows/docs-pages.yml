@@ -14,6 +14,7 @@ on:
       - "datalog/pkg.generated.mbti"
       - "datalog/lattice/pkg.generated.mbti"
       - "playground/**"
+      - "examples/k8s_yaml_audit/**"
       - "mkdocs.yml"
       - "scripts/prepare_docs_site.py"
       - "scripts/build_playground.mjs"
@@ -31,6 +32,7 @@ on:
       - "datalog/pkg.generated.mbti"
       - "datalog/lattice/pkg.generated.mbti"
       - "playground/**"
+      - "examples/k8s_yaml_audit/**"
       - "mkdocs.yml"
       - "scripts/prepare_docs_site.py"
       - "scripts/build_playground.mjs"
@@ -70,6 +72,13 @@ jobs:
           moon -C playground check --target js --deny-warn
           node scripts/build_playground.mjs --smoke --require-wasm
 
+      - name: Check, build, minify, and dual-backend smoke test K8s YAML RBAC Auditor web demo
+        run: |
+          moon -C examples/k8s_yaml_audit update
+          moon -C examples/k8s_yaml_audit check --target wasm-gc --deny-warn
+          moon -C examples/k8s_yaml_audit check --target js --deny-warn
+          node examples/k8s_yaml_audit/build_web.mjs --smoke --require-wasm
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -93,6 +102,14 @@ jobs:
           test -f _build/site/playground/index.html
           test -f _build/site/playground/dist/latticelog_playground.wasm
           test -f _build/site/playground/dist/latticelog_playground.js
+
+      - name: Copy K8s YAML RBAC Auditor web demo into built site
+        run: |
+          rm -rf _build/site/k8s-audit
+          cp -r examples/k8s_yaml_audit/web _build/site/k8s-audit
+          test -f _build/site/k8s-audit/index.html
+          test -f _build/site/k8s-audit/dist/latticelog_k8s_yaml_audit.wasm
+          test -f _build/site/k8s-audit/dist/latticelog_k8s_yaml_audit.js
 
       - name: Configure GitHub Pages
         if: github.event_name != 'pull_request'

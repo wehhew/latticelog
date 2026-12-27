@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A standalone, zero-Python example combining two pure MoonBit 1.0 packages into a **single ~500 KB raw / ~192–194 KB gzip-9 Wasm-GC binary** (or JS ESM module):
+A standalone, zero-Python example combining two pure MoonBit 1.0 packages into a **single ~502 KB raw / ~195 KB gzip-9 Wasm-GC binary** (or minified JS ESM module), runnable both from Node.js CLI and **100% offline in the browser at [`https://wehhew.github.io/latticelog/k8s-audit/`](https://wehhew.github.io/latticelog/k8s-audit/?lang=en)**:
 
 - **[`yuxuan-fan/moonmark`](https://github.com/yuxuan-fan/moonmark) (`@0.36.3`, `src/config`)** — parses multi-document Kubernetes YAML 1.2 manifests directly via `yaml_parse_all` + `yaml_to_json`.
 - **[`wehhew/latticelog`](https://github.com/wehhew/latticelog) (`@0.2.2`)** — shreds the parsed manifests via `ShredSpec` + `ShredExpr::Coalesce`, evaluates declarative Lattice Datalog RBAC escalation rules (`HighRiskBinding`, `SubjectMaxRisk` over `Max<Int>`), resolves namespaced `Role`/`RoleBinding` default namespaces via `--namespace`, emits causal `explain()` Proof DAGs, and runs isolated `Engine::fork()` What-If exemption checks.
@@ -29,6 +29,9 @@ moon build --target js --release
 
 # 3. Audit the included multi-document sample manifest (with What-If service-account exemption)
 node run_k8s_audit.mjs sample_rbac.yaml --exempt platform/deploy-bot
+
+# 4. Build & smoke-verify the offline browser workbench (web/dist/)
+node build_web.mjs --smoke --require-wasm
 ```
 
 To audit a real CNCF release manifest (e.g., Argo CD `v2.13.3` — whose official `manifests/install.yaml` omits `metadata.namespace` on its 6 `Role`s and 6 `RoleBinding`s because it is meant for `kubectl apply -n argocd -f install.yaml`):
@@ -47,7 +50,7 @@ node run_k8s_audit.mjs argocd.yaml --namespace argocd --exempt argocd/argocd-app
 Measured with `yuxuan-fan/moonmark@0.36.3` + `wehhew/latticelog@0.2.2` against independent PyYAML + `latticelog` ground truth across 3 unmodified CNCF official release manifests:
 
 - **Reproducible clean build size** (`moon -C examples/k8s_yaml_audit build --target wasm-gc --release --strip` on `moonc v1.0.0-rc3+59b6157b9 (2026-12-22)`):
-  **`499,975 B` (`500.0 KB`) raw / `193,704 B` (`193.7 KB`) gzip-9** (Node `zlib` level 9; host `gzip -9` implementations vary by ~1–2 KB while raw bytes are OS-independent).
+  **`501,835 B` (`501.8 KB`) raw / `194,907 B` (`194.9 KB`) gzip-9** (Node `zlib` level 9; minified JS ESM fallback via `esbuild@0.28.2`: **`638,007 B` (`638.0 KB`) raw / `166,297 B` (`166.3 KB`) gzip-9**; host `gzip -9` implementations vary by ~1–2 KB while raw bytes are OS-independent).
 
 | Manifest | Raw YAML | Docs | Wasm-GC E2E (Warm P50 / Cold) | JS ESM (Warm P50) | `wasm-gc == js` | High-Risk Findings (vs PyYAML) | What-If `fork()` Exemption (`parent_unchanged=true`) |
 | :--- | ---: | :---: | ---: | ---: | :---: | :---: | :--- |
@@ -59,7 +62,9 @@ Measured with `yuxuan-fan/moonmark@0.36.3` + `wehhew/latticelog@0.2.2` against i
 
 ## Files
 
-- `audit.mbt` — `K8S_RBAC_RULES` (with `DefaultNamespace` / `EffectiveObjNs` scoping), `build_k8s_shred_spec()`, and exported `yaml_to_items_json` / `audit_k8s_yaml_in_namespace` / `audit_k8s_yaml`.
-- `audit_test.mbt` — Offline tests covering static rule validation, multi-document RBAC auditing, omitted-namespace `RoleBinding` inheritance & dual-binding What-If exemption, `Group` cluster scoping, `moonmark@0.36.3` multiline folded plain-scalar regression, and fail-closed YAML errors.
+- `audit.mbt` — `K8S_RBAC_RULES` (with `DefaultNamespace` / `EffectiveObjNs` scoping), `build_k8s_shred_spec()`, CLI exports (`yaml_to_items_json`, `audit_k8s_yaml_in_namespace`, `audit_k8s_yaml`), and stateful browser session exports (`engine_version`, `k8s_rules_dsl`, `k8s_load`, `k8s_toggle_exempt`, `k8s_explain`).
+- `audit_test.mbt` — Offline tests covering static rule validation, multi-document RBAC auditing, omitted-namespace `RoleBinding` inheritance & dual-binding What-If exemption, `Group` cluster scoping, interactive session `fork()`/`explain()` round-trip, `moonmark@0.36.3` multiline folded plain-scalar regression, and fail-closed YAML errors.
 - `sample_rbac.yaml` — Compact 5-document Kubernetes YAML fixture (CRD + `ClusterRole` + `ClusterRoleBinding` + `Role` + `RoleBinding`).
 - `run_k8s_audit.mjs` — Zero-dependency Node.js CLI runner supporting `--namespace <ns>` (`-n`), `--exempt <ns>/<sa>`, `--backend wasm-gc|js`, and `--json`.
+- `build_web.mjs` — Standalone Wasm-GC + minified JS ESM builder and dual-backend parity smoke verifier for the browser demo.
+- `web/` — Zero-CDN, zero-`innerHTML` bilingual (EN/ZH) Carbon Graphite browser workbench deployed to `https://wehhew.github.io/latticelog/k8s-audit/` (drag-drop `.yaml`, `-n` namespace scoping, interactive pure-SVG `explain()` Proof DAGs, sub-ms `Engine::fork()` What-If toggles, and SARIF 2.1.0 / JSON / SVG export).
