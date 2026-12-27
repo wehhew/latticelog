@@ -4,7 +4,7 @@
 /// Enforces:
 /// - Rule & expression nesting depth <= 64 (iterative stacks, zero unbounded recursion)
 /// - Total rules <= 4,096
-/// - Total expression nodes <= 65,536
+/// - Per-expression nodes <= 4,096; total expression nodes <= 65,536
 /// - `bind` as ordered `[name, expr][]`
 /// - Native RFC 8259 `Const(Value)` decoding (`Int64`, `Float`, `Bool`, `Str`, `Set`, `$interval`, `$top`, `$custom`)
 /// - Strict Int32 validation for `Index` and `maxDepth`
@@ -16,7 +16,21 @@ const MAX_SHRED_DEPTH : Int32 = 64
 const MAX_SHRED_RULES : Int32 = 4096
 
 ///|
+const MAX_SHRED_EXPR_NODES : Int32 = 4096
+
+///|
 const MAX_SHRED_EXPRS : Int32 = 65_536
+
+///|
+fn bounded_shred_cap(want : Int32, budget_left : Int32) -> Int32 {
+  if want <= 0 || budget_left <= 0 {
+    0
+  } else if want > budget_left {
+    budget_left
+  } else {
+    want
+  }
+}
 
 ///|
 priv struct ShredParseBudget {
@@ -131,15 +145,23 @@ priv struct CoalesceFrame {
 }
 
 ///|
-/// Iterative `ShredExpr` decoder (max depth 64, total expr nodes <= 65,536).
+/// Iterative `ShredExpr` decoder (max depth 64, per-expr nodes <= 4,096, total expr nodes <= 65,536).
 fn decode_shred_expr(
   root : Json,
   budget : ShredParseBudget,
   val_budget : NodeBudget,
 ) -> @latticelog.ShredExpr raise @latticelog.DatalogError {
+  let mut expr_nodes : Int32 = 0
   let decode_leaf = fn(
     j : Json,
   ) -> (@latticelog.ShredExpr?, Array[Json]?) raise @latticelog.DatalogError {
+    if expr_nodes >= MAX_SHRED_EXPR_NODES {
+      raise @latticelog.DatalogError::resource_limit(
+        "ShredExpr node count exceeds limit",
+        MAX_SHRED_EXPR_NODES,
+      )
+    }
+    expr_nodes += 1
     budget.take_expr()
     guard j is Object(obj) else {
       raise @latticelog.DatalogError::make(
@@ -210,7 +232,7 @@ fn decode_shred_expr(
         check_strict_keys_map(obj, ["op", "value"], "ShredExpr(const)")
         match obj.get("value") {
           Some(vj) => {
-            let v = decode_strict_any_scalar(vj, false, val_budget)
+            let v = decode_strict_any_scalar(vj, true, val_budget)
             (Some(Const(v)), None)
           }
           None =>
@@ -241,11 +263,16 @@ fn decode_shred_expr(
   match decode_leaf(root) {
     (Some(expr), _) => expr
     (_, Some(root_items)) => {
+      let rem_expr_cap = bounded_shred_cap(
+        MAX_SHRED_EXPR_NODES - expr_nodes,
+        budget.exprs_left,
+      )
+      let rem_cap = bounded_shred_cap(root_items.length(), rem_expr_cap)
       let stack : Array[CoalesceFrame] = [
         {
           items: root_items,
           idx: 0,
-          out: Array(capacity=root_items.length()),
+          out: Array(capacity=rem_cap),
         },
       ]
       while stack.length() > 0 {
@@ -263,10 +290,15 @@ fn decode_shred_expr(
                   MAX_SHRED_DEPTH,
                 )
               }
+              let sub_expr_cap = bounded_shred_cap(
+                MAX_SHRED_EXPR_NODES - expr_nodes,
+                budget.exprs_left,
+              )
+              let sub_cap = bounded_shred_cap(sub_items.length(), sub_expr_cap)
               stack.push({
                 items: sub_items,
                 idx: 0,
-                out: Array(capacity=sub_items.length()),
+                out: Array(capacity=sub_cap),
               })
             }
             _ => ()
@@ -318,7 +350,7 @@ fn parse_rule_header(
   )
   let path : Array[@latticelog.ShredStep] = []
   match obj.get("path") {
-    None | Some(Null) => ()
+    None => ()
     Some(Array(arr)) =>
       for s in arr {
         path.push(decode_shred_step(s))
@@ -330,7 +362,7 @@ fn parse_rule_header(
       )
   }
   let rel : String? = match obj.get("rel") {
-    None | Some(Null) => None
+    None => None
     Some(String(s)) => Some(s)
     _ =>
       raise @latticelog.DatalogError::make(
@@ -340,7 +372,7 @@ fn parse_rule_header(
   }
   let cols : Array[@latticelog.ShredExpr] = []
   match obj.get("cols") {
-    None | Some(Null) => ()
+    None => ()
     Some(Array(arr)) =>
       for e in arr {
         cols.push(decode_shred_expr(e, budget, val_budget))
@@ -353,7 +385,7 @@ fn parse_rule_header(
   }
   let bind : Array[(String, @latticelog.ShredExpr)] = []
   match obj.get("bind") {
-    None | Some(Null) => ()
+    None => ()
     Some(Array(pairs)) =>
       for pair in pairs {
         match pair {
@@ -381,7 +413,7 @@ fn parse_rule_header(
       )
   }
   let optional : Bool = match obj.get("optional") {
-    None | Some(Null) => false
+    None => false
     Some(True) => true
     Some(False) => false
     _ =>
@@ -391,7 +423,7 @@ fn parse_rule_header(
       )
   }
   let raw_children : Array[Json] = match obj.get("children") {
-    None | Some(Null) => []
+    None => []
     Some(Array(arr)) => arr
     _ =>
       raise @latticelog.DatalogError::make(
@@ -407,7 +439,9 @@ fn parse_rule_header(
     optional,
     raw_children,
     child_idx: 0,
-    children: Array(capacity=raw_children.length()),
+    children: Array(
+      capacity=bounded_shred_cap(raw_children.length(), budget.rules_left),
+    ),
   }
 }
 
@@ -426,7 +460,9 @@ fn decode_shred_rule_iter(
     if frame.child_idx < frame.raw_children.length() {
       let child_j = frame.raw_children[frame.child_idx]
       frame.child_idx += 1
-      if stack.length() >= MAX_SHRED_DEPTH {
+      // Root rule is depth 0 (`stack.length() == 1`); depth 64 has `stack.length() == 65`.
+      // Reject pushing a child at depth 65 to match `datalog/json_shred.mbt` (`MAX_SHRED_RULE_DEPTH = 64`).
+      if stack.length() > MAX_SHRED_DEPTH {
         raise @latticelog.DatalogError::resource_limit(
           "ShredRule nesting exceeds depth limit",
           MAX_SHRED_DEPTH,
@@ -484,7 +520,7 @@ fn decode_shred_spec_json(
       )
   }
   let max_depth : Int32 = match obj.get("maxDepth") {
-    None | Some(Null) => 256
+    None => 256
     Some(md_j) => {
       let md = parse_nonneg_int32_json(md_j, "maxDepth")
       if md <= 0 {
@@ -500,7 +536,9 @@ fn decode_shred_spec_json(
     rules_left: MAX_SHRED_RULES,
     exprs_left: MAX_SHRED_EXPRS,
   }
-  let rules : Array[@latticelog.ShredRule] = Array(capacity=raw_rules.length())
+  let rules : Array[@latticelog.ShredRule] = Array(
+    capacity=bounded_shred_cap(raw_rules.length(), budget.rules_left),
+  )
   for rj in raw_rules {
     rules.push(decode_shred_rule_iter(rj, budget, val_budget))
   }

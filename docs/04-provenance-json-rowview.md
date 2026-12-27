@@ -201,6 +201,128 @@ let spec = @latticelog.ShredSpec::new([
 let added : Int32 = eng.load_json_str_shred(sbom_json, spec)
 ```
 
+### Canonical `ShredSpec` v1 JSON Wire Schema (`@latticelog/core` & `latticelog-mcp`)
+
+When passing a `ShredSpec` over JSON — in `@latticelog/core` (`engine.loadJsonShred(data, spec)`) or `wehhew/latticelog-mcp` (`ingest_json`) — use the **canonical `ShredSpec` v1 JSON wire schema**. Both repositories accept this exact wire format identically:
+
+- **Top-level `ShredSpec` object** (strict keys — unknown keys or explicit `null` raise `E013 InvalidJson`):
+  - `rules` *(required)*: `ShredRule[]`
+  - `maxDepth` *(optional)*: positive `Int32` (`1..2147483647`, default `256`); `<= 0` or non-integer raises `E013`, overflow `> 2147483647` raises `E014 JsonPrecisionError`.
+- **`ShredRule` object** (strict keys: `path`, `rel`, `cols`, `bind`, `children`, `optional`; omit unused fields instead of setting `null`):
+  - `path?`: `ShredStep[]`
+  - `rel?`: `string`
+  - `cols?`: `ShredExpr[]` (must be omitted or empty when `rel` is omitted)
+  - `bind?`: `[string, ShredExpr][]` (ordered 2-element tuple array — never an unordered JSON object)
+  - `children?`: `ShredRule[]`
+  - `optional?`: `boolean` (default `false`)
+- **`ShredStep` tagged union** (strict keys, discriminated by `"op"`):
+
+| MoonBit Variant | Canonical `ShredSpec` v1 JSON |
+| :--- | :--- |
+| `Field(name)` | `{"op": "field", "name": "<key>"}` |
+| `Index(i)` | `{"op": "index", "index": <Int32 >= 0>}` |
+| `EachElem` | `{"op": "eachElem"}` |
+| `EachElemIndexed(bind)` | `{"op": "eachElemIndexed", "bind": "<var>"}` |
+| `EachEntry(bind)` | `{"op": "eachEntry", "bind": "<var>"}` |
+
+- **`ShredExpr` tagged union** (strict keys, discriminated by `"op"`):
+
+| MoonBit Variant | Canonical `ShredSpec` v1 JSON |
+| :--- | :--- |
+| `SelfVal` | `{"op": "self"}` |
+| `Field(name)` | `{"op": "field", "name": "<key>"}` |
+| `Path(segments)` | `{"op": "path", "segments": ["<a>", "<b>"]}` |
+| `Ctx(name)` | `{"op": "ctx", "name": "<var>"}` |
+| `Const(val)` | `{"op": "const", "value": <RFC 8259 / $ sentinel ValueJson>}` |
+| `Coalesce(exprs)` | `{"op": "coalesce", "exprs": [<ShredExpr>, ...]}` (non-empty) |
+
+#### Decoder Budgets & Error Codes
+
+| Limit / Condition | `datalog/` (`ShredSpec` API) | `@latticelog/core` (`shred_codec.mbt`) | `latticelog-mcp` (`ingest_json`) |
+| :--- | :---: | :---: | :---: |
+| Rule tree nesting depth (`MAX_SHRED_DEPTH`) | `<= 64` (65 levels, `E015`) | `<= 64` (65 levels, `E017`) | `<= 31` (32 levels, `ToolError`) |
+| `Coalesce` nesting depth (`MAX_SHRED_DEPTH`) | `<= 64` (`E015`) | `<= 64` (`E017 ResourceLimitExceeded`) | `<= 32` (`ToolError`) |
+| Total rules (`MAX_SHRED_RULES`) | `<= 4,096` (`E015`) | `<= 4,096` (`E017 ResourceLimitExceeded`) | `<= 128` (`ToolError`) |
+| Nodes per `ShredExpr` (`MAX_SHRED_EXPR_NODES`) | `<= 4,096` (`E015`) | `<= 4,096` (`E017 ResourceLimitExceeded`) | `<= 4,096` (`ToolError`) |
+| Total expr nodes (`MAX_SHRED_EXPRS`) | `<= 65,536` (`E015`) | `<= 65,536` (`E017 ResourceLimitExceeded`) | `<= 4,096` (`ToolError`) |
+| Path steps / `Path.segments` (`MaxShredPathLen`) | `rule.path`: `maxDepth` & `max_arena_cells`; `Path.segments`: unbounded | `rule.path`: `maxDepth` & `max_arena_cells`; `Path.segments`: unbounded | `<= 32` (`ToolError`) |
+| `Coalesce` candidates per node (`MaxCoalesceLen`) | `<= 4,095` (`E015`, via `MAX_SHRED_EXPR_NODES`) | `<= 4,095` (`E017`, via `MAX_SHRED_EXPR_NODES`) | `<= 32` (`ToolError`) |
+| Malformed schema / unknown key | — | `E013 InvalidJson` | `ToolError` |
+| Explicit `null` on optional typed field | — | `E013 InvalidJson` | Treated as omitted *(legacy compat)* |
+| `index` / `maxDepth` > `Int32::max_value` | — | `E014 JsonPrecisionError` | `ToolError` |
+| Empty `Coalesce([])` / unbound `ctx` / `rel=None` + `cols` | `E015 DecodeError` | `E015 DecodeError` | `ToolError` |
+
+> **Cross-repo interoperability**: `@latticelog/core` strictly enforces canonical `ShredSpec` v1 (rejecting legacy aliases such as `kind`/`type`/`step`, `max_depth`, top-level rule arrays, object-form `bind`, or explicit `null` optional fields with `E013`). `latticelog-mcp` accepts canonical `ShredSpec` v1 as its primary wire format while retaining tighter untrusted-input caps (`MaxShredDepth=32`, `MaxShredRules=128`, `MaxShredPathLen=32`, `MaxCoalesceLen=32`) and backward-compatible aliases for older MCP callers.
+
+#### Golden Cross-Repo Fixture (`CYCLONEDX_SHRED_SPEC`)
+
+The exact canonical JSON below is verified structurally identically across `@latticelog/core` (`bindings/js/test/core.test.mjs`, `bindings/js/templates/01-github-action-sbom/`) and `wehhew/latticelog-mcp`:
+
+```json
+{
+  "maxDepth": 64,
+  "rules": [
+    {
+      "rel": "CdxMetaRoot",
+      "path": [{"op": "field", "name": "metadata"}, {"op": "field", "name": "component"}],
+      "cols": [{
+        "op": "coalesce",
+        "exprs": [
+          {"op": "field", "name": "bom-ref"},
+          {"op": "field", "name": "purl"},
+          {"op": "field", "name": "name"}
+        ]
+      }],
+      "optional": true
+    },
+    {
+      "path": [{"op": "field", "name": "components"}, {"op": "eachElem"}],
+      "bind": [["pkg", {
+        "op": "coalesce",
+        "exprs": [
+          {"op": "field", "name": "bom-ref"},
+          {"op": "field", "name": "purl"},
+          {"op": "field", "name": "name"}
+        ]
+      }]],
+      "children": [
+        {
+          "rel": "CdxRawLicense",
+          "path": [{"op": "field", "name": "licenses"}, {"op": "eachElem"}],
+          "cols": [
+            {"op": "ctx", "name": "pkg"},
+            {
+              "op": "coalesce",
+              "exprs": [
+                {"op": "field", "name": "expression"},
+                {"op": "path", "segments": ["license", "id"]},
+                {"op": "path", "segments": ["license", "name"]},
+                {"op": "const", "value": "UNKNOWN"}
+              ]
+            }
+          ],
+          "optional": true
+        }
+      ],
+      "optional": true
+    },
+    {
+      "path": [{"op": "field", "name": "dependencies"}, {"op": "eachElem"}],
+      "bind": [["parent", {"op": "field", "name": "ref"}]],
+      "children": [
+        {
+          "rel": "Dep",
+          "path": [{"op": "field", "name": "dependsOn"}, {"op": "eachElem"}],
+          "cols": [{"op": "ctx", "name": "parent"}, {"op": "self"}],
+          "optional": true
+        }
+      ],
+      "optional": true
+    }
+  ]
+}
+```
+
 ---
 
 ## 4. Loading Arbitrary JSON Without a Schema (`load_json_str_doc`)

@@ -71,63 +71,66 @@ LicenseFinding(p, lic, d) :-
  * Extracts metadata root, component licenses (`expression` or `license.id`),
  * and dependency graph edges directly inside the MoonBit engine.
  */
-export const CYCLONEDX_SHRED_SPEC = shredSpec([
-  shredRule({
-    rel: "CdxMetaRoot",
-    path: [shredStep.field("metadata"), shredStep.field("component")],
-    cols: [
-      shredExpr.coalesce([
-        shredExpr.field("bom-ref"),
-        shredExpr.field("purl"),
-        shredExpr.field("name"),
-      ]),
-    ],
-    optional: true,
-  }),
-  shredRule({
-    path: [shredStep.field("components"), shredStep.eachElem()],
-    bind: [
-      [
-        "pkg",
+export const CYCLONEDX_SHRED_SPEC = shredSpec(
+  [
+    shredRule({
+      rel: "CdxMetaRoot",
+      path: [shredStep.field("metadata"), shredStep.field("component")],
+      cols: [
         shredExpr.coalesce([
           shredExpr.field("bom-ref"),
           shredExpr.field("purl"),
           shredExpr.field("name"),
         ]),
       ],
-    ],
-    children: [
-      shredRule({
-        rel: "CdxRawLicense",
-        path: [shredStep.field("licenses"), shredStep.eachElem()],
-        cols: [
-          shredExpr.ctx("pkg"),
+      optional: true,
+    }),
+    shredRule({
+      path: [shredStep.field("components"), shredStep.eachElem()],
+      bind: [
+        [
+          "pkg",
           shredExpr.coalesce([
-            shredExpr.field("expression"),
-            shredExpr.path(["license", "id"]),
-            shredExpr.path(["license", "name"]),
-            shredExpr.constVal("UNKNOWN"),
+            shredExpr.field("bom-ref"),
+            shredExpr.field("purl"),
+            shredExpr.field("name"),
           ]),
         ],
-        optional: true,
-      }),
-    ],
-    optional: true,
-  }),
-  shredRule({
-    path: [shredStep.field("dependencies"), shredStep.eachElem()],
-    bind: [["parent", shredExpr.field("ref")]],
-    children: [
-      shredRule({
-        rel: "Dep",
-        path: [shredStep.field("dependsOn"), shredStep.eachElem()],
-        cols: [shredExpr.ctx("parent"), shredExpr.self()],
-        optional: true,
-      }),
-    ],
-    optional: true,
-  }),
-]);
+      ],
+      children: [
+        shredRule({
+          rel: "CdxRawLicense",
+          path: [shredStep.field("licenses"), shredStep.eachElem()],
+          cols: [
+            shredExpr.ctx("pkg"),
+            shredExpr.coalesce([
+              shredExpr.field("expression"),
+              shredExpr.path(["license", "id"]),
+              shredExpr.path(["license", "name"]),
+              shredExpr.constVal("UNKNOWN"),
+            ]),
+          ],
+          optional: true,
+        }),
+      ],
+      optional: true,
+    }),
+    shredRule({
+      path: [shredStep.field("dependencies"), shredStep.eachElem()],
+      bind: [["parent", shredExpr.field("ref")]],
+      children: [
+        shredRule({
+          rel: "Dep",
+          path: [shredStep.field("dependsOn"), shredStep.eachElem()],
+          cols: [shredExpr.ctx("parent"), shredExpr.self()],
+          optional: true,
+        }),
+      ],
+      optional: true,
+    }),
+  ],
+  64,
+);
 
 /**
  * Parses an SPDX license expression supporting nested parentheses, `OR`, `AND`,
