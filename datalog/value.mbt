@@ -93,6 +93,13 @@ let val_top : ValId = ValId((TAG_SPECIAL << TAG_SHIFT) | 3U)
 let val_interval_empty : ValId = ValId((TAG_SPECIAL << TAG_SHIFT) | 4U)
 
 ///|
+/// Strictly internal expression-evaluation `Skip` sentinel (Kleene 3VL unknown
+/// from `flat_unwrap(Top)`, `iv_lo`/`iv_hi` on empty/unbounded, `parse_int` fail,
+/// or empty `agg min/max`). NEVER stored in `ValTable`, `Table`, `FlatHashIndex`,
+/// `ProofArena`, or exposed via `ValTable::materialize*`.
+let val_skip : ValId = ValId((TAG_SPECIAL << TAG_SHIFT) | 5U)
+
+///|
 /// Pre-populated slot 0 in `set_pool` representing `set[]`.
 let val_empty_set : ValId = ValId(TAG_SET << TAG_SHIFT)
 
@@ -173,6 +180,27 @@ fn ValId::tag(self : ValId) -> UInt32 {
 ///|
 fn ValId::payload(self : ValId) -> Int32 {
   (self.0 & PAYLOAD_MASK).reinterpret_as_int()
+}
+
+///|
+fn ValId::is_int(self : ValId) -> Bool {
+  let t = self.tag()
+  t == TAG_INLINE_INT || t == TAG_BIG_INT
+}
+
+///|
+fn ValId::is_float(self : ValId) -> Bool {
+  self.tag() == TAG_FLOAT
+}
+
+///|
+fn ValId::is_str(self : ValId) -> Bool {
+  self.tag() == TAG_STR
+}
+
+///|
+fn ValId::is_bool(self : ValId) -> Bool {
+  self == val_true || self == val_false
 }
 
 ///|
@@ -1016,27 +1044,65 @@ fn ValTable::find_iv_slot(
 }
 
 ///|
-/// Interns a closed interval; normalizes finite `lo > hi` to `val_interval_empty`
-/// and hits pre-interned `val_interval_top` for `[-infinity, +infinity]`.
-fn ValTable::intern_interval(
+/// Zero-allocation unchecked scalar & interval pool accessors.
+/// Callers must guard with `ValId::is_int` / `is_float` / `is_str` / `tag() == TAG_INTERVAL`.
+fn ValTable::int_val_unchecked(self : ValTable, id : ValId) -> Int64 {
+  if id.tag() == TAG_INLINE_INT {
+    unpack_inline_int(id)
+  } else {
+    self.int64s[id.payload()]
+  }
+}
+
+///|
+fn ValTable::float_val_unchecked(self : ValTable, id : ValId) -> Double {
+  self.floats[id.payload()]
+}
+
+///|
+fn ValTable::str_val_unchecked(self : ValTable, id : ValId) -> String {
+  self.strings[id.payload()]
+}
+
+///|
+fn ValTable::iv_flags_unchecked(self : ValTable, id : ValId) -> Byte {
+  self.iv_flags[id.payload()]
+}
+
+///|
+fn ValTable::iv_lo_is_neg_inf(self : ValTable, id : ValId) -> Bool {
+  (self.iv_flags[id.payload()] & IV_FLAG_LO_NEG_INF) != b'\x00'
+}
+
+///|
+fn ValTable::iv_hi_is_pos_inf(self : ValTable, id : ValId) -> Bool {
+  (self.iv_flags[id.payload()] & IV_FLAG_HI_POS_INF) != b'\x00'
+}
+
+///|
+fn ValTable::iv_lo_unchecked(self : ValTable, id : ValId) -> Int64 {
+  self.iv_lo[id.payload()]
+}
+
+///|
+fn ValTable::iv_hi_unchecked(self : ValTable, id : ValId) -> Int64 {
+  self.iv_hi[id.payload()]
+}
+
+///|
+/// Zero-allocation raw interval interning; normalizes infinite bounds to `0L`,
+/// finite `lo > hi` to `val_interval_empty`, and `[-inf, +inf]` to `val_interval_top`.
+fn ValTable::intern_interval_raw(
   self : ValTable,
-  lo : Int64?,
-  hi : Int64?,
+  flags : Byte,
+  lo_raw : Int64,
+  hi_raw : Int64,
 ) -> ValId raise DatalogError {
-  let mut flags : Byte = b'\x00'
-  let mut lo_v = 0L
-  let mut hi_v = 0L
-  match lo {
-    None => flags = flags | IV_FLAG_LO_NEG_INF
-    Some(a) => lo_v = a
-  }
-  match hi {
-    None => flags = flags | IV_FLAG_HI_POS_INF
-    Some(b) => hi_v = b
-  }
   if flags == (IV_FLAG_LO_NEG_INF | IV_FLAG_HI_POS_INF) {
     return val_interval_top
   }
+  let lo_v = if (flags & IV_FLAG_LO_NEG_INF) != b'\x00' { 0L } else { lo_raw }
+  let hi_v = if (flags & IV_FLAG_HI_POS_INF) != b'\x00' { 0L } else { hi_raw }
   if flags == b'\x00' && lo_v > hi_v {
     return val_interval_empty
   }
@@ -1056,6 +1122,28 @@ fn ValTable::intern_interval(
     self.rehash_iv()
   }
   make_valid(TAG_INTERVAL, idx)
+}
+
+///|
+/// Interns a closed interval; normalizes finite `lo > hi` to `val_interval_empty`
+/// and hits pre-interned `val_interval_top` for `[-infinity, +infinity]`.
+fn ValTable::intern_interval(
+  self : ValTable,
+  lo : Int64?,
+  hi : Int64?,
+) -> ValId raise DatalogError {
+  let mut flags : Byte = b'\x00'
+  let mut lo_v = 0L
+  let mut hi_v = 0L
+  match lo {
+    None => flags = flags | IV_FLAG_LO_NEG_INF
+    Some(a) => lo_v = a
+  }
+  match hi {
+    None => flags = flags | IV_FLAG_HI_POS_INF
+    Some(b) => hi_v = b
+  }
+  self.intern_interval_raw(flags, lo_v, hi_v)
 }
 
 ///|

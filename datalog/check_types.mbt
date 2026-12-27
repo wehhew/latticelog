@@ -770,8 +770,9 @@ fn check_expr_type(
       }
     }
     Call(name, args, sp) => {
-      let expected_arity : Int32? = match lookup_builtin_arity(name) {
-        Some(ar) => Some(ar)
+      let builtin_op = lookup_builtin_op(name)
+      let expected_arity : Int32? = match builtin_op {
+        Some(op) => Some(builtin_op_arity(op))
         None =>
           match env.get_fn(name) {
             Some((ar, _)) => Some(ar)
@@ -825,115 +826,123 @@ fn check_expr_type(
           ),
         )
       }
-      match lookup_builtin_sig(name) {
-        Some(Mono0(ret)) | Some(Any1(ret)) => Scalar(ret)
-        Some(Mono1(p0, ret)) => {
-          check_scalar_arg(0, p0)
-          Scalar(ret)
-        }
-        Some(Mono2(p0, p1, ret)) => {
-          check_scalar_arg(0, p0)
-          check_scalar_arg(1, p1)
-          Scalar(ret)
-        }
-        Some(Mono3(p0, p1, p2, ret)) => {
-          check_scalar_arg(0, p0)
-          check_scalar_arg(1, p1)
-          check_scalar_arg(2, p2)
-          Scalar(ret)
-        }
-        Some(Special(_, _)) =>
-          match name {
-            "is_top" => {
-              if !(arg_types[0] is (Flat(_) | TopLit | Scalar(Any))) {
-                raise DatalogError::make(
-                  TypeMismatch,
-                  "`is_top` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
-                  span=args[0].span(),
-                  source=src,
-                )
-              }
-              Scalar(Bool)
-            }
-            "flat" =>
-              match arg_types[0] {
-                Scalar(c) | Flat(c) => Flat(c)
-                TopLit => Flat(Any)
-                Custom(_) =>
-                  raise DatalogError::make(
-                    TypeMismatch,
-                    "`flat` expects a scalar value, got `\{expr_type_name(arg_types[0])}`",
-                    span=args[0].span(),
-                    source=src,
-                  )
-              }
-            "flat_unwrap" =>
-              match arg_types[0] {
-                Flat(c) => Scalar(c)
-                TopLit | Scalar(Any) => Scalar(Any)
-                _ =>
-                  raise DatalogError::make(
-                    TypeMismatch,
-                    "`flat_unwrap` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
-                    span=args[0].span(),
-                    source=src,
-                  )
-              }
-            "flat_add" | "flat_sub" | "flat_mul" => {
-              let c0 = check_flat_numeric_arg(
-                arg_types[0],
-                args[0].span(),
-                src,
-                name,
-              )
-              let c1 = check_flat_numeric_arg(
-                arg_types[1],
-                args[1].span(),
-                src,
-                name,
-              )
-              match unify_col_type(c0, c1) {
-                Some(c) => Flat(c)
-                None =>
-                  raise DatalogError::make(
-                    TypeMismatch,
-                    "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
-                    span=sp,
-                    source=src,
-                  )
-              }
-            }
-            "abs" =>
-              Scalar(
-                check_numeric_scalar(arg_types[0], args[0].span(), src, "`abs`"),
-              )
-            "min_val" | "max_val" => {
-              let c0 = check_numeric_scalar(
-                arg_types[0],
-                args[0].span(),
-                src,
-                "`\{name}`",
-              )
-              let c1 = check_numeric_scalar(
-                arg_types[1],
-                args[1].span(),
-                src,
-                "`\{name}`",
-              )
-              match unify_col_type(c0, c1) {
-                Some(c) => Scalar(c)
-                None =>
-                  raise DatalogError::make(
-                    TypeMismatch,
-                    "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
-                    span=sp,
-                    source=src,
-                  )
-              }
-            }
-            _ => Scalar(Any)
-          }
+      match builtin_op {
         None => Scalar(Any) // custom registered fn
+        Some(op) =>
+          match builtin_op_sig(op) {
+            Mono0(ret) | Any1(ret) => Scalar(ret)
+            Mono1(p0, ret) => {
+              check_scalar_arg(0, p0)
+              Scalar(ret)
+            }
+            Mono2(p0, p1, ret) => {
+              check_scalar_arg(0, p0)
+              check_scalar_arg(1, p1)
+              Scalar(ret)
+            }
+            Mono3(p0, p1, p2, ret) => {
+              check_scalar_arg(0, p0)
+              check_scalar_arg(1, p1)
+              check_scalar_arg(2, p2)
+              Scalar(ret)
+            }
+            Special(_, _) =>
+              match op {
+                IsTop => {
+                  if !(arg_types[0] is (Flat(_) | TopLit | Scalar(Any))) {
+                    raise DatalogError::make(
+                      TypeMismatch,
+                      "`is_top` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
+                      span=args[0].span(),
+                      source=src,
+                    )
+                  }
+                  Scalar(Bool)
+                }
+                Flat =>
+                  match arg_types[0] {
+                    Scalar(c) | Flat(c) => Flat(c)
+                    TopLit => Flat(Any)
+                    Custom(_) =>
+                      raise DatalogError::make(
+                        TypeMismatch,
+                        "`flat` expects a scalar value, got `\{expr_type_name(arg_types[0])}`",
+                        span=args[0].span(),
+                        source=src,
+                      )
+                  }
+                FlatUnwrap =>
+                  match arg_types[0] {
+                    Flat(c) => Scalar(c)
+                    TopLit | Scalar(Any) => Scalar(Any)
+                    _ =>
+                      raise DatalogError::make(
+                        TypeMismatch,
+                        "`flat_unwrap` expects `Flat<T>`, got `\{expr_type_name(arg_types[0])}`",
+                        span=args[0].span(),
+                        source=src,
+                      )
+                  }
+                FlatAdd | FlatSub | FlatMul => {
+                  let c0 = check_flat_numeric_arg(
+                    arg_types[0],
+                    args[0].span(),
+                    src,
+                    name,
+                  )
+                  let c1 = check_flat_numeric_arg(
+                    arg_types[1],
+                    args[1].span(),
+                    src,
+                    name,
+                  )
+                  match unify_col_type(c0, c1) {
+                    Some(c) => Flat(c)
+                    None =>
+                      raise DatalogError::make(
+                        TypeMismatch,
+                        "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
+                        span=sp,
+                        source=src,
+                      )
+                  }
+                }
+                Abs =>
+                  Scalar(
+                    check_numeric_scalar(
+                      arg_types[0],
+                      args[0].span(),
+                      src,
+                      "`abs`",
+                    ),
+                  )
+                MinVal | MaxVal => {
+                  let c0 = check_numeric_scalar(
+                    arg_types[0],
+                    args[0].span(),
+                    src,
+                    "`\{name}`",
+                  )
+                  let c1 = check_numeric_scalar(
+                    arg_types[1],
+                    args[1].span(),
+                    src,
+                    "`\{name}`",
+                  )
+                  match unify_col_type(c0, c1) {
+                    Some(c) => Scalar(c)
+                    None =>
+                      raise DatalogError::make(
+                        TypeMismatch,
+                        "`\{name}` cannot mix `\{col_type_name(c0)}` and `\{col_type_name(c1)}`",
+                        span=sp,
+                        source=src,
+                      )
+                  }
+                }
+                _ => Scalar(Any)
+              }
+          }
       }
     }
   }

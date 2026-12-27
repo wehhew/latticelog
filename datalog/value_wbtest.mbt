@@ -1,4 +1,22 @@
 ///|
+fn ValTable::as_int(self : ValTable, id : ValId) -> Int64? {
+  if id.is_int() {
+    Some(self.int_val_unchecked(id))
+  } else {
+    None
+  }
+}
+
+///|
+fn ValTable::as_str(self : ValTable, id : ValId) -> String? {
+  if id.is_str() {
+    Some(self.str_val_unchecked(id))
+  } else {
+    None
+  }
+}
+
+///|
 test "ValId 29-bit inline int packing & overflow boundaries" {
   let vt = new_val_table()
   let cases : Array[Int64] = [

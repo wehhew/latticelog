@@ -1,4 +1,70 @@
 ///|
+/// Closed compile-time enum of all 51 built-in functions.
+///
+/// Resolved once from AST `String` names via `lookup_builtin_op` so type-checking,
+/// E006 monotonicity analysis, planning, and runtime evaluation all dispatch via
+/// compact integer `br_table`s without duplicated string-match tables.
+#derive(Eq)
+priv enum BuiltinOp {
+  // Interval constructors, ops & predicates (21)
+  Iv
+  IvPoint
+  IvEmpty
+  IvTop
+  IvLe
+  IvGe
+  IvLt
+  IvGt
+  IvMeet
+  IvJoin
+  IvLoLe
+  IvHiGe
+  IvContains
+  IvNotEmpty
+  IvIsEmpty
+  IvIsBounded
+  IvLo
+  IvHi
+  IvAdd
+  IvSub
+  IvMul
+  // Set ops (5)
+  Union
+  Intersect
+  Diff
+  IsSubset
+  Size
+  // Flat constant-propagation ops (6)
+  IsTop
+  Flat
+  FlatUnwrap
+  FlatAdd
+  FlatSub
+  FlatMul
+  // Numeric helpers (5)
+  ToFloat
+  ToInt
+  Abs
+  MinVal
+  MaxVal
+  // String & conversion helpers (14)
+  StrLen
+  StrConcat
+  StrContains
+  StrStartsWith
+  StrEndsWith
+  StrLower
+  StrUpper
+  StrTrim
+  StrIndexOf
+  StrLastIndexOf
+  StrSlice
+  StrSplitSet
+  ToStr
+  ParseInt
+}
+
+///|
 /// Compact static signature descriptor for a built-in function, driving arity
 /// checks, monomorphic type checking (`check_types.mbt`), and return-type
 /// inference (`plan.mbt`) from one table without heap `FixedArray` overhead.
@@ -12,41 +78,110 @@ priv enum BuiltinSig {
 }
 
 ///|
-fn lookup_builtin_sig(name : String) -> BuiltinSig? {
-  match name {
+fn all_builtin_fn_names() -> Array[String] {
+  [
+    "iv", "iv_point", "iv_empty", "iv_top", "iv_le", "iv_ge", "iv_lt", "iv_gt",
+    "iv_meet", "iv_join", "iv_lo_le", "iv_hi_ge", "iv_contains", "iv_not_empty",
+    "iv_is_empty", "iv_is_bounded", "iv_lo", "iv_hi", "iv_add", "iv_sub",
+    "iv_mul", "union", "intersect", "diff", "is_subset", "size", "is_top",
+    "flat", "flat_unwrap", "flat_add", "flat_sub", "flat_mul", "to_float",
+    "to_int", "abs", "min_val", "max_val", "str_len", "str_concat",
+    "str_contains", "str_starts_with", "str_ends_with", "str_lower",
+    "str_upper", "str_trim", "str_index_of", "str_last_index_of", "str_slice",
+    "str_split_set", "to_str", "parse_int",
+  ]
+}
+
+///|
+let all_builtin_names : Array[String] = all_builtin_fn_names()
+
+///|
+let all_builtin_ops : FixedArray[BuiltinOp] = [
+  Iv, IvPoint, IvEmpty, IvTop, IvLe, IvGe, IvLt, IvGt, IvMeet, IvJoin, IvLoLe,
+  IvHiGe, IvContains, IvNotEmpty, IvIsEmpty, IvIsBounded, IvLo, IvHi, IvAdd,
+  IvSub, IvMul, Union, Intersect, Diff, IsSubset, Size, IsTop, Flat, FlatUnwrap,
+  FlatAdd, FlatSub, FlatMul, ToFloat, ToInt, Abs, MinVal, MaxVal, StrLen,
+  StrConcat, StrContains, StrStartsWith, StrEndsWith, StrLower, StrUpper,
+  StrTrim, StrIndexOf, StrLastIndexOf, StrSlice, StrSplitSet, ToStr, ParseInt,
+]
+
+///|
+/// Single canonical `String -> BuiltinOp` resolver across the entire engine (compile-time only).
+fn lookup_builtin_op(name : String) -> BuiltinOp? {
+  for i = 0; i < all_builtin_names.length(); i = i + 1 {
+    if all_builtin_names.unsafe_get(i) == name {
+      return Some(all_builtin_ops.unsafe_get(i))
+    }
+  }
+  None
+}
+
+///|
+fn builtin_op_name(op : BuiltinOp) -> String {
+  for i = 0; i < all_builtin_ops.length(); i = i + 1 {
+    if all_builtin_ops.unsafe_get(i) == op {
+      return all_builtin_names.unsafe_get(i)
+    }
+  }
+  ""
+}
+
+///|
+fn builtin_op_sig(op : BuiltinOp) -> BuiltinSig {
+  match op {
     // Interval constructors & predicates
-    "iv" => Some(Mono2(Int, Int, Interval))
-    "iv_point" | "iv_le" | "iv_ge" | "iv_lt" | "iv_gt" =>
-      Some(Mono1(Int, Interval))
-    "iv_empty" | "iv_top" => Some(Mono0(Interval))
-    "iv_meet" | "iv_join" | "iv_add" | "iv_sub" | "iv_mul" =>
-      Some(Mono2(Interval, Interval, Interval))
-    "iv_lo_le" | "iv_hi_ge" | "iv_contains" => Some(Mono2(Interval, Int, Bool))
-    "iv_not_empty" | "iv_is_empty" | "iv_is_bounded" =>
-      Some(Mono1(Interval, Bool))
-    "iv_lo" | "iv_hi" => Some(Mono1(Interval, Int))
+    Iv => Mono2(Int, Int, Interval)
+    IvPoint | IvLe | IvGe | IvLt | IvGt => Mono1(Int, Interval)
+    IvEmpty | IvTop => Mono0(Interval)
+    IvMeet | IvJoin | IvAdd | IvSub | IvMul =>
+      Mono2(Interval, Interval, Interval)
+    IvLoLe | IvHiGe | IvContains => Mono2(Interval, Int, Bool)
+    IvNotEmpty | IvIsEmpty | IvIsBounded => Mono1(Interval, Bool)
+    IvLo | IvHi => Mono1(Interval, Int)
     // Set ops
-    "union" | "intersect" | "diff" => Some(Mono2(Set, Set, Set))
-    "is_subset" => Some(Mono2(Set, Set, Bool))
-    "size" => Some(Mono1(Set, Int))
+    Union | Intersect | Diff => Mono2(Set, Set, Set)
+    IsSubset => Mono2(Set, Set, Bool)
+    Size => Mono1(Set, Int)
     // Flat constant-propagation ops
-    "is_top" => Some(Special(1, Some(Bool)))
-    "flat" | "flat_unwrap" => Some(Special(1, None))
-    "flat_add" | "flat_sub" | "flat_mul" => Some(Special(2, None))
+    IsTop => Special(1, Some(Bool))
+    Flat | FlatUnwrap => Special(1, None)
+    FlatAdd | FlatSub | FlatMul => Special(2, None)
     // Numeric, string & conversion helpers
-    "to_float" => Some(Mono1(Int, Float))
-    "to_int" => Some(Mono1(Float, Int))
-    "abs" => Some(Special(1, None))
-    "min_val" | "max_val" => Some(Special(2, None))
-    "str_len" | "parse_int" => Some(Mono1(Str, Int))
-    "str_concat" => Some(Mono2(Str, Str, Str))
-    "str_contains" | "str_starts_with" | "str_ends_with" =>
-      Some(Mono2(Str, Str, Bool))
-    "str_lower" | "str_upper" | "str_trim" => Some(Mono1(Str, Str))
-    "str_index_of" | "str_last_index_of" => Some(Mono2(Str, Str, Int))
-    "str_slice" => Some(Mono3(Str, Int, Int, Str))
-    "str_split_set" => Some(Mono2(Str, Str, Set))
-    "to_str" => Some(Any1(Str))
+    ToFloat => Mono1(Int, Float)
+    ToInt => Mono1(Float, Int)
+    Abs => Special(1, None)
+    MinVal | MaxVal => Special(2, None)
+    StrLen | ParseInt => Mono1(Str, Int)
+    StrConcat => Mono2(Str, Str, Str)
+    StrContains | StrStartsWith | StrEndsWith => Mono2(Str, Str, Bool)
+    StrLower | StrUpper | StrTrim => Mono1(Str, Str)
+    StrIndexOf | StrLastIndexOf => Mono2(Str, Str, Int)
+    StrSlice => Mono3(Str, Int, Int, Str)
+    StrSplitSet => Mono2(Str, Str, Set)
+    ToStr => Any1(Str)
+  }
+}
+
+///|
+fn builtin_op_arity(op : BuiltinOp) -> Int32 {
+  match builtin_op_sig(op) {
+    Mono0(_) => 0
+    Mono1(_, _) | Any1(_) => 1
+    Mono2(_, _, _) => 2
+    Mono3(_, _, _, _) => 3
+    Special(ar, _) => ar
+  }
+}
+
+///|
+fn builtin_op_fixed_ret(op : BuiltinOp) -> ColType? {
+  match builtin_op_sig(op) {
+    Mono0(r)
+    | Mono1(_, r)
+    | Mono2(_, _, r)
+    | Mono3(_, _, _, r)
+    | Any1(r)
+    | Special(_, Some(r)) => Some(r)
     _ => None
   }
 }
@@ -54,42 +189,10 @@ fn lookup_builtin_sig(name : String) -> BuiltinSig? {
 ///|
 /// Returns the fixed arity of a built-in function, or `None` if not a built-in.
 fn lookup_builtin_arity(name : String) -> Int32? {
-  match lookup_builtin_sig(name) {
-    Some(Mono0(_)) => Some(0)
-    Some(Mono1(_, _) | Any1(_)) => Some(1)
-    Some(Mono2(_, _, _)) => Some(2)
-    Some(Mono3(_, _, _, _)) => Some(3)
-    Some(Special(ar, _)) => Some(ar)
+  match lookup_builtin_op(name) {
+    Some(op) => Some(builtin_op_arity(op))
     None => None
   }
-}
-
-///|
-/// Returns the fixed scalar return `ColType` of a built-in function, if static.
-fn lookup_builtin_fixed_ret(name : String) -> ColType? {
-  match lookup_builtin_sig(name) {
-    Some(Mono0(r))
-    | Some(Mono1(_, r))
-    | Some(Mono2(_, _, r))
-    | Some(Mono3(_, _, _, r))
-    | Some(Any1(r))
-    | Some(Special(_, Some(r))) => Some(r)
-    _ => None
-  }
-}
-
-///|
-fn all_builtin_fn_names() -> Array[String] {
-  [
-    "iv", "iv_point", "iv_empty", "iv_top", "iv_le", "iv_ge", "iv_lt", "iv_gt",
-    "iv_meet", "iv_join", "iv_lo_le", "iv_hi_ge", "iv_contains",
-    "iv_not_empty", "iv_is_empty", "iv_is_bounded", "iv_lo", "iv_hi", "iv_add", "iv_sub",
-    "iv_mul", "union", "intersect", "diff", "is_subset", "size", "is_top", "flat",
-    "flat_unwrap", "flat_add", "flat_sub", "flat_mul", "to_float", "to_int", "abs",
-    "min_val", "max_val", "str_len", "str_concat", "str_contains", "str_starts_with",
-    "str_ends_with", "str_lower", "str_upper", "str_trim", "str_index_of",
-    "str_last_index_of", "str_slice", "str_split_set", "to_str", "parse_int",
-  ]
 }
 
 ///|
