@@ -331,4 +331,5 @@ let findings = cfg_eng.query("ConfigFinding")
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md) *(you are here)*
 - **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md)
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)
