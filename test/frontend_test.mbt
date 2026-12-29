@@ -58,10 +58,14 @@ test "Stage 3 syntax & Phase A parser hardening: ~, T?, agg count(col), not vs !
   let (k1, d1) = expect_err("rel A(x: Int). rel B(x: Int). B(x) :- ~A(x).")
   assert_eq(k1, Syntax)
   assert_true(d1.contains("not Atom(...)"))
+  assert_true(d1.contains("operator `~` is not supported"))
+  assert_false(d1.contains("v0.1"))
 
   let (k2, d2) = expect_err("rel A(x: Int?).")
   assert_eq(k2, Syntax)
   assert_true(d2.contains("T?"))
+  assert_true(d2.contains("nullable types (`T?`) are not supported"))
+  assert_false(d2.contains("v0.1"))
 
   let (k3, d3) = expect_err(
     "rel E(x: Str). rel C(n: Int). C(n) :- let n = agg count(x) over E(x).",
@@ -728,7 +732,18 @@ test "Contract audit regressions: unused NonMono let, Kleene Skip E006, and cano
   assert_eq(ok_kleene_mono.rule_count, 2)
 
   // 3. Canonical parser grammar: undocumented aliases rejected cleanly
-  assert_eq(expect_err("rel R(x: String).").0, Syntax)
+  let (k_str, d_str) = expect_err("rel R(x: String).")
+  assert_eq(k_str, Syntax)
+  assert_true(d_str.contains("String"))
+  assert_true(d_str.contains("Str"))
+  let (k_bool, d_bool) = expect_err("rel R(x: Boolean).")
+  assert_eq(k_bool, Syntax)
+  assert_true(d_bool.contains("Boolean"))
+  assert_true(d_bool.contains("Bool"))
+  let (k_i64, d_i64) = expect_err("rel R(x: Int64).")
+  assert_eq(k_i64, Syntax)
+  assert_true(d_i64.contains("Int64"))
+  assert_true(d_i64.contains("Int"))
   assert_eq(expect_err("rel R(x: set).").0, Syntax)
   assert_eq(expect_err("lat L(k: Str; v: Flat).").0, Syntax)
   // Unaliased names (`MinInt`, `Set`) parse as Custom lattices (not hijacking user custom names)
@@ -780,4 +795,115 @@ test "Stage 7A: E006 diagnostics have no duplicate E006: prefix" {
       }
     }
   }
+}
+
+///|
+test "Issue #94: v0.1 strings gone, BFS cycle witnesses, contextual E006, newcomer hints" {
+  let (k_lat, d_lat) = expect_err("lat L(k: Str; a: Min<Int>, b: Min<Int>).")
+  assert_eq(k_lat, Syntax)
+  assert_true(
+    d_lat.contains(
+      "only one lattice value column after `;`",
+    ),
+  )
+  assert_false(d_lat.contains("v0.1"))
+
+  // Self-loop E003 renders `A` -> `A` with no duplicated third node
+  let (k_e003_loop, d_e003_loop) = expect_err(
+    (
+      #|rel N(x: Int).
+      #|rel A(x: Int).
+      #|A(x) :- N(x), not A(x).
+    ),
+  )
+  assert_eq(k_e003_loop, StratificationCycle)
+  assert_true(d_e003_loop.contains("`A` -> `A`"))
+  assert_false(d_e003_loop.contains("`A` -> `A` -> `A`"))
+
+  // 3-node E003 prints the exact cycle, not a fabricated 2-hop shortcut
+  let (k_e003_3, d_e003_3) = expect_err(
+    (
+      #|rel N(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel C(x: Int).
+      #|A(x) :- B(x).
+      #|B(x) :- C(x).
+      #|C(x) :- N(x), not A(x).
+    ),
+  )
+  assert_eq(k_e003_3, StratificationCycle)
+  assert_true(d_e003_3.contains("`A` -> `C` -> `B` -> `A`"))
+  assert_false(d_e003_3.contains("`A` -> `C` -> `A`"))
+
+  // Self-loop E006
+  let (k_e006_loop, d_e006_loop) = expect_err(
+    (
+      #|rel Edge(a: Str, b: Str, w: Int).
+      #|lat Dist(a: Str, b: Str; cost: Min<Int>).
+      #|Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
+    ),
+  )
+  assert_eq(k_e006_loop, NonMonotoneLatticeRead)
+  assert_true(d_e006_loop.contains("`Dist` -> `Dist`"))
+  assert_false(d_e006_loop.contains("cycle between"))
+  assert_true(d_e006_loop.contains("`d`"))
+  assert_true(d_e006_loop.contains("Min<Int>"))
+  assert_true(d_e006_loop.contains("NonMono"))
+
+  // 3-node E006 cycle witness
+  let (k_e006_3, d_e006_3) = expect_err(
+    (
+      #|lat L1(x: Int; d: Min<Int>).
+      #|lat L2(x: Int; d: Min<Int>).
+      #|lat L3(x: Int; d: Min<Int>).
+      #|L1(x; d) :- L2(x; d).
+      #|L2(x; d) :- L3(x; d).
+      #|L3(x; d) :- L1(x; d), d >= 10.
+    ),
+  )
+  assert_eq(k_e006_3, NonMonotoneLatticeRead)
+  assert_true(d_e006_3.contains("`L1` -> `L3` -> `L2` -> `L1`"))
+  assert_false(d_e006_3.contains("cycle between"))
+
+  // Pass D head-key context
+  let (k_key, d_key) = expect_err(
+    "lat Dist(x: Int; d: Min<Int>). Dist(d; d + 1) :- Dist(x; d).",
+  )
+  assert_eq(k_key, NonMonotoneLatticeRead)
+  assert_true(d_key.contains("`d`"))
+  assert_true(d_key.contains("Min<Int>"))
+  assert_true(d_key.contains("`Dist` -> `Dist`"))
+
+  // Pass D head-value context
+  let (k_head, d_head) = expect_err(
+    "lat Dist(a: Str; cost: Min<Int>). Dist(a; -d) :- Dist(a; d).",
+  )
+  assert_eq(k_head, NonMonotoneLatticeRead)
+  assert_true(d_head.contains("NonMono"))
+  assert_true(d_head.contains("`d`"))
+  assert_true(d_head.contains("Min<Int>"))
+
+  // BoolAnd bare filter names the variable and lattice
+  let (k_ba, d_ba) = expect_err(
+    "lat AllOk(k: Str; b: BoolAnd). AllOk(k; false) :- AllOk(k; b), b.",
+  )
+  assert_eq(k_ba, NonMonotoneLatticeRead)
+  assert_true(d_ba.contains("`b`"))
+  assert_true(d_ba.contains("BoolAnd"))
+  assert_true(d_ba.contains("Mono(BoolAnd)"))
+
+  // Newcomer syntax: computed expression in lattice body atom
+  let (k_atom, d_atom) = expect_err(
+    "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(u + 1; d).",
+  )
+  assert_eq(k_atom, Syntax)
+  assert_true(d_atom.contains("let v = ..."))
+
+  // Newcomer syntax: `x = 5` vs `let` / `==`
+  let (k_eq, d_eq) = expect_err(
+    "rel A(x: Int). rel B(x: Int). B(x) :- A(x), x = 5.",
+  )
+  assert_eq(k_eq, Syntax)
+  assert_true(d_eq.contains("`let`") && d_eq.contains("`==`"))
 }

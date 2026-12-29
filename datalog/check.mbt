@@ -647,16 +647,25 @@ fn check_program(
       rel_stratum[rid] = s_idx
     }
   }
-
   let check_strict_edge = fn(e : DepEdge) -> Unit raise DatalogError {
     if rel_stratum[e.from_rel] == rel_stratum[e.to_rel] {
       if e.kind is Strict(reason) {
         let from_name = schemas[e.from_rel].name
-        let to_name = schemas[e.to_rel].name
+        let witness = scc_cycle_witness(e.from_rel, e.to_rel, adj, rel_stratum)
+        let path_buf = StringBuilder()
+        for i = 0; i < witness.length(); i = i + 1 {
+          if i > 0 {
+            path_buf.write_string(" -> ")
+          }
+          path_buf.write_char('`')
+          path_buf.write_string(schemas[witness[i]].name)
+          path_buf.write_char('`')
+        }
+        let path = path_buf.to_string()
         if e.is_e006 {
           raise DatalogError::make(
             NonMonotoneLatticeRead,
-            "\{reason} (cycle between `\{from_name}` and `\{to_name}`)",
+            "\{reason} (cycle \{path})",
             span=e.span,
             source=e.source,
             hint="move the non-monotone read of `\{from_name}` into a separate relation in a strictly higher stratum",
@@ -664,7 +673,7 @@ fn check_program(
         } else {
           raise DatalogError::make(
             StratificationCycle,
-            "unstratifiable cycle through \{reason}: `\{from_name}` -> `\{to_name}` -> `\{from_name}`",
+            "unstratifiable cycle through \{reason}: \{path}",
             span=e.span,
             source=e.source,
             hint="break the cycle so negation or aggregation only reads relations from strictly lower strata",

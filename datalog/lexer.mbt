@@ -582,7 +582,7 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
               if u == '~' {
                 raise DatalogError::make(
                   Syntax,
-                  "operator `~` is not supported in latticelog v0.1",
+                  "operator `~` is not supported",
                   span={
                     offset: start_pos,
                     length: 1,
@@ -595,7 +595,7 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
               } else if u == '?' {
                 raise DatalogError::make(
                   Syntax,
-                  "nullable types (`T?`) are not supported in latticelog v0.1",
+                  "nullable types (`T?`) are not supported",
                   span={
                     offset: start_pos,
                     length: 1,

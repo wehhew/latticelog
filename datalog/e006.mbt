@@ -21,7 +21,7 @@ priv struct ValToneEnv {
 
 ///|
 fn ValToneEnv::new() -> ValToneEnv {
-  { idx: Map([]), vals: [] }
+  { idx: Map([]), vals: [], }
 }
 
 ///|
@@ -80,6 +80,69 @@ fn is_ordered_num_lattice(l : LatticeKind) -> Bool {
     MinInt | MaxInt | MinFloat | MaxFloat => true
     _ => false
   }
+}
+
+///|
+fn lattice_kind_label(k : LatticeKind) -> String {
+  match k {
+    MinInt => "Min<Int>"
+    MaxInt => "Max<Int>"
+    MinFloat => "Min<Float>"
+    MaxFloat => "Max<Float>"
+    BoolOr => "BoolOr"
+    BoolAnd => "BoolAnd"
+    SetUnion => "SetUnion"
+    Flat(inner) => "Flat<\{col_type_name(inner)}>"
+    Interval => "Interval"
+    Custom(name) => name
+  }
+}
+
+///|
+fn tone_label(t : ValTone) -> String {
+  match t {
+    Discrete => "Discrete"
+    NonMono => "NonMono"
+    Mono(k) => "Mono(\{lattice_kind_label(k)})"
+  }
+}
+
+///|
+fn lattice_kind_label_of(active_tone : ValToneEnv, vname : String) -> String {
+  match active_tone.get(vname) {
+    Some(Mono(k)) => lattice_kind_label(k)
+    Some(NonMono) => "NonMono"
+    Some(Discrete) | None => "?"
+  }
+}
+
+///|
+fn lat_var_desc(active_tone : ValToneEnv, vname : String) -> String {
+  "`\{vname}` (\{lattice_kind_label_of(active_tone, vname)})"
+}
+
+///|
+fn first_lat_owner_label(
+  rule : RuleStmt,
+  active_atom_indices : Array[Bool],
+  active_tone : ValToneEnv,
+) -> String {
+  for idx = 0; idx < rule.body.length(); idx = idx + 1 {
+    if active_atom_indices[idx] {
+      match rule.body[idx] {
+        PosAtom(atom) =>
+          match atom.lat_val {
+            Some(Var(vname, _)) =>
+              if is_non_discrete(active_tone, vname) {
+                return lat_var_desc(active_tone, vname)
+              }
+            _ => ()
+          }
+        _ => ()
+      }
+    }
+  }
+  "lattice"
 }
 
 ///|
@@ -297,19 +360,9 @@ fn eval_expr_tone(
           } else {
             NonMono
           }
-        Size =>
-          if tones[0] == Mono(SetUnion) {
-            Mono(MaxInt)
-          } else {
-            NonMono
-          }
+        Size => if tones[0] == Mono(SetUnion) { Mono(MaxInt) } else { NonMono }
         // Flat ops
-        IsTop =>
-          if tones[0] is Mono(Flat(_)) {
-            Mono(BoolOr)
-          } else {
-            NonMono
-          }
+        IsTop => if tones[0] is Mono(Flat(_)) { Mono(BoolOr) } else { NonMono }
         FlatAdd | FlatSub | FlatMul =>
           match (tones[0], tones[1]) {
             (Mono(Flat(Int)), Discrete)
@@ -487,7 +540,7 @@ fn check_rule_monotonicity(
           is_non_discrete(active_tone, vname) {
           return Some(
             (
-              "lattice variable `\{vname}` used inside `agg over \{atom.rel}`",
+              "lattice variable \{lat_var_desc(active_tone, vname)} used inside `agg over \{atom.rel}`",
               vsp,
             ),
           )
@@ -504,7 +557,7 @@ fn check_rule_monotonicity(
       if t != Discrete && t != Mono(BoolOr) {
         return Some(
           (
-            "non-monotone or anti-monotone filter on lattice variable in the same stratum",
+            "filter \{first_lat_owner_label(rule, active_atom_indices, active_tone)} tone \{tone_label(t)}",
             e.span(),
           ),
         )
@@ -514,10 +567,11 @@ fn check_rule_monotonicity(
 
   // Pass D: Head keys must be `Discrete`; Head lattice value must be `Discrete` or `Mono(head_lat)`
   for ke in rule.head.keys {
-    if eval_expr_tone(ke, active_tone, env) != Discrete {
+    let t = eval_expr_tone(ke, active_tone, env)
+    if t != Discrete {
       return Some(
         (
-          "lattice variable escapes into key column of head `\{rule.head.rel}`",
+          "\{first_lat_owner_label(rule, active_atom_indices, active_tone)} in key of head `\{rule.head.rel}`",
           ke.span(),
         ),
       )
@@ -532,12 +586,10 @@ fn check_rule_monotonicity(
         NonMono => false
       }
       if !ok {
-        return Some(
-          (
-            "head value expression of `\{rule.head.rel}` is non-monotone or antitone wrt target lattice",
-            ve.span(),
-          ),
-        )
+        let target = lattice_kind_label(head_lat)
+        let who = first_lat_owner_label(rule, active_atom_indices, active_tone)
+        let reason = "head `\{rule.head.rel}` \{who} tone \{tone_label(t)}; target \{target}"
+        return Some((reason, ve.span()))
       }
     }
     _ => ()
@@ -769,4 +821,60 @@ fn tarjan_scc(n : Int32, adj : Array[Array[Int32]]) -> Array[Array[Int32]] {
     }
   }
   sccs
+}
+
+///|
+fn scc_cycle_witness(
+  u : Int32,
+  v : Int32,
+  rev_adj : Array[Array[Int32]],
+  rel_stratum : Array[Int32],
+) -> Array[Int32] {
+  if u == v {
+    return [u, u]
+  }
+  let n = rev_adj.length()
+  let parent = Array::make(n, -1)
+  let seen = Array::make(n, false)
+  let q : Array[Int32] = [v]
+  seen[v] = true
+  let scc = rel_stratum[u]
+  let mut qi = 0
+  while qi < q.length() && !seen[u] {
+    let cur = q[qi]
+    qi += 1
+    for nxt = 0; nxt < n; nxt = nxt + 1 {
+      if !seen[nxt] && rel_stratum[nxt] == scc {
+        let mut has = false
+        for p in rev_adj[nxt] {
+          if p == cur {
+            has = true
+            break
+          }
+        }
+        if has {
+          seen[nxt] = true
+          parent[nxt] = cur
+          q.push(nxt)
+        }
+      }
+    }
+  }
+  let cycle : Array[Int32] = [u]
+  if !seen[u] {
+    return [u, v, u]
+  }
+  let rev : Array[Int32] = []
+  let mut x = u
+  while x != -1 {
+    rev.push(x)
+    if x == v {
+      break
+    }
+    x = parent[x]
+  }
+  for i = rev.length() - 1; i >= 0; i = i - 1 {
+    cycle.push(rev[i])
+  }
+  cycle
 }

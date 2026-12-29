@@ -102,7 +102,7 @@ fn Parser::parse_col_type(self : Parser) -> ColType raise DatalogError {
           raise self.syntax_err(
             "unknown column type `\{name}`",
             tok.span,
-            hint="valid column types are Int, Float, Bool, Str, Set, Interval, Any",
+            hint="use Int/Bool/Str, not Int64/Boolean/String",
           )
       }
     }
@@ -256,7 +256,7 @@ fn Parser::parse_lat_decl(self : Parser) -> Stmt raise DatalogError {
   let lattice = self.parse_lattice_kind()
   if self.peek().kind == Comma {
     raise self.syntax_err(
-      "v0.1 supports exactly one lattice value column after `;`",
+      "only one lattice value column after `;`",
       self.peek().span,
     )
   }
@@ -730,7 +730,16 @@ fn Parser::parse_pattern(self : Parser) -> Pattern raise DatalogError {
 ///|
 fn Parser::parse_atom_pat(self : Parser) -> AtomPat raise DatalogError {
   let (rel, keys, lat_val, span) = self.parse_atom_generic(() => {
-    self.parse_pattern()
+    let p = self.parse_pattern()
+    match self.peek().kind {
+      Comma | Semicolon | RParen => p
+      _ =>
+        raise self.syntax_err(
+          "bad body atom expression",
+          self.peek().span,
+          hint="use `let v = ...`",
+        )
+    }
   })
   { rel, keys, lat_val, span, }
 }
@@ -839,6 +848,12 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
     }
     Ident(_) if self.peek_at(1).kind == LParen && self.has_atom_only_syntax() =>
       PosAtom(self.parse_atom_pat())
+    Ident(_) if self.peek_at(1).kind == Eq =>
+      raise self.syntax_err(
+        "`=` is invalid here",
+        self.peek_at(1).span,
+        hint="use `let` to bind, or `==` to compare",
+      )
     _ => Filter(self.parse_expr())
   }
 }
