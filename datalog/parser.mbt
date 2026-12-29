@@ -102,7 +102,12 @@ fn Parser::parse_col_type(self : Parser) -> ColType raise DatalogError {
           raise self.syntax_err(
             "unknown column type `\{name}`",
             tok.span,
-            hint="use Int/Bool/Str, not Int64/Boolean/String",
+            hint=match name {
+              "String" => "use `Str`, not `String`"
+              "Boolean" => "use `Bool`, not `Boolean`"
+              "Int64" => "use `Int`, not `Int64`"
+              _ => "valid column types are Int, Float, Bool, Str, Set, Interval, Any"
+            },
           )
       }
     }
@@ -735,9 +740,9 @@ fn Parser::parse_atom_pat(self : Parser) -> AtomPat raise DatalogError {
       Comma | Semicolon | RParen => p
       _ =>
         raise self.syntax_err(
-          "bad body atom expression",
+          "bad body atom expr",
           self.peek().span,
-          hint="use `let v = ...`",
+          hint="bind with `let`",
         )
     }
   })
@@ -852,7 +857,7 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
       raise self.syntax_err(
         "`=` is invalid here",
         self.peek_at(1).span,
-        hint="use `let` to bind, or `==` to compare",
+        hint="use `let` or `==`",
       )
     _ => Filter(self.parse_expr())
   }

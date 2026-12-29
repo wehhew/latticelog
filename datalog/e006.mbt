@@ -487,7 +487,7 @@ fn check_rule_monotonicity(
           if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
             return Some(
               (
-                "lattice variable `\{vname}` escapes into key column of `\{atom.rel}`",
+                "\{lat_var_desc(active_tone, vname)} in key of `\{atom.rel}`",
                 vsp,
               ),
             )
@@ -498,7 +498,7 @@ fn check_rule_monotonicity(
           active_lat_owner.get(vname) != Some(idx) {
           return Some(
             (
-              "non-discrete variable `\{vname}` matched in lattice column of `\{atom.rel}`",
+              "\{lat_var_desc(active_tone, vname)} in lattice column of `\{atom.rel}`",
               vsp,
             ),
           )
@@ -509,7 +509,7 @@ fn check_rule_monotonicity(
           if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
             return Some(
               (
-                "lattice variable `\{vname}` used inside negated atom `not \{atom.rel}`",
+                "\{lat_var_desc(active_tone, vname)} in `not \{atom.rel}`",
                 vsp,
               ),
             )
@@ -519,7 +519,7 @@ fn check_rule_monotonicity(
           is_non_discrete(active_tone, vname) {
           return Some(
             (
-              "lattice variable `\{vname}` used inside negated atom `not \{atom.rel}`",
+              "\{lat_var_desc(active_tone, vname)} in `not \{atom.rel}`",
               vsp,
             ),
           )
@@ -530,7 +530,7 @@ fn check_rule_monotonicity(
           if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
             return Some(
               (
-                "lattice variable `\{vname}` used as group-by key in `agg over \{atom.rel}`",
+                "\{lat_var_desc(active_tone, vname)} as group-by key in `agg over \{atom.rel}`",
                 vsp,
               ),
             )
@@ -540,7 +540,7 @@ fn check_rule_monotonicity(
           is_non_discrete(active_tone, vname) {
           return Some(
             (
-              "lattice variable \{lat_var_desc(active_tone, vname)} used inside `agg over \{atom.rel}`",
+              "\{lat_var_desc(active_tone, vname)} in `agg over \{atom.rel}`",
               vsp,
             ),
           )
@@ -557,7 +557,7 @@ fn check_rule_monotonicity(
       if t != Discrete && t != Mono(BoolOr) {
         return Some(
           (
-            "filter \{first_lat_owner_label(rule, active_atom_indices, active_tone)} tone \{tone_label(t)}",
+            "filter \{first_lat_owner_label(rule, active_atom_indices, active_tone)} \{tone_label(t)}",
             e.span(),
           ),
         )

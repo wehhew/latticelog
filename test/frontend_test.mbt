@@ -734,16 +734,13 @@ test "Contract audit regressions: unused NonMono let, Kleene Skip E006, and cano
   // 3. Canonical parser grammar: undocumented aliases rejected cleanly
   let (k_str, d_str) = expect_err("rel R(x: String).")
   assert_eq(k_str, Syntax)
-  assert_true(d_str.contains("String"))
-  assert_true(d_str.contains("Str"))
+  assert_true(d_str.contains("use `Str`, not `String`"))
   let (k_bool, d_bool) = expect_err("rel R(x: Boolean).")
   assert_eq(k_bool, Syntax)
-  assert_true(d_bool.contains("Boolean"))
-  assert_true(d_bool.contains("Bool"))
+  assert_true(d_bool.contains("use `Bool`, not `Boolean`"))
   let (k_i64, d_i64) = expect_err("rel R(x: Int64).")
   assert_eq(k_i64, Syntax)
-  assert_true(d_i64.contains("Int64"))
-  assert_true(d_i64.contains("Int"))
+  assert_true(d_i64.contains("use `Int`, not `Int64`"))
   assert_eq(expect_err("rel R(x: set).").0, Syntax)
   assert_eq(expect_err("lat L(k: Str; v: Flat).").0, Syntax)
   // Unaliased names (`MinInt`, `Set`) parse as Custom lattices (not hijacking user custom names)
@@ -898,7 +895,7 @@ test "Issue #94: v0.1 strings gone, BFS cycle witnesses, contextual E006, newcom
     "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(u + 1; d).",
   )
   assert_eq(k_atom, Syntax)
-  assert_true(d_atom.contains("let v = ..."))
+  assert_true(d_atom.contains("let"))
 
   // Newcomer syntax: `x = 5` vs `let` / `==`
   let (k_eq, d_eq) = expect_err(

@@ -83,12 +83,12 @@ Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
 ```
 
 ```text
-error[E006]: filter `d` (Min<Int>) tone NonMono (cycle `Dist` -> `Dist`)
+error[E006]: filter `d` (Min<Int>) NonMono (cycle `Dist` -> `Dist`)
   --> line 4, column 52
   |
 4 | Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
   |                                                    ^~~~~~~
-  = hint: move the non-monotone read of `Dist` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `Dist` to a higher stratum
 ```
 
 **正确修法**：上限过滤（`d <= 100`）随数值变小永远不会反悔，可以留在循环里；把 `d >= 10` 或 `d == 1` 挪到下一阶段的新表：
@@ -120,7 +120,7 @@ error[E006]: `d` (Min<Int>) in key of head `Dist` (cycle `Dist` -> `Dist`)
   |
 2 | Dist(d; d + 1) :- Dist(x; d).
   |      ^
-  = hint: move the non-monotone read of `Dist` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `Dist` to a higher stratum
 ```
 
 **正确修法**：等 `Dist` 跑完收敛，再在下一阶段的新表里把格值投影成主键，或做等距离连接：
@@ -147,12 +147,12 @@ AllOk(k; false) :- AllOk(k; b), b.
 ```
 
 ```text
-error[E006]: filter `b` (BoolAnd) tone Mono(BoolAnd) (cycle `AllOk` -> `AllOk`)
+error[E006]: filter `b` (BoolAnd) Mono(BoolAnd) (cycle `AllOk` -> `AllOk`)
   --> line 2, column 33
   |
 2 | AllOk(k; false) :- AllOk(k; b), b.
   |                                 ^
-  = hint: move the non-monotone read of `AllOk` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `AllOk` to a higher stratum
 ```
 
 **正确修法**：循环里用 `!b` / `b == false`（对 `BoolAnd`）或 `is_top(v)` / `v == Top`（对 `Flat<T>`），把判断最终 `b` 或 `v == true` 的规则放到下一阶段：
@@ -182,12 +182,12 @@ Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
 ```
 
 ```text
-error[E006]: filter `r` (Interval) tone NonMono (cycle `Bounds` -> `Bounds`)
+error[E006]: filter `r` (Interval) NonMono (cycle `Bounds` -> `Bounds`)
   --> line 2, column 49
   |
 2 | Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
   |                                                 ^~~~~~~~~~~~~
-  = hint: move the non-monotone read of `Bounds` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `Bounds` to a higher stratum
 ```
 
 **正确修法**：循环里改用即使加宽到无穷也不会反悔的区间谓词（`iv_lo_le`、`iv_hi_ge`、`iv_contains`、`iv_not_empty`）；要取具体端点值，放到下一阶段的表里做：
@@ -242,7 +242,7 @@ error[E003]: unstratifiable cycle through negation `not Q`: `Q` -> `P` -> `Q`
   |
 4 | P(x) :- Node(x), not Q(x).
   |                  ^~~~~~~~
-  = hint: break the cycle so negation or aggregation only reads relations from strictly lower strata
+  = hint: break the cycle so `not`/`agg` only read lower strata
 ```
 
 **正确修法**：拆开反馈环，让 `Q` 在更早阶段彻底算定，再由 `P` 去查 `not Q(x)`（`agg ... over R(...)` 也同理，不能把结果再推导回 `R`）。

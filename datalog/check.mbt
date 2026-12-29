@@ -668,7 +668,7 @@ fn check_program(
             "\{reason} (cycle \{path})",
             span=e.span,
             source=e.source,
-            hint="move the non-monotone read of `\{from_name}` into a separate relation in a strictly higher stratum",
+            hint="move the non-monotone read of `\{from_name}` to a higher stratum",
           )
         } else {
           raise DatalogError::make(
@@ -676,7 +676,7 @@ fn check_program(
             "unstratifiable cycle through \{reason}: \{path}",
             span=e.span,
             source=e.source,
-            hint="break the cycle so negation or aggregation only reads relations from strictly lower strata",
+            hint="break the cycle so `not`/`agg` only read lower strata",
           )
         }
       }
@@ -728,7 +728,7 @@ fn check_program(
             reason,
             span=err_sp,
             source=rule_sources[r_idx],
-            hint="separate conflicting lattice reads across strata or avoid non-monotone operations inside recursive cycles",
+            hint="split conflicting lattice reads across strata",
           )
         None => ()
       }

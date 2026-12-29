@@ -83,12 +83,12 @@ Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
 ```
 
 ```text
-error[E006]: filter `d` (Min<Int>) tone NonMono (cycle `Dist` -> `Dist`)
+error[E006]: filter `d` (Min<Int>) NonMono (cycle `Dist` -> `Dist`)
   --> line 4, column 52
   |
 4 | Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
   |                                                    ^~~~~~~
-  = hint: move the non-monotone read of `Dist` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `Dist` to a higher stratum
 ```
 
 **Fix**: Upper caps (`d <= 100`) stay true as numbers shrink, so they are safe inside the loop. Move `d >= 10` (or `d == 1`) into a separate table in the next phase:
@@ -120,7 +120,7 @@ error[E006]: `d` (Min<Int>) in key of head `Dist` (cycle `Dist` -> `Dist`)
   |
 2 | Dist(d; d + 1) :- Dist(x; d).
   |      ^
-  = hint: move the non-monotone read of `Dist` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `Dist` to a higher stratum
 ```
 
 **Fix**: Wait until `Dist` finishes, then project final values into keys (or join two rows on equal distances) in a next-phase table:
@@ -147,12 +147,12 @@ AllOk(k; false) :- AllOk(k; b), b.
 ```
 
 ```text
-error[E006]: filter `b` (BoolAnd) tone Mono(BoolAnd) (cycle `AllOk` -> `AllOk`)
+error[E006]: filter `b` (BoolAnd) Mono(BoolAnd) (cycle `AllOk` -> `AllOk`)
   --> line 2, column 33
   |
 2 | AllOk(k; false) :- AllOk(k; b), b.
   |                                 ^
-  = hint: move the non-monotone read of `AllOk` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `AllOk` to a higher stratum
 ```
 
 **Fix**: Check `!b` / `b == false` (for `BoolAnd`) or `is_top(v)` / `v == Top` (for `Flat<T>`) inside the loop, and check final `AllOk(k; b), b` or `Flag(k; v), v == true` in a next-phase table:
@@ -182,12 +182,12 @@ Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
 ```
 
 ```text
-error[E006]: filter `r` (Interval) tone NonMono (cycle `Bounds` -> `Bounds`)
+error[E006]: filter `r` (Interval) NonMono (cycle `Bounds` -> `Bounds`)
   --> line 2, column 49
   |
 2 | Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
   |                                                 ^~~~~~~~~~~~~
-  = hint: move the non-monotone read of `Bounds` into a separate relation in a strictly higher stratum
+  = hint: move the non-monotone read of `Bounds` to a higher stratum
 ```
 
 **Fix**: Inside the loop, use the safe range checks (`iv_lo_le`, `iv_hi_ge`, `iv_contains`, `iv_not_empty`), which stay true even if the interval widens to infinity. Extract concrete endpoints in a next-phase table:
@@ -242,7 +242,7 @@ error[E003]: unstratifiable cycle through negation `not Q`: `Q` -> `P` -> `Q`
   |
 4 | P(x) :- Node(x), not Q(x).
   |                  ^~~~~~~~
-  = hint: break the cycle so negation or aggregation only reads relations from strictly lower strata
+  = hint: break the cycle so `not`/`agg` only read lower strata
 ```
 
 **Fix**: Break the loop so `Q` finishes in an earlier phase before `P` checks `not Q(x)` (and make sure `agg ... over R(...)` never derives back into `R`).
