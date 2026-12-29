@@ -417,4 +417,5 @@ Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md)
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

@@ -252,4 +252,5 @@ Inside boolean filters, `Skip` follows three-valued short-circuit rules (**Kleen
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [Architecture, Wasm32 Budgets & Recovery](06-architecture-and-budgets.md)
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

@@ -330,7 +330,7 @@ class PlaygroundBuildContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "docs_src"
             written = prep.prepare_docs_site(out)
-            self.assertEqual(len(written), 24, "prepare_docs_site must still return the 24 markdown pages")
+            self.assertEqual(len(written), 26, "prepare_docs_site must still return the 26 markdown pages")
             og_asset = out / "assets" / "og-card.png"
             self.assertTrue(og_asset.is_file(), "prepare_docs_site must stage assets/og-card.png")
             self.assertTrue(og_asset.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))

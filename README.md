@@ -26,6 +26,7 @@ See [`datalog/README.md`](datalog/README.md) for the `mooncakes.io` API referenc
 | [05. Industrial Cookbook](docs/05-cookbook.md) | Complete recipes: Enterprise RBAC, CycloneDX SBOM CVE/license audit, microservice failover, SSA + loop bounds | [05. 实战范例](docs/zh/05-cookbook.md) |
 | [06. Architecture & Budgets](docs/06-architecture-and-budgets.md) | Engine internals, tuning the 6 Wasm32 memory/loop limits, and recovering from `aborted` locks | [06. 架构与预算](docs/zh/06-architecture-and-budgets.md) |
 | [07. Ecosystem Overview](docs/07-ecosystem-overview.md) | "One Kernel, Three Shells" map (`datalog/`, Playground, `@latticelog/core`, `latticelog-mcp`), dataflow anatomy & 15-min tour | [07. 生态全景导读](docs/zh/07-ecosystem-overview.md) |
+| [08. Glossary & Cheat Sheet](docs/08-glossary-and-cheatsheet.md) | Term lookup, DSL/API cheat sheet, `E001`–`E019` glance table, and short answers to common confusions | [08. 术语表与速查](docs/zh/08-glossary-and-cheatsheet.md) |
 | [`datalog/lattice/README.md`](datalog/lattice/README.md) | Standalone `wehhew/latticelog/lattice` subpackage guide | [独立格包指南](docs/zh/lattice-reference.md) |
 
 ---
@@ -150,7 +151,7 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 │   ├── provenance.mbt / json_codec.mbt / json_rows.mbt / json_shred.mbt / lib.mbt / extends.mbt
 │   ├── pkg.generated.mbti            # Frozen public ABI
 │   └── *_wbtest.mbt                  # Whitebox ValTable, RefOracle, VbC, Stage 4–10 parity, B1 bench
-├── docs/                             # 7 bilingual topic guides (`docs/01..07` + `docs/zh/`)
+├── docs/                             # 8 bilingual topic guides (`docs/01..08` + `docs/zh/`)
 ├── editors/vscode/                   # VS Code TextMate syntax highlighting for `.dl` files
 ├── playground/                       # Standalone browser Offline SBOM Auditor & Lattice Datalog Playground
 ├── test/                             # Blackbox public-API test & benchmark suite (`wehhew/latticelog_test`)

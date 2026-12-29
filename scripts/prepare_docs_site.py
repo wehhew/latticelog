@@ -2,7 +2,7 @@
 """Assemble the full bilingual (English + 简体中文) MkDocs Material site into `_build/docs_src/`.
 
 Keeps `README.md`, `README.zh-CN.md`, `datalog/README.md`, `datalog/lattice/README.md`,
-`docs/01..07`, `docs/zh/*`, `CONTRIBUTING.md`, and frozen `.mbti` files as the single
+`docs/01..08`, `docs/zh/*`, `CONTRIBUTING.md`, and frozen `.mbti` files as the single
 source of truth without committing duplicate Markdown copies.
 """
 
@@ -26,6 +26,7 @@ GUIDE_FILES: tuple[str, ...] = (
     "05-cookbook.md",
     "06-architecture-and-budgets.md",
     "07-ecosystem-overview.md",
+    "08-glossary-and-cheatsheet.md",
 )
 
 
@@ -231,7 +232,7 @@ def prepare_docs_site(out_dir: Path = DEFAULT_OUT) -> list[str]:
     emit("index.md", _rewrite_root_en(_read("README.md")))
     emit("zh/index.md", _rewrite_root_zh(_read("README.zh-CN.md")))
 
-    # 7 topic guides in both English and 简体中文
+    # 8 topic guides in both English and 简体中文
     for name in GUIDE_FILES:
         en_dest = f"guides/{name}"
         zh_dest = f"zh/guides/{name}"

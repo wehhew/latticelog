@@ -21,6 +21,7 @@
 | **[05. 四大工业实战范例（Cookbook）](05-cookbook.md)** | 4 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽 |
 | **[06. 内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)** | `ValId` 值驻留、列式（SoA）`Table`、`FlatHashIndex`、`EpochWindow`、`ProofArena` 标记-压缩回收、6 项资源硬预算调优与 `aborted` 事务锁恢复 |
 | **[07. 生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)** | 看清 `datalog/` 内核如何零污染驱动浏览器 Playground、`@latticelog/core` npm SDK、`wehhew/latticelog-mcp` 与仓内 `tools/*` |
+| **[08. 术语表与速查手册](08-glossary-and-cheatsheet.md)** | 常用术语、DSL/API 速查、`E001`–`E019` 一览，以及阅读手册时最常见的疑问 |
 | **[`wehhew/latticelog/lattice` 独立格包指南](lattice-reference.md)** | 不引入 Datalog 引擎，单独复用数学格、饱和 `Interval` 区间算术与代数公理检验器 |
 
 ---
