@@ -23,7 +23,7 @@
 | [02. 语法与 10 种格选型手册](docs/zh/02-dsl-and-lattices.md) | 9 种内置合并规则怎么选、自定义格与定律自检、`agg` 分组汇总、`let` 与 `Skip` 跳过规则避坑 | [EN](docs/02-dsl-and-lattices.md) |
 | [03. E006 循环安全检查与排错指南](docs/zh/03-e006-and-diagnostics.md) | `E001`–`E019` 全部错误码速查 + 6 个最常见 `^~~~` 报错反例与直接改法 | [EN](docs/03-e006-and-diagnostics.md) |
 | [04. 溯源证据图、JSON 导入与 `FromRow`](docs/zh/04-provenance-json-rowview.md) | 看懂 `explain()` 的 6 种证据节点（含 `Narrowed`）、用 `ShredSpec` + `Coalesce` 从嵌套 JSON 挑字段、4 表无损拆任意 JSON、精确 `Int64` 与零 JSON 读取 | [EN](docs/04-provenance-json-rowview.md) |
-| [05. 四大工业实战范例（Cookbook）](docs/zh/05-cookbook.md) | 直接抄用的 4 个完整案例：企业 RBAC 权限、CycloneDX SBOM 漏洞与协议审计、微服务故障自动切路由、SSA 常量与循环区间 | [EN](docs/05-cookbook.md) |
+| [05. 五大工业实战范例（Cookbook）](docs/zh/05-cookbook.md) | 直接抄用的 5 个完整案例：企业 RBAC 权限、CycloneDX SBOM 漏洞与协议审计、微服务故障自动切路由、SSA 常量与循环区间、`fork()` 隔离 What-If 推演 | [EN](docs/05-cookbook.md) |
 | [06. 内核架构、Wasm32 预算与故障恢复](docs/zh/06-architecture-and-budgets.md) | 一页看懂底层值编码/分页存储/增量循环/证据回收、6 项内存与防死循环上限怎么调，以及出错解锁重跑步骤 | [EN](docs/06-architecture-and-budgets.md) |
 | [07. 生态全景导读：一核三壳架构解析](docs/zh/07-ecosystem-overview.md) | 一页看清 `datalog/` 内核如何零污染驱动 Playground、`@latticelog/core` 与 `latticelog-mcp`，附选型矩阵与 15 分钟代码导览 | [EN](docs/07-ecosystem-overview.md) |
 | [08. 术语表与速查手册](docs/zh/08-glossary-and-cheatsheet.md) | 常用术语、DSL/API 速查、`E001`–`E019` 一览，以及阅读手册时最常见的疑问 | [EN](docs/08-glossary-and-cheatsheet.md) |

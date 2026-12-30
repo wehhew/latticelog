@@ -201,7 +201,7 @@ if eng.is_aborted() {
 - **02** · [DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)
 - **03** · [E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)
 - **04** · [因果溯源图（`explain()`）、JSON 桥接与零 JSON 快速读取](04-provenance-json-rowview.md)
-- **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
+- **05** · [五大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [引擎内部原理、Wasm32 内存预算与故障恢复](06-architecture-and-budgets.md) *（当前页面）*
 - **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
 - **08** · [术语表与速查手册](08-glossary-and-cheatsheet.md)

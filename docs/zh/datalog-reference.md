@@ -18,7 +18,7 @@
 | **[02. DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)** | 9 种内置统一提升格的选型策略、自定义 `LatticeOps` 与 `check_lattice_laws` 公理自检、`agg` 分层聚合、无环 `let` 绑定，以及 Kleene 三值逻辑 `Skip` |
 | **[03. E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)** | `E001`–`E019` 全量错误码速查 + 6 个高频 `^~~~` 报错反例与精确拆层修复方法 |
 | **[04. 溯源 DAG、JSON 桥接与 `FromRow`](04-provenance-json-rowview.md)** | `explain()` 6 类 JSON 节点协议（含 `Narrowed`）、`ShredSpec` + `Coalesce` 选择性拆解、4 表无 Schema `load_json_doc`、无损 `Int64` 编解码与零 JSON `RowView` 性能对比 |
-| **[05. 四大工业实战范例（Cookbook）](05-cookbook.md)** | 4 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽 |
+| **[05. 五大工业实战范例（Cookbook）](05-cookbook.md)** | 5 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽、`fork()` 隔离 What-If 断链推演 |
 | **[06. 内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)** | `ValId` 值驻留、列式（SoA）`Table`、`FlatHashIndex`、`EpochWindow`、`ProofArena` 标记-压缩回收、6 项资源硬预算调优与 `aborted` 事务锁恢复 |
 | **[07. 生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)** | 看清 `datalog/` 内核如何零污染驱动浏览器 Playground、`@latticelog/core` npm SDK、`wehhew/latticelog-mcp` 与仓内 `tools/*` |
 | **[08. 术语表与速查手册](08-glossary-and-cheatsheet.md)** | 常用术语、DSL/API 速查、`E001`–`E019` 一览，以及阅读手册时最常见的疑问 |
