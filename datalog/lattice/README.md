@@ -96,6 +96,15 @@ Available checkers:
 
 ---
 
+## Formal SMT Verification (`moon prove`)
+
+Alongside the runtime law verifiers above, `datalog/lattice/laws.mbtp` formally proves **41 algebraic lemmas (49 Z3 SMT goals)** directly over the `#proof_pure` implementations via `moon -C datalog prove lattice` (enforced as a blocking Linux CI gate on `dev` and `main`):
+
+- **Z3 SMT-proved**: `MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, and `Flat[Int64]` (idempotence, commutativity, associativity, `Bottom` identity, `Top` absorption where bounded, partial-order axioms, `leq`/`join` consistency, and join monotonicity).
+- **Property- & differential-tested**: `MinFloat`, `MaxFloat`, `ValSet[T]`, and `Interval` (join, meet, saturating arithmetic, widening, threshold widening, and narrowing) are verified via `test/lattice_test.mbt` and `scripts/lattice_diff.py`. Formal `Interval` SMT lemmas are deferred pending an upstream MoonBit `moonc-prove` fix for labelled enum constructors (`Range(lo~, hi~)`).
+
+---
+
 ## Further Reading
 
 - [`wehhew/latticelog` Overview & Quick Start](https://github.com/wehhew/latticelog/blob/main/datalog/README.md)

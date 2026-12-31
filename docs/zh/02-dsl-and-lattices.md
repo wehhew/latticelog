@@ -184,6 +184,8 @@ test "verify custom join and lattice laws" {
 
 一旦某条性质不成立，`LawViolation` 会直接指出失败样本的下标和原因（`NotIdempotent`、`NotCommutative`、`NotAssociative`、`BottomNotIdentity`、`LeqInconsistent`、`TopNotAbsorbing`、`WidenNotExtensive`）；Stage 9 检验器（`check_narrowing_laws` / `check_narrow_fn_laws`、`check_meet_laws`、`check_threshold_widening_laws`）则返回专用的 `NarrowLawViolation`、`MeetLawViolation` 和 `ThresholdWidenViolation` 诊断。
 
+除上述运行期定律检验器外，内置的 `MinInt`、`MaxInt`、`BoolOr`、`BoolAnd` 与 `Flat[Int64]` 格还通过 Z3 SMT 形式化证明（`moon -C datalog prove lattice`，`datalog/lattice/laws.mbtp` 共 41 条引理 / 49 个证明目标）并作为阻断式 Linux CI 门禁运行；`MinFloat`、`MaxFloat`、`ValSet[T]` 与 `Interval` 继续通过性质测试与差分测试验证（`Interval` SMT 引理待上游 `moonc-prove` 修复带标签枚举构造器后补齐）。
+
 ---
 
 ## 聚合（`agg`）与静默跳过（`Skip`）避坑

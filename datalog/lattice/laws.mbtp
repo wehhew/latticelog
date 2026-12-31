@@ -1,4 +1,17 @@
 ///|
+// Formal SMT-verified algebraic lattice laws (`moon -C datalog prove lattice`).
+// Proved by Z3 over the real `#proof_pure` implementations of:
+// - `MinInt` (semilattice + join upper-bound + `leq`/`join` consistency)
+// - `MaxInt` (semilattice + join upper-bound + `leq`/`join` consistency)
+// - `BoolOr` (bounded semilattice + `leq`/`join` consistency)
+// - `BoolAnd` (bounded semilattice + `leq`/`join` consistency)
+// - `Flat[Int64]` (bounded semilattice + partial-order axioms + `leq`/`join` consistency + join monotonicity)
+//
+// Note: `Interval` SMT lemmas are blocked by an upstream `moonc-prove` rc3
+// Error [4207] on labelled enum constructor `Range(lo~, hi~)` and remain
+// thoroughly property-tested in `test/lattice_test.mbt` and `scripts/lattice_diff.py`.
+
+///|
 lemma min_int_idempotent(x : MinInt) where {
   proof_ensure: MinInt::eq_values(x.join_values(x), x),
 } {}
@@ -19,6 +32,28 @@ lemma min_int_associative(x : MinInt, y : MinInt, z : MinInt) where {
 ///|
 lemma min_int_bottom_identity(x : MinInt) where {
   proof_ensure: MinInt::eq_values(MinInt::join_values(Bottom, x), x),
+} {}
+
+///|
+lemma min_int_leq_implies_join_eq(x : MinInt, y : MinInt) where {
+  proof_require: x.leq_values(y),
+  proof_ensure: MinInt::eq_values(x.join_values(y), y),
+} {}
+
+///|
+lemma min_int_join_eq_implies_leq(x : MinInt, y : MinInt) where {
+  proof_require: MinInt::eq_values(x.join_values(y), y),
+  proof_ensure: x.leq_values(y),
+} {}
+
+///|
+lemma min_int_join_upper_bound_left(x : MinInt, y : MinInt) where {
+  proof_ensure: x.leq_values(x.join_values(y)),
+} {}
+
+///|
+lemma min_int_join_upper_bound_right(x : MinInt, y : MinInt) where {
+  proof_ensure: y.leq_values(x.join_values(y)),
 } {}
 
 ///|
@@ -45,6 +80,28 @@ lemma max_int_bottom_identity(x : MaxInt) where {
 } {}
 
 ///|
+lemma max_int_leq_implies_join_eq(x : MaxInt, y : MaxInt) where {
+  proof_require: x.leq_values(y),
+  proof_ensure: MaxInt::eq_values(x.join_values(y), y),
+} {}
+
+///|
+lemma max_int_join_eq_implies_leq(x : MaxInt, y : MaxInt) where {
+  proof_require: MaxInt::eq_values(x.join_values(y), y),
+  proof_ensure: x.leq_values(y),
+} {}
+
+///|
+lemma max_int_join_upper_bound_left(x : MaxInt, y : MaxInt) where {
+  proof_ensure: x.leq_values(x.join_values(y)),
+} {}
+
+///|
+lemma max_int_join_upper_bound_right(x : MaxInt, y : MaxInt) where {
+  proof_ensure: y.leq_values(x.join_values(y)),
+} {}
+
+///|
 lemma bool_or_idempotent(x : BoolOr) where {
   proof_ensure: BoolOr::eq_values(x.join_values(x), x),
 } {}
@@ -65,6 +122,23 @@ lemma bool_or_associative(x : BoolOr, y : BoolOr, z : BoolOr) where {
 ///|
 lemma bool_or_bottom_identity(x : BoolOr) where {
   proof_ensure: BoolOr::eq_values(BoolOr::join_values(Bottom, x), x),
+} {}
+
+///|
+lemma bool_or_top_absorption(x : BoolOr) where {
+  proof_ensure: BoolOr::eq_values(x.join_values(Val(true)), Val(true)),
+} {}
+
+///|
+lemma bool_or_leq_implies_join_eq(x : BoolOr, y : BoolOr) where {
+  proof_require: x.leq_values(y),
+  proof_ensure: BoolOr::eq_values(x.join_values(y), y),
+} {}
+
+///|
+lemma bool_or_join_eq_implies_leq(x : BoolOr, y : BoolOr) where {
+  proof_require: BoolOr::eq_values(x.join_values(y), y),
+  proof_ensure: x.leq_values(y),
 } {}
 
 ///|
@@ -89,3 +163,238 @@ lemma bool_and_associative(x : BoolAnd, y : BoolAnd, z : BoolAnd) where {
 lemma bool_and_bottom_identity(x : BoolAnd) where {
   proof_ensure: BoolAnd::eq_values(BoolAnd::join_values(Bottom, x), x),
 } {}
+
+///|
+lemma bool_and_top_absorption(x : BoolAnd) where {
+  proof_ensure: BoolAnd::eq_values(x.join_values(Val(false)), Val(false)),
+} {}
+
+///|
+lemma bool_and_leq_implies_join_eq(x : BoolAnd, y : BoolAnd) where {
+  proof_require: x.leq_values(y),
+  proof_ensure: BoolAnd::eq_values(x.join_values(y), y),
+} {}
+
+///|
+lemma bool_and_join_eq_implies_leq(x : BoolAnd, y : BoolAnd) where {
+  proof_require: BoolAnd::eq_values(x.join_values(y), y),
+  proof_ensure: x.leq_values(y),
+} {}
+
+///|
+lemma flat_i64_idempotent(x : Flat[Int64]) where {
+  proof_ensure: Flat::eq_i64(x.join_i64(x), x),
+} {
+  match x {
+    Bottom => ()
+    Top => ()
+    Const(_) => ()
+  }
+}
+
+///|
+lemma flat_i64_commutative(x : Flat[Int64], y : Flat[Int64]) where {
+  proof_ensure: Flat::eq_i64(x.join_i64(y), y.join_i64(x)),
+} {
+  match x {
+    Bottom => ()
+    Top => ()
+    Const(_) =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+  }
+}
+
+///|
+lemma flat_i64_associative(
+  x : Flat[Int64],
+  y : Flat[Int64],
+  z : Flat[Int64],
+) where {
+  proof_ensure: Flat::eq_i64(
+    x.join_i64(y).join_i64(z),
+    x.join_i64(y.join_i64(z)),
+  ),
+} {
+  match x {
+    Bottom => ()
+    Top => ()
+    Const(_) =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) =>
+          match z {
+            Bottom => ()
+            Top => ()
+            Const(_) => ()
+          }
+      }
+  }
+}
+
+///|
+lemma flat_i64_bottom_identity(x : Flat[Int64]) where {
+  proof_ensure: Flat::eq_i64(Flat::join_i64(Bottom, x), x),
+} {}
+
+///|
+lemma flat_i64_top_absorption(x : Flat[Int64]) where {
+  proof_ensure: Flat::eq_i64(x.join_i64(Top), Top),
+} {}
+
+///|
+lemma flat_i64_leq_reflexive(x : Flat[Int64]) where {
+  proof_ensure: x.leq_i64(x),
+} {
+  match x {
+    Bottom => ()
+    Top => ()
+    Const(_) => ()
+  }
+}
+
+///|
+lemma flat_i64_leq_antisymmetric(x : Flat[Int64], y : Flat[Int64]) where {
+  proof_require: x.leq_i64(y),
+  proof_require: y.leq_i64(x),
+  proof_ensure: Flat::eq_i64(x, y),
+} {
+  match x {
+    Bottom =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+    Top =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+    Const(_) =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+  }
+}
+
+///|
+lemma flat_i64_leq_transitive(
+  x : Flat[Int64],
+  y : Flat[Int64],
+  z : Flat[Int64],
+) where {
+  proof_require: x.leq_i64(y),
+  proof_require: y.leq_i64(z),
+  proof_ensure: x.leq_i64(z),
+} {
+  match x {
+    Bottom => ()
+    Top =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+    Const(_) =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) =>
+          match z {
+            Bottom => ()
+            Top => ()
+            Const(_) => ()
+          }
+      }
+  }
+}
+
+///|
+lemma flat_i64_leq_implies_join_eq(x : Flat[Int64], y : Flat[Int64]) where {
+  proof_require: x.leq_i64(y),
+  proof_ensure: Flat::eq_i64(x.join_i64(y), y),
+} {
+  match x {
+    Bottom => ()
+    Top =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+    Const(_) =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+  }
+}
+
+///|
+lemma flat_i64_join_eq_implies_leq(x : Flat[Int64], y : Flat[Int64]) where {
+  proof_require: Flat::eq_i64(x.join_i64(y), y),
+  proof_ensure: x.leq_i64(y),
+} {
+  match x {
+    Bottom => ()
+    Top =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+    Const(_) =>
+      match y {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+  }
+}
+
+///|
+lemma flat_i64_join_monotone(
+  x1 : Flat[Int64],
+  x2 : Flat[Int64],
+  y1 : Flat[Int64],
+  y2 : Flat[Int64],
+) where {
+  proof_require: x1.leq_i64(x2),
+  proof_require: y1.leq_i64(y2),
+  proof_ensure: x1.join_i64(y1).leq_i64(x2.join_i64(y2)),
+} {
+  match x1 {
+    Bottom =>
+      match y1 {
+        Bottom => ()
+        Top => ()
+        Const(_) => ()
+      }
+    Top => ()
+    Const(_) =>
+      match x2 {
+        Bottom => ()
+        Top => ()
+        Const(_) =>
+          match y1 {
+            Bottom => ()
+            Top => ()
+            Const(_) =>
+              match y2 {
+                Bottom => ()
+                Top => ()
+                Const(_) => ()
+              }
+          }
+      }
+  }
+}
