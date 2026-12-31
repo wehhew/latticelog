@@ -338,6 +338,9 @@ pub fn Engine::load_program(
       )
     }
   }
+  if eval_fact_rids.length() > 0 {
+    self.ensure_epoch_headroom(1)
+  }
 
   // Phase 4: Infallible commit (all validations, joins, and budget checks already passed!)
   if topology_changed {
@@ -624,6 +627,9 @@ pub fn Engine::add_fact(
   }
   if need_proofs > 0 {
     self.ensure_proof_capacity(need_proofs, None)
+  }
+  if will_live {
+    self.ensure_epoch_headroom(1)
   }
 
   // Infallible commit
@@ -941,6 +947,7 @@ fn FactBatchStager::commit(
   if pre_proof_needed > 0 {
     eng.ensure_proof_capacity(pre_proof_needed, None)
   }
+  eng.ensure_epoch_headroom(1)
 
   // Infallible commit over already-deduplicated novel EDB rows
   let ep = eng.next_epoch()

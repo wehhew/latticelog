@@ -30,6 +30,7 @@ pub fn DatalogError::kind(Self) -> ErrorKind
 pub fn DatalogError::make(ErrorKind, String, span? : Span, source? : String, hint? : String) -> Self
 pub fn DatalogError::message(Self) -> String
 pub fn DatalogError::resource_limit(String, Int32) -> Self
+pub fn DatalogError::resource_limit_i64(String, Int64) -> Self
 pub fn DatalogError::source(Self) -> String?
 pub fn DatalogError::span(Self) -> Span?
 pub fn DatalogError::to_string(Self) -> String
@@ -65,6 +66,7 @@ pub fn ColType::equal(Self, Self) -> Bool
 type Engine
 pub fn Engine::add_fact(Self, String, ArrayView[Value]) -> Bool raise DatalogError
 pub fn Engine::clear_derived(Self) -> Unit
+pub fn Engine::compact_values(Self) -> Unit raise DatalogError
 pub fn Engine::explain(Self, String, ArrayView[Value]) -> @json.Json? raise DatalogError
 pub fn Engine::explain_json(Self, String, @json.Json, strict_keys? : Bool) -> @json.Json? raise DatalogError
 pub fn Engine::explain_json_str(Self, String, StringView, strict_keys? : Bool) -> @json.Json? raise DatalogError
@@ -101,12 +103,14 @@ pub fn EngineConfig::max_arena_cells(Self) -> Int32
 pub fn EngineConfig::max_facts(Self) -> Int32
 pub fn EngineConfig::max_index_entries(Self) -> Int32
 pub fn EngineConfig::max_iterations(Self) -> Int32
+pub fn EngineConfig::max_join_steps(Self) -> Int64
 pub fn EngineConfig::max_proof_nodes(Self) -> Int32
 pub fn EngineConfig::max_string_bytes(Self) -> Int32
 pub fn EngineConfig::narrow_iterations(Self) -> Int32
 pub fn EngineConfig::new(max_iterations? : Int32, max_facts? : Int32, max_arena_cells? : Int32, max_index_entries? : Int32, max_string_bytes? : Int32, max_proof_nodes? : Int32, widen_delay? : Int32, enable_provenance? : Bool, narrow_iterations? : Int32, widen_thresholds? : ArrayView[Int64]) -> Self
 pub fn EngineConfig::widen_delay(Self) -> Int32
 pub fn EngineConfig::widen_thresholds(Self) -> ArrayView[Int64]
+pub fn EngineConfig::with_max_join_steps(Self, Int64) -> Self
 
 #non_exhaustive
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -194,6 +198,7 @@ type RunStats
 pub fn RunStats::arena_cells(Self) -> Int32
 pub fn RunStats::index_entries(Self) -> Int32
 pub fn RunStats::iterations(Self) -> Int32
+pub fn RunStats::join_steps(Self) -> Int64
 pub fn RunStats::narrowing_applied(Self) -> Int32
 pub fn RunStats::proof_nodes(Self) -> Int32
 pub fn RunStats::strata_evaluated(Self) -> Int32

@@ -245,11 +245,11 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 
 ## 资源预算、事务锁与增量计算语义
 
-`EngineConfig::new(...)` 提供 6 项面向 Wasm32 内存安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）、`widen_thresholds`（阈值加宽列表）、`narrow_iterations`（有界窄化步数）与 `enable_provenance`（溯源开关）：
+`EngineConfig::new(...)` 与 `EngineConfig::with_max_join_steps(...)` 提供 7 项面向 Wasm32 内存与 CPU 安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_join_steps` 最大连接探测步数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）、`widen_thresholds`（阈值加宽列表）、`narrow_iterations`（有界窄化步数）与 `enable_provenance`（溯源开关）：
 
 - **原子化加载与写入**：`load_program`、`add_fact`、`load_json_*` 任一环节出错都会干净回滚 `ValTable`（值驻留池），不会遗留半成品，也不会将引擎标记为 `aborted`。
-- **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线，引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
-- **隔离的 What-If 沙盒分叉（`Engine::fork()`）与长驻服务 `reset()`**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），是临时 What-If 推演的首选方式。若在长驻流式服务中持续灌入大量新值并反复 `clear_derived()`，请定期调用 `Engine::reset()` 以回收单调增长的 `ValTable` 常量池（正常非中止态 `clear_derived()` 保留 `ValTable` 以保障逃逸 `RowView` 安全）。
+- **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线（含通过 `RunStats::join_steps()` 与 `DatalogError::resource_limit_i64` 暴露的 `max_join_steps`），引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
+- **隔离的 What-If 沙盒分叉（`Engine::fork()`）、原位池压缩（`Engine::compact_values()`）与 `reset()`**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），是临时 What-If 推演的首选方式。若在长驻流式服务中持续灌入并撤回大量新字符串、`SetUnion` 集合或 `Custom(Bytes)` 载荷，请定期调用 `Engine::compact_values()` 原位回收无引用的 `ValTable` 常量池而无需丢失活跃表、规则或 `explain()` 溯源图（`compact_values()` 天生 fork-safe 并切换全新 `ValTable` 以保障逃逸 `RowView` 安全；仅需清空全部模式与数据时才调用 `Engine::reset()`）。
 - **增量、窄化与 E006 边界契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（`RunStats::strata_evaluated()`）。含可加宽格（`Interval` 或自定义 `widen`）的递归层在上游变更时自动对其所在层及下游闭包做整层重算（`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`）；开启 `narrow_iterations > 0` 时，有界窄化仅收紧可窄化格并保持健全的 Tarski 后不动点 $T_P(I^*) \sqsubseteq I^*$，不重算同 SCC 内的非窄化表。`E006` 保障无报错值域上的求值顺序合流性（且同 SCC 内禁止 `Flat<Any>` 进入 `flat_add`/`flat_sub`/`flat_mul`）；运行期算术错误（例如 `BoolOr` 短路 `v || (1 / 0 == 0)` 触发 `E010` 或 `Min<Int>` `INT64_MAX + 1` 触发 `E011`）严格遵循 fail-fast 立即中止。
 
 ---

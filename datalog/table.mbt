@@ -963,6 +963,20 @@ fn Table::zone_clear_all(self : Table) -> Unit {
 }
 
 ///|
+/// Marks every existing Zone Map page invalid so summaries lazily recompute on demand.
+fn Table::zone_invalidate_all(self : Table) -> Unit {
+  for c = 0; c < self.zone_maps.length(); c = c + 1 {
+    match self.zone_maps.unsafe_get(c) {
+      None => ()
+      Some(IntZone(_, _, valid)) | Some(FloatZone(_, _, valid)) =>
+        for p = 0; p < valid.length(); p = p + 1 {
+          valid[p] = false
+        }
+    }
+  }
+}
+
+///|
 /// Returns `true` iff every row on `page` is guaranteed to violate at least one
 /// `ZonePred` in `preds`. Lazily recomputes dirty pages on demand.
 fn Table::zone_page_excluded(
@@ -1210,6 +1224,26 @@ fn Table::rebuild_pk_slots(
   self.pk_mask = mask
   if new_cap < old_cap {
     budget.refund(old_cap - new_cap)
+  }
+}
+
+///|
+/// Unconditionally clears and reinserts all `0 ..< self.len` rows into `pk_slots`
+/// in place (unlike `rebuild_pk_slots`, never no-ops when `new_cap == old_cap`).
+fn Table::rehash_pk_slots_in_place(self : Table) -> Unit {
+  let cap = self.pk_slots.length()
+  if self.key_arity == 0 || cap == 0 {
+    return
+  }
+  self.pk_slots.fill(-1)
+  let mask = self.pk_mask
+  for tid = 0; tid < self.len; tid = tid + 1 {
+    let h = hash_row_pk(self.cols, self.key_arity, tid)
+    let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+    while self.pk_slots.unsafe_get(pos) != -1 {
+      pos = (pos + 1) & mask
+    }
+    self.pk_slots.unsafe_set(pos, tid)
   }
 }
 

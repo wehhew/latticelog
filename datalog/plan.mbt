@@ -240,6 +240,146 @@ priv struct CompiledProgram {
 }
 
 ///|
+fn CompiledExpr::for_each_const(
+  self : CompiledExpr,
+  f : (ValId) -> Unit,
+) -> Unit {
+  match self {
+    Const(v) => f(v)
+    Reg(_) | Builtin0(_) => ()
+    Unary(_, e) | Builtin1(_, e) => e.for_each_const(f)
+    Binary(_, l, r) | Builtin2(_, l, r) => {
+      l.for_each_const(f)
+      r.for_each_const(f)
+    }
+    Builtin3(_, a, b, c) => {
+      a.for_each_const(f)
+      b.for_each_const(f)
+      c.for_each_const(f)
+    }
+    SetLit(xs) | CallCustom(_, xs) =>
+      for i = 0; i < xs.length(); i = i + 1 {
+        xs.unsafe_get(i).for_each_const(f)
+      }
+  }
+}
+
+///|
+fn CompiledExpr::remap_valids(
+  self : CompiledExpr,
+  remap : (ValId) -> ValId,
+) -> CompiledExpr {
+  match self {
+    Const(v) => Const(remap(v))
+    Reg(_) | Builtin0(_) => self
+    Unary(op, e) => Unary(op, e.remap_valids(remap))
+    Binary(op, l, r) => Binary(op, l.remap_valids(remap), r.remap_valids(remap))
+    Builtin1(op, a) => Builtin1(op, a.remap_valids(remap))
+    Builtin2(op, a, b) =>
+      Builtin2(op, a.remap_valids(remap), b.remap_valids(remap))
+    Builtin3(op, a, b, c) =>
+      Builtin3(
+        op,
+        a.remap_valids(remap),
+        b.remap_valids(remap),
+        c.remap_valids(remap),
+      )
+    SetLit(xs) =>
+      SetLit(
+        FixedArray::makei(xs.length(), i => xs.unsafe_get(i).remap_valids(remap)),
+      )
+    CallCustom(name, xs) =>
+      CallCustom(
+        name,
+        FixedArray::makei(xs.length(), i => xs.unsafe_get(i).remap_valids(remap)),
+      )
+  }
+}
+
+///|
+fn PlanOp::for_each_const(self : PlanOp, f : (ValId) -> Unit) -> Unit {
+  match self {
+    Filter(e) | EvalLet(expr=e, ..) | CheckLetEq(expr=e, ..) =>
+      e.for_each_const(f)
+    EmitHead(key_exprs~, lat_expr~, ..) => {
+      for i = 0; i < key_exprs.length(); i = i + 1 {
+        key_exprs.unsafe_get(i).for_each_const(f)
+      }
+      if lat_expr is Some(le) {
+        le.for_each_const(f)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn PlanOp::remap_valids(self : PlanOp, remap : (ValId) -> ValId) -> PlanOp {
+  match self {
+    Filter(e) => Filter(e.remap_valids(remap))
+    EvalLet(dst_reg~, expr~) =>
+      EvalLet(dst_reg~, expr=expr.remap_valids(remap))
+    CheckLetEq(dst_reg~, expr~) =>
+      CheckLetEq(dst_reg~, expr=expr.remap_valids(remap))
+    EmitHead(head_rel_id~, key_exprs~, lat_expr~) =>
+      EmitHead(
+        head_rel_id~,
+        key_exprs=FixedArray::makei(key_exprs.length(), i => {
+          key_exprs.unsafe_get(i).remap_valids(remap)
+        }),
+        lat_expr=match lat_expr {
+          Some(le) => Some(le.remap_valids(remap))
+          None => None
+        },
+      )
+    _ => self
+  }
+}
+
+///|
+fn CompiledProgram::for_each_const(
+  self : CompiledProgram,
+  f : (ValId) -> Unit,
+) -> Unit {
+  for ri = 0; ri < self.rules.length(); ri = ri + 1 {
+    let r = self.rules.unsafe_get(ri)
+    for ci = 0; ci < r.const_vals.length(); ci = ci + 1 {
+      f(r.const_vals.unsafe_get(ci))
+    }
+    for bi = 0; bi < r.branches.length(); bi = bi + 1 {
+      let ops = r.branches.unsafe_get(bi).ops
+      for oi = 0; oi < ops.length(); oi = oi + 1 {
+        ops.unsafe_get(oi).for_each_const(f)
+      }
+    }
+  }
+}
+
+///|
+/// Deep-clones `self.rules` with remapped `const_vals` and `CompiledExpr::Const`
+/// so sibling `Engine::fork()` instances sharing the prior `CompiledProgram` suffer zero aliasing.
+fn CompiledProgram::remap_valids(
+  self : CompiledProgram,
+  remap : (ValId) -> ValId,
+) -> CompiledProgram {
+  let new_rules = FixedArray::makei(self.rules.length(), ri => {
+    let r = self.rules.unsafe_get(ri)
+    let new_consts = FixedArray::makei(r.const_vals.length(), ci => {
+      remap(r.const_vals.unsafe_get(ci))
+    })
+    let new_branches = FixedArray::makei(r.branches.length(), bi => {
+      let br = r.branches.unsafe_get(bi)
+      let new_ops = FixedArray::makei(br.ops.length(), oi => {
+        br.ops.unsafe_get(oi).remap_valids(remap)
+      })
+      { ..br, ops: new_ops }
+    })
+    { ..r, const_vals: new_consts, branches: new_branches }
+  })
+  { ..self, rules: new_rules }
+}
+
+///|
 fn plan_expr_can_error(expr : Expr) -> Bool {
   match expr {
     LitInt(_)

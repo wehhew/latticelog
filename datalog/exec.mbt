@@ -177,8 +177,10 @@ fn Engine::exec_intersect_dir(
   let win_out = ctx.windows.for_role(outer.role)
   let win_in = ctx.windows.for_role(inner.role)
   let fidx_out = tbl_out.indexes[outer.idx_id]
+  let jb = self.join_budget
   let mut tid_out = outer_head
   while tid_out != -1 {
+    jb.charge(1L)
     if win_out.matches(tbl_out.epochs.get(tid_out)) &&
       check_row_predicates(
         tbl_out,
@@ -276,7 +278,9 @@ fn Engine::exec_scan_page_fast1(
   let ep_pg = tbl.epochs.pages.unsafe_get(page)
   let c0_pg = col0.pages.unsafe_get(page)
   let track_prov = ctx.enable_provenance
+  let jb = self.join_budget
   for off = 0; off < page_len; off = off + 1 {
+    jb.charge(1L)
     let ep = ep_pg.unsafe_get(off)
     if ep > lo_excl && ep <= hi_incl {
       if track_prov {
@@ -298,6 +302,7 @@ fn Engine::exec_ops(
   regs : FixedArray[ValId],
   ctx : EvalCtx,
 ) -> Unit raise DatalogError {
+  let jb = self.join_budget
   let mut idx = start_idx
   while idx < ops.length() {
     match ops.unsafe_get(idx) {
@@ -326,6 +331,7 @@ fn Engine::exec_ops(
             let col0 = tbl.cols.unsafe_get(c0)
             let col1 = tbl.cols.unsafe_get(c1)
             for tid in tbl.delta_tids {
+              jb.charge(1L)
               ctx.matched_tids.unsafe_set(pos_idx, tid)
               regs.unsafe_set(r0, col0.get(tid))
               regs.unsafe_set(r1, col1.get(tid))
@@ -333,6 +339,7 @@ fn Engine::exec_ops(
             }
           } else {
             for tid in tbl.delta_tids {
+              jb.charge(1L)
               if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
                 ctx.matched_tids.unsafe_set(pos_idx, tid)
                 bind_row_cols(tbl, tid, regs, binds)
@@ -365,6 +372,7 @@ fn Engine::exec_ops(
             }
           } else {
             for tid = 0; tid < tbl.len; tid = tid + 1 {
+              jb.charge(1L)
               if win.matches(tbl.epochs.get(tid)) &&
                 check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
                 ctx.matched_tids.unsafe_set(pos_idx, tid)
@@ -405,6 +413,7 @@ fn Engine::exec_ops(
                 )
               } else {
                 for tid = page_start; tid < page_end; tid = tid + 1 {
+                  jb.charge(1L)
                   if win.matches(tbl.epochs.get(tid)) &&
                     check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
                     ctx.matched_tids.unsafe_set(pos_idx, tid)
@@ -429,6 +438,7 @@ fn Engine::exec_ops(
         intra_eq~,
         binds~,
       ) => {
+        jb.charge(1L)
         let tbl = self.tables[rel_id]
         let win = ctx.windows.for_role(role)
         let tid = tbl.pk_lookup_regs(regs, key_regs)
@@ -510,6 +520,7 @@ fn Engine::exec_ops(
                       let st = dset.pc_starts.unsafe_get(pc_slot)
                       let en = st + dset.pc_lens.unsafe_get(pc_slot)
                       for k = st; k < en; k = k + 1 {
+                        jb.charge(1L)
                         regs.unsafe_set(br0, dset.pc_vals.unsafe_get(k))
                         if !dset.seen_or_insert(regs, live_regs) {
                           if track_prov {
@@ -532,6 +543,7 @@ fn Engine::exec_ops(
                       let pc_start = dset.pc_vals.length()
                       let pcol = ptbl.cols.unsafe_get(pfidx.cols.unsafe_get(0))
                       while tid != -1 {
+                        jb.charge(1L)
                         let ep = tbl.epochs.get(tid)
                         if ep > lo_excl &&
                           ep <= hi_incl &&
@@ -544,6 +556,7 @@ fn Engine::exec_ops(
                           let mut ph = pfidx.probe_head_1(bv)
                           let mut found = false
                           while ph != -1 {
+                            jb.charge(1L)
                             if pcol.get(ph) == bv {
                               found = true
                               break
@@ -594,6 +607,7 @@ fn Engine::exec_ops(
                   } else {
                     let mut tid = fidx.probe_head(regs, probe_regs)
                     while tid != -1 {
+                      jb.charge(1L)
                       let ep = tbl.epochs.get(tid)
                       if ep > lo_excl &&
                         ep <= hi_incl &&
@@ -619,6 +633,7 @@ fn Engine::exec_ops(
                 } else {
                   let mut tid = fidx.probe_head(regs, probe_regs)
                   while tid != -1 {
+                    jb.charge(1L)
                     let ep = tbl.epochs.get(tid)
                     if ep > lo_excl &&
                       ep <= hi_incl &&
@@ -653,6 +668,7 @@ fn Engine::exec_ops(
                 let br0 = binds.unsafe_get(1)
                 let bind_col = tbl.cols.unsafe_get(bc0)
                 while tid != -1 {
+                  jb.charge(1L)
                   let ep = tbl.epochs.get(tid)
                   if ep > lo_excl && ep <= hi_incl && eq_col.get(tid) == eq_val {
                     ctx.matched_tids.unsafe_set(pos_idx, tid)
@@ -666,6 +682,7 @@ fn Engine::exec_ops(
               } else {
                 let mut tid = fidx.probe_head(regs, probe_regs)
                 while tid != -1 {
+                  jb.charge(1L)
                   let ep = tbl.epochs.get(tid)
                   if ep > lo_excl &&
                     ep <= hi_incl &&
@@ -699,6 +716,7 @@ fn Engine::exec_ops(
           let br0 = binds.unsafe_get(1)
           let bind_col = tbl.cols.unsafe_get(bc0)
           while tid != -1 {
+            jb.charge(1L)
             let ep = tbl.epochs.get(tid)
             if ep > lo_excl && ep <= hi_incl && eq_col.get(tid) == eq_val {
               ctx.matched_tids.unsafe_set(pos_idx, tid)
@@ -709,6 +727,7 @@ fn Engine::exec_ops(
           }
         } else {
           while tid != -1 {
+            jb.charge(1L)
             let ep = tbl.epochs.get(tid)
             if ep > lo_excl &&
               ep <= hi_incl &&
@@ -801,6 +820,7 @@ fn Engine::exec_ops(
         let mut matched = false
         match mode {
           NegPk(key_regs) => {
+            jb.charge(1L)
             let tid = tbl.pk_lookup_regs(regs, key_regs)
             if tid >= 0 &&
               check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
@@ -815,6 +835,7 @@ fn Engine::exec_ops(
               }
               let mut tid = fidx.probe_head(regs, probe_regs)
               while tid != -1 {
+                jb.charge(1L)
                 if check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
                   matched = true
                   break
@@ -824,6 +845,7 @@ fn Engine::exec_ops(
             }
           NegScan =>
             for tid = 0; tid < tbl.len; tid = tid + 1 {
+              jb.charge(1L)
               if check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
                 matched = true
                 break
@@ -913,6 +935,7 @@ fn Engine::exec_ops(
           self.idx_budget.max_entries,
           ctx.agg_counts,
           agg_idx,
+          jb,
         )
         if v == val_skip {
           return
@@ -1473,9 +1496,21 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
   self.last_widening = 0
   self.last_narrowing = 0
   self.last_strata_evaluated = 0
+  self.join_budget = new_join_budget(self.config.max_join_steps)
   match self.compiled {
     None => return self.stats()
     Some(cp) => {
+      let need_raw = cp.checked.strata_rels.length().to_int64() +
+        self.config.max_iterations.to_int64() +
+        1L
+      let headroom = if need_raw > 1_000_000L {
+        1_000_000
+      } else {
+        need_raw.to_int()
+      }
+      if self.global_epoch > MAX_EPOCH - headroom {
+        self.renormalize_epochs()
+      }
       self.pre_run_snap = self.vt.snapshot()
       self.aborted = true
       let mut any_narrowing_ran = false

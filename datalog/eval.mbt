@@ -724,16 +724,19 @@ fn eval_agg_step(
   max_index_entries : Int32,
   agg_counts : FixedArray[Int32],
   agg_idx : Int32,
+  join_budget : JoinBudget,
 ) -> ValId raise DatalogError {
   if !cache.partitioned {
     if group_cols.length() == 0 {
       for tid = 0; tid < tbl.len; tid = tid + 1 {
+        join_budget.charge(1L)
         if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
           cache.ungrouped_tids.push(tid)
         }
       }
     } else {
       for tid = 0; tid < tbl.len; tid = tid + 1 {
+        join_budget.charge(1L)
         if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
           let gid = cache.get_or_add_group(
             tbl, group_cols, tid, max_index_entries,
@@ -744,6 +747,7 @@ fn eval_agg_step(
     }
     cache.partitioned = true
   }
+  join_budget.charge(1L)
   if group_cols.length() == 0 {
     agg_counts.unsafe_set(agg_idx, cache.ungrouped_tids.length())
     if cache.ungrouped_val != val_bottom {
@@ -752,6 +756,7 @@ fn eval_agg_step(
     let r = if cache.ungrouped_tids.length() == 0 {
       eval_agg_empty(op, static_ty, agg_col_outer_reg, regs, vt)
     } else {
+      join_budget.charge(cache.ungrouped_tids.length().to_int64())
       eval_agg_fold_group(tbl, cache.ungrouped_tids, op, col_idx, vt)
     }
     cache.ungrouped_val = r
@@ -768,6 +773,7 @@ fn eval_agg_step(
   if cached != val_bottom {
     return cached
   }
+  join_budget.charge(tids.length().to_int64())
   let r = eval_agg_fold_group(tbl, tids, op, col_idx, vt)
   cache.group_res_val[gid] = r
   r
