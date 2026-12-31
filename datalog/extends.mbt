@@ -42,3 +42,9 @@ pub extend ShredStep with Eq::{equal}
 
 ///|
 pub extend ShredExpr with Eq::{equal}
+
+///|
+pub extend RelDeclSpan with Eq::{equal}
+
+///|
+pub extend DiagnosticReport with Eq::{equal}

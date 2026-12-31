@@ -224,7 +224,7 @@ fn Parser::parse_rel_decl(self : Parser) -> Stmt raise DatalogError {
   }
   ignore(self.expect(RParen, "`)` after relation columns"))
   let dot = self.expect(Dot, "`.` at end of relation declaration")
-  Rel({ name, cols, span: merge_span(kw.span, dot.span), })
+  Rel({ name, name_span: name_sp, cols, span: merge_span(kw.span, dot.span), })
 }
 
 ///|
@@ -276,6 +276,7 @@ fn Parser::parse_lat_decl(self : Parser) -> Stmt raise DatalogError {
   let dot = self.expect(Dot, "`.` at end of lattice declaration")
   Lat({
     name,
+    name_span: name_sp,
     key_cols,
     val_name,
     lattice,
@@ -908,16 +909,65 @@ fn Parser::parse_body_item(self : Parser) -> BodyItem raise DatalogError {
 }
 
 ///|
-fn Parser::parse_fact_or_rule(self : Parser) -> Stmt raise DatalogError {
+fn Parser::parse_rule_attr(self : Parser) -> (String, Span) raise DatalogError {
+  let at_tok = self.bump() // '@'
+  let (attr_name, attr_sp) = self.expect_ident("attribute name after `@`")
+  if attr_name != "rule" {
+    raise self.syntax_err(
+      "unknown attribute `@\{attr_name}`",
+      merge_span(at_tok.span, attr_sp),
+      hint="only `@rule(\"stable_id\")` is supported before a rule",
+    )
+  }
+  ignore(self.expect(LParen, "`(` after `@rule`"))
+  let id_tok = self.peek()
+  let id = match id_tok.kind {
+    StrLit(s) => {
+      ignore(self.bump())
+      if s.length() == 0 {
+        raise self.syntax_err(
+          "rule id in `@rule(...)` must not be empty",
+          id_tok.span,
+          hint="provide a non-empty identifier string such as `@rule(\"sbom.cve.reachable\")`",
+        )
+      }
+      s
+    }
+    _ =>
+      raise self.syntax_err(
+        "expected string literal rule id inside `@rule(...)`",
+        id_tok.span,
+        hint="example: `@rule(\"sbom.cve.reachable\")`",
+      )
+  }
+  let rparen = self.expect(RParen, "`)` closing `@rule(...)`")
+  (id, merge_span(at_tok.span, rparen.span))
+}
+
+///|
+fn Parser::parse_fact_or_rule(
+  self : Parser,
+  rule_attr~ : (String, Span)? = None,
+) -> Stmt raise DatalogError {
   let head = self.parse_head_atom()
   if self.peek().kind == Dot {
-    let dot = self.bump()
-    Fact({
-      rel: head.rel,
-      keys: head.keys,
-      lat_val: head.lat_val,
-      span: merge_span(head.span, dot.span),
-    })
+    match rule_attr {
+      Some((_, attr_sp)) =>
+        raise self.syntax_err(
+          "`@rule(...)` cannot annotate a ground fact; rules require `:- body.`",
+          attr_sp,
+          hint="remove `@rule(...)` from ground facts or add a `:- body.` clause",
+        )
+      None => {
+        let dot = self.bump()
+        Fact({
+          rel: head.rel,
+          keys: head.keys,
+          lat_val: head.lat_val,
+          span: merge_span(head.span, dot.span),
+        })
+      }
+    }
   } else if self.peek().kind == ColonDash {
     ignore(self.bump())
     let body : Array[BodyItem] = []
@@ -937,12 +987,65 @@ fn Parser::parse_fact_or_rule(self : Parser) -> Stmt raise DatalogError {
       }
     }
     let dot = self.expect(Dot, "`.` terminating rule")
-    Rule({ head, body, span: merge_span(head.span, dot.span), })
+    let (rname, rspan) = match rule_attr {
+      Some((id, asp)) => (Some(id), merge_span(asp, dot.span))
+      None => (None, merge_span(head.span, dot.span))
+    }
+    Rule({ name: rname, head, body, span: rspan, })
   } else {
     raise self.syntax_err(
       "expected `.` (fact) or `:-` (rule) after head atom `\{head.rel}`",
       self.peek().span,
     )
+  }
+}
+
+///|
+fn Parser::parse_stmt(self : Parser) -> Stmt raise DatalogError {
+  match self.peek().kind {
+    KwRel => self.parse_rel_decl()
+    KwLat => self.parse_lat_decl()
+    At => {
+      let attr = self.parse_rule_attr()
+      match self.peek().kind {
+        KwRel | KwLat =>
+          raise self.syntax_err(
+            "`@rule(...)` attribute can only precede a rule, not a declaration",
+            attr.1,
+          )
+        At =>
+          raise self.syntax_err(
+            "duplicate `@rule(...)` attribute on the same rule",
+            self.peek().span,
+          )
+        Eof =>
+          raise self.syntax_err(
+            "expected a rule after `@rule(\"\{attr.0}\")`",
+            attr.1,
+          )
+        _ => self.parse_fact_or_rule(rule_attr=Some(attr))
+      }
+    }
+    _ => self.parse_fact_or_rule()
+  }
+}
+
+///|
+fn Parser::sync_to_next_stmt(self : Parser, start_pos : Int32) -> Unit {
+  if self.pos == start_pos && self.peek().kind != Eof {
+    if self.bump().kind == Dot {
+      return
+    }
+  }
+  while self.peek().kind != Eof {
+    match self.peek().kind {
+      KwRel | KwLat | At => break
+      Dot => {
+        ignore(self.bump())
+        break
+      }
+      _ => ignore(self.bump())
+    }
   }
 }
 
@@ -953,12 +1056,30 @@ fn parse_program(src : String) -> ProgramAst raise DatalogError {
   let p = new_parser(tokens, src)
   let stmts : Array[Stmt] = []
   while p.peek().kind != Eof {
-    let stmt = match p.peek().kind {
-      KwRel => p.parse_rel_decl()
-      KwLat => p.parse_lat_decl()
-      _ => p.parse_fact_or_rule()
+    stmts.push(p.parse_stmt())
+  }
+  { stmts, source: src, }
+}
+
+///|
+/// Parses a Datalog program while recovering at statement boundaries (`.` or
+/// next `rel`/`lat`/`@rule`) so multiple syntax errors are reported in one pass.
+fn parse_program_recovering(
+  src : String,
+  errs : Array[DatalogError],
+) -> ProgramAst {
+  let tokens = tokenize_recovering(src, errs)
+  let p = new_parser(tokens, src)
+  let stmts : Array[Stmt] = []
+  while p.peek().kind != Eof {
+    let start_pos = p.pos
+    p.depth = 0
+    try stmts.push(p.parse_stmt()) catch {
+      err => {
+        errs.push(err)
+        p.sync_to_next_stmt(start_pos)
+      }
     }
-    stmts.push(stmt)
   }
   { stmts, source: src, }
 }

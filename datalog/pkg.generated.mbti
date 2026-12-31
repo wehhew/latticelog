@@ -9,6 +9,8 @@ import {
 // Values
 pub fn validate_program(StringView) -> PlanSummary raise DatalogError
 
+pub fn validate_program_diagnostics(StringView, custom_lattices? : ArrayView[String], custom_fns? : ArrayView[(String, Int32, Bool)]) -> DiagnosticReport
+
 pub fn validate_program_with(StringView, custom_lattices? : ArrayView[String], custom_fns? : ArrayView[(String, Int32, Bool)]) -> PlanSummary raise DatalogError
 
 pub fn version() -> String
@@ -62,6 +64,14 @@ pub(all) enum ColType {
   Any
 }
 pub fn ColType::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct DiagnosticReport {
+  plan : PlanSummary?
+  diagnostics : Array[DatalogError]
+  decl_spans : Array[RelDeclSpan]
+}
+pub fn DiagnosticReport::equal(Self, Self) -> Bool
 
 type Engine
 pub fn Engine::add_fact(Self, String, ArrayView[Value]) -> Bool raise DatalogError
@@ -178,6 +188,15 @@ pub(all) struct PlanSummary {
   indexes : Array[String]
 }
 pub fn PlanSummary::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct RelDeclSpan {
+  name : String
+  is_lattice : Bool
+  span : Span
+  name_span : Span
+}
+pub fn RelDeclSpan::equal(Self, Self) -> Bool
 
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct RelSchema {

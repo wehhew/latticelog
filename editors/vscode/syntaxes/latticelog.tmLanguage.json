@@ -10,6 +10,9 @@
       "include": "#strings"
     },
     {
+      "include": "#annotations"
+    },
+    {
       "include": "#declarations"
     },
     {
@@ -70,6 +73,21 @@
               "match": "\\\\."
             }
           ]
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "match": "(@)(rule)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.annotation.latticelog"
+            },
+            "2": {
+              "name": "storage.modifier.annotation.latticelog"
+            }
+          }
         }
       ]
     },

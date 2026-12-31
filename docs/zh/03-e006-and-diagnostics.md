@@ -303,6 +303,8 @@ fn load_and_inspect(
 
 `DatalogError` 和 `PlanSummary` 都派生了 `@json.ToJson`，可以直接序列化进结构化日志，或者原样返回给 HTTP 接口。
 
+如果是在编辑器/LSP 或 CI 批量校验中希望**单次扫描返回全部独立错误**（语法、类型、`E003` 分层、`E006` 单调性）并同时拿到每条 `rel`/`lat` 声明的精确 UTF-16 位置（`RelDeclSpan` 含 `span` 与 `name_span`），请调用 `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)`。它会返回按源码偏移与错误码确定性排序的 `DiagnosticReport { plan, diagnostics, decl_spans }`（派生 `@json.ToJson`），即便下游规则有报错也保留全部已解析的 `decl_spans`；原有的 `validate_program` / `validate_program_with` 则继续保持首错即停语义不变。
+
 ---
 
 ### 手册导航

@@ -81,7 +81,7 @@ test "validate embedded policy rules" {
 }
 ```
 
-For programs referencing custom lattices or custom functions, use `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` without needing runtime closures. Every `Value` also implements `Show` (`val.to_string()`).
+For programs referencing custom lattices or custom functions, use `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` without needing runtime closures. For IDE/LSP and CI workflows that want all independent syntax, type, stratification (`E003`), and monotonicity (`E006`) errors in a single pass plus exact `rel`/`lat` declaration spans (`RelDeclSpan`), call `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)` which returns a JSON-serializable `DiagnosticReport { plan, diagnostics, decl_spans }`. Every `Value` also implements `Show` (`val.to_string()`).
 
 ---
 
@@ -94,6 +94,7 @@ For programs referencing custom lattices or custom functions, use `validate_prog
 | Column types (`ColType`) | `Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, `Any` | No SQL `NULL`; missing keys mean lattice `Bottom`. |
 | Ground fact | `Edge("a", "b", 4).` / `Dist("a", "b"; 4).` | Constant expressions supported (e.g., `iv(0, 10)`, `set[1, 2]`). |
 | Rule | `Head(...) :- Body1, Body2, ... .` | Must satisfy Range Restriction (`E002`) and stratification (`E003`/`E006`). |
+| Rule annotation | `@rule("stable.id") Head(...) :- Body.` | Optional non-empty stable ID emitted verbatim as `RuleDerivation.rule_name` in `explain()` Proof DAGs; unannotated rules keep their source text. |
 | Stratified negation | `not Blocked(x)` / `not Score(x; 99)` | `not Atom(...)` is strictly for relation negation; use `!expr` for boolean negation. |
 | Acyclic `let` binding | `let next = d + w` | Acyclic DAG; discrete `let` vars may unify with `PosAtom` columns (`CheckLetEq`). |
 | Stratified aggregation | `let n = agg count() over Edge(x, _)` | Ops: `count()`, `count_distinct(col)`, `sum(col)`, `min(col)`, `max(col)`, `collect_set(col)`. Empty group binds `0`/`0.0`/`set[]` for `count`/`count_distinct`/`sum`/`collect_set`, skips rule for `min`/`max`. `Int` `sum` uses an exact 128-bit accumulator; `Float` `sum` left-folds in canonical logical PK order; `collect_set` enforces `MAX_SET_DEPTH = 64` and `max_arena_cells`. |
