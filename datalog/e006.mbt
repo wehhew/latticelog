@@ -53,6 +53,119 @@ fn is_non_discrete(active_tone : ValToneEnv, vname : String) -> Bool {
 }
 
 ///|
+fn lattice_kind_name(lat : LatticeKind) -> String {
+  match lat {
+    MinInt => "Min<Int>"
+    MaxInt => "Max<Int>"
+    MinFloat => "Min<Float>"
+    MaxFloat => "Max<Float>"
+    BoolOr => "BoolOr"
+    BoolAnd => "BoolAnd"
+    SetUnion => "SetUnion"
+    Flat(c) => "Flat<\{col_type_name(c)}>"
+    Interval => "Interval"
+    Custom(n) => n
+  }
+}
+
+///|
+fn val_tone_name(t : ValTone) -> String {
+  match t {
+    Mono(lat) => "Mono(\{lattice_kind_name(lat)})"
+    _ => "NonMono"
+  }
+}
+
+///|
+fn var_tone_desc(active_tone : ValToneEnv, vname : String) -> String {
+  if vname == "" {
+    return "lattice variable"
+  }
+  match active_tone.get(vname) {
+    Some(Mono(lat)) => "`\{vname}` (\{lattice_kind_name(lat)})"
+    _ => "`\{vname}`"
+  }
+}
+
+///|
+fn e006_var_err(
+  active_tone : ValToneEnv,
+  prefix : String,
+  vname : String,
+  mid : String,
+  rel : String,
+  sp : Span,
+) -> (String, Span)? {
+  Some(("\{prefix}\{var_tone_desc(active_tone, vname)}\{mid}\{rel}`", sp))
+}
+
+///|
+fn first_non_discrete_pat(
+  pats : Array[Pattern],
+  lat_val : Pattern?,
+  active_tone : ValToneEnv,
+) -> (String, Span)? {
+  for kp in pats {
+    if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
+      return Some((vname, vsp))
+    }
+  }
+  if lat_val is Some(Var(vname, vsp)) && is_non_discrete(active_tone, vname) {
+    return Some((vname, vsp))
+  }
+  None
+}
+
+///|
+fn find_expr_var(
+  expr : Expr,
+  active_tone : ValToneEnv?,
+  dep_owner : Map[String, Int32]?,
+  want_u : Int32,
+) -> (String, Span)? {
+  match expr {
+    Var(name, sp) => {
+      let matched = match active_tone {
+        Some(at) => is_non_discrete(at, name)
+        None =>
+          match dep_owner {
+            Some(dm) => dm.get(name) == Some(want_u)
+            None => false
+          }
+      }
+      if matched {
+        Some((name, sp))
+      } else {
+        None
+      }
+    }
+    Unary(_, inner, _) => find_expr_var(inner, active_tone, dep_owner, want_u)
+    Binary(_, l, r, _) =>
+      match find_expr_var(l, active_tone, dep_owner, want_u) {
+        Some(res) => Some(res)
+        None => find_expr_var(r, active_tone, dep_owner, want_u)
+      }
+    LitSet(elems, _) | Call(_, elems, _) => {
+      for e in elems {
+        if find_expr_var(e, active_tone, dep_owner, want_u) is Some(res) {
+          return Some(res)
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+///|
+fn find_non_discrete_expr_var(expr : Expr, active_tone : ValToneEnv) -> String {
+  match find_expr_var(expr, Some(active_tone), None, 0) {
+    Some((v, _)) => v
+    None => ""
+  }
+}
+
+///|
 fn lattice_kinds_compatible(a : LatticeKind, b : LatticeKind) -> Bool {
   match (a, b) {
     (Flat(c1), Flat(c2)) => unify_col_type(c1, c2) is Some(_)
@@ -393,20 +506,22 @@ fn check_rule_monotonicity(
     match rule.body[b_idx] {
       LetBind(target~, expr~, ..) => {
         if active_lat_owner.contains(target) {
+          let vctx = var_tone_desc(active_tone, target)
           return Some(
             (
-              "`let \{target}` unified with active same-stratum lattice variable",
+              "`let` target \{vctx} unified with active lattice variable",
               expr.span(),
             ),
           )
         }
         let tone = eval_expr_tone(expr, active_tone, env)
         if tone == NonMono {
+          let vctx = var_tone_desc(
+            active_tone,
+            find_non_discrete_expr_var(expr, active_tone),
+          )
           return Some(
-            (
-              "non-monotone `let \{target}` expression on same-stratum lattice variable",
-              expr.span(),
-            ),
+            ("non-monotone `let \{target}` on \{vctx} (NonMono)", expr.span()),
           )
         }
         active_tone.set(target, tone)
@@ -420,66 +535,63 @@ fn check_rule_monotonicity(
   for idx = 0; idx < rule.body.length(); idx = idx + 1 {
     match rule.body[idx] {
       PosAtom(atom) => {
-        for kp in atom.keys {
-          if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
-            return Some(
-              (
-                "lattice variable `\{vname}` escapes into key column of `\{atom.rel}`",
-                vsp,
-              ),
-            )
-          }
+        if first_non_discrete_pat(atom.keys, None, active_tone)
+          is Some((vname, vsp)) {
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " escapes into key column of `",
+            atom.rel,
+            vsp,
+          )
         }
         if atom.lat_val is Some(Var(vname, vsp)) &&
           is_non_discrete(active_tone, vname) &&
           active_lat_owner.get(vname) != Some(idx) {
-          return Some(
-            (
-              "non-discrete variable `\{vname}` matched in lattice column of `\{atom.rel}`",
-              vsp,
-            ),
+          return e006_var_err(
+            active_tone,
+            "non-discrete variable ",
+            vname,
+            " matched in lattice column of `",
+            atom.rel,
+            vsp,
           )
         }
       }
-      NegAtom(atom, _) => {
-        for kp in atom.keys {
-          if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
-            return Some(
-              (
-                "lattice variable `\{vname}` used inside negated atom `not \{atom.rel}`",
-                vsp,
-              ),
-            )
-          }
-        }
-        if atom.lat_val is Some(Var(vname, vsp)) &&
-          is_non_discrete(active_tone, vname) {
-          return Some(
-            (
-              "lattice variable `\{vname}` used inside negated atom `not \{atom.rel}`",
-              vsp,
-            ),
+      NegAtom(atom, _) =>
+        if first_non_discrete_pat(atom.keys, atom.lat_val, active_tone)
+          is Some((vname, vsp)) {
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " used inside negated atom `not ",
+            atom.rel,
+            vsp,
           )
         }
-      }
       AggBind(atom~, ..) => {
-        for kp in atom.keys {
-          if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
-            return Some(
-              (
-                "lattice variable `\{vname}` used as group-by key in `agg over \{atom.rel}`",
-                vsp,
-              ),
-            )
-          }
+        if first_non_discrete_pat(atom.keys, None, active_tone)
+          is Some((vname, vsp)) {
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " used as group-by key in `agg over ",
+            atom.rel,
+            vsp,
+          )
         }
         if atom.lat_val is Some(Var(vname, vsp)) &&
           is_non_discrete(active_tone, vname) {
-          return Some(
-            (
-              "lattice variable `\{vname}` used inside `agg over \{atom.rel}`",
-              vsp,
-            ),
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " used inside `agg over ",
+            atom.rel,
+            vsp,
           )
         }
       }
@@ -492,9 +604,13 @@ fn check_rule_monotonicity(
     if item is Filter(e) {
       let t = eval_expr_tone(e, active_tone, env)
       if t != Discrete && t != Mono(BoolOr) {
+        let vctx = var_tone_desc(
+          active_tone,
+          find_non_discrete_expr_var(e, active_tone),
+        )
         return Some(
           (
-            "non-monotone or anti-monotone filter on lattice variable in the same stratum",
+            "non-monotone filter on \{vctx} (tone \{val_tone_name(t)}, requires Discrete or Mono(BoolOr))",
             e.span(),
           ),
         )
@@ -505,11 +621,13 @@ fn check_rule_monotonicity(
   // Pass D: Head keys must be `Discrete`; Head lattice value must be `Discrete` or `Mono(head_lat)`
   for ke in rule.head.keys {
     if eval_expr_tone(ke, active_tone, env) != Discrete {
-      return Some(
-        (
-          "lattice variable escapes into key column of head `\{rule.head.rel}`",
-          ke.span(),
-        ),
+      return e006_var_err(
+        active_tone,
+        "lattice variable ",
+        find_non_discrete_expr_var(ke, active_tone),
+        " escapes into key column of head `",
+        rule.head.rel,
+        ke.span(),
       )
     }
   }
@@ -522,9 +640,13 @@ fn check_rule_monotonicity(
         NonMono => false
       }
       if !ok {
+        let vctx = var_tone_desc(
+          active_tone,
+          find_non_discrete_expr_var(ve, active_tone),
+        )
         return Some(
           (
-            "head value expression of `\{rule.head.rel}` is non-monotone or antitone wrt target lattice",
+            "head value of `\{rule.head.rel}` on \{vctx} has tone \{val_tone_name(t)}, incompatible with `\{lattice_kind_name(head_lat)}`",
             ve.span(),
           ),
         )
@@ -584,42 +706,6 @@ fn collect_expr_bind_deps(
 }
 
 ///|
-fn find_expr_var_for_dep(
-  expr : Expr,
-  dep_owner : Map[String, Int32],
-  want_u : Int32,
-) -> (String, Span)? {
-  match expr {
-    LitInt(_)
-    | LitFloat(_)
-    | LitBool(_)
-    | LitStr(_)
-    | LitTop(_)
-    | LitIntervalEmpty(_) => None
-    Var(vname, vsp) =>
-      if dep_owner.get(vname) == Some(want_u) {
-        Some((vname, vsp))
-      } else {
-        None
-      }
-    Unary(_, inner, _) => find_expr_var_for_dep(inner, dep_owner, want_u)
-    Binary(_, l, r, _) =>
-      match find_expr_var_for_dep(l, dep_owner, want_u) {
-        Some(res) => Some(res)
-        None => find_expr_var_for_dep(r, dep_owner, want_u)
-      }
-    LitSet(elems, _) | Call(_, elems, _) => {
-      for e in elems {
-        if find_expr_var_for_dep(e, dep_owner, want_u) is Some(res) {
-          return Some(res)
-        }
-      }
-      None
-    }
-  }
-}
-
-///|
 fn find_bind_dep_error_info(
   item : BodyItem,
   dep_owner : Map[String, Int32],
@@ -627,7 +713,7 @@ fn find_bind_dep_error_info(
 ) -> (String, Span, Bool) {
   match item {
     LetBind(expr~, ..) =>
-      match find_expr_var_for_dep(expr, dep_owner, want_u) {
+      match find_expr_var(expr, None, Some(dep_owner), want_u) {
         Some((vname, vsp)) => (vname, vsp, false)
         None => abort("unreachable")
       }
