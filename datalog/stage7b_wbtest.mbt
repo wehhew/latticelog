@@ -97,6 +97,8 @@ test "stage7b wb: Engine::fork zero physical aliasing across all backing pages a
   let p_str_slot_0 = parent.vt.str_slots[0]
   let p_str_len = parent.vt.strings.length()
   let p_proof_len = parent.proofs.len()
+  let p_proof_total_alloc = parent.proofs.total_allocated
+  let p_stratum0_bound = parent.strata[0].proof_alloc_bound
   let p_reach_rows = parent.query("Reach")
   let p_range_rows = parent.query("Range")
   let p_flags_rows = parent.query("Flags")
@@ -120,6 +122,8 @@ test "stage7b wb: Engine::fork zero physical aliasing across all backing pages a
   child.vt.arena_cells = 0
   child.idx_budget.used_entries = 0
   child.proofs.nodes.clear()
+  child.proofs.total_allocated = 999_999L
+  child.strata[0].proof_alloc_bound = 888_888
   child.custom_lattices.idx.clear()
   child.custom_lattices.ops.clear()
   child.custom_fns.idx.clear()
@@ -147,6 +151,8 @@ test "stage7b wb: Engine::fork zero physical aliasing across all backing pages a
   assert_eq(parent.vt.str_slots[0], p_str_slot_0)
   assert_eq(parent.vt.strings.length(), p_str_len)
   assert_eq(parent.proofs.len(), p_proof_len)
+  assert_eq(parent.proofs.total_allocated, p_proof_total_alloc)
+  assert_eq(parent.strata[0].proof_alloc_bound, p_stratum0_bound)
   assert_eq(parent.query("Reach"), p_reach_rows)
   assert_eq(parent.query("Range"), p_range_rows)
   assert_eq(parent.query("Flags"), p_flags_rows)
