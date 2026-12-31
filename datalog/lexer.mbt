@@ -31,6 +31,7 @@ priv enum TokenKind {
   ColonDash // :-
   Dot
   Eq // =
+  At // @
   // Operators
   EqEq // ==
   BangEq // !=
@@ -312,15 +313,23 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
                   esc_col,
                 )
               }
-              match hex_val(self.advance_ascii()) {
-                Some(d) => v = (v << 4) | d
-                None =>
+              let u = self.peek_u16()
+              match hex_val(u) {
+                Some(d) => {
+                  ignore(self.advance_ascii())
+                  v = (v << 4) | d
+                }
+                None => {
+                  if u != '"' && u != '\\' && u != '\n' && u != '\r' {
+                    self.advance_char()
+                  }
                   raise self.esc_err(
                     "invalid hex digit in \\uXXXX escape",
                     esc_pos,
                     esc_line,
                     esc_col,
                   )
+                }
               }
             }
             v
@@ -365,7 +374,9 @@ fn Lexer::lex_string(self : Lexer) -> Token raise DatalogError {
           }
         }
         _ => {
-          self.advance_char()
+          if e_u16 != '\n' && e_u16 != '\r' {
+            self.advance_char()
+          }
           raise self.esc_err(
             "unknown string escape sequence",
             esc_pos,
@@ -505,12 +516,45 @@ fn Lexer::lex_ident_or_kw(self : Lexer) -> Token {
 }
 
 ///|
-/// Tokenizes a full Datalog source string into a flat token array ending with `Eof`.
-fn tokenize(src : String) -> Array[Token] raise DatalogError {
+fn Lexer::recover_broken_string(self : Lexer) -> Bool {
+  while !self.eof() {
+    let u = self.peek_u16()
+    if u == '"' {
+      ignore(self.advance_ascii())
+      return true
+    }
+    if u == '\n' || u == '\r' {
+      return false
+    }
+    if u == '\\' {
+      ignore(self.advance_ascii())
+      if !self.eof() && self.peek_u16() != '\n' && self.peek_u16() != '\r' {
+        self.advance_char()
+      }
+    } else {
+      self.advance_char()
+    }
+  }
+  false
+}
+
+///|
+fn tokenize_impl(
+  src : String,
+  collect : Array[DatalogError]?,
+) -> Array[Token] raise DatalogError {
   let lex = new_lexer(src)
   let out : Array[Token] = []
+  let record_err = fn(err : DatalogError) -> Unit raise DatalogError {
+    match collect {
+      Some(errs) => errs.push(err)
+      None => raise err
+    }
+  }
   while true {
-    lex.skip_ws_and_comments()
+    try lex.skip_ws_and_comments() catch {
+      err => record_err(err)
+    }
     if lex.eof() {
       out.push({
         kind: Eof,
@@ -523,9 +567,30 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
     let start_col = lex.col
     let u = lex.peek_u16()
     if u == '"' {
-      out.push(lex.lex_string())
+      try out.push(lex.lex_string()) catch {
+        err => {
+          record_err(err)
+          if lex.line == start_line && lex.recover_broken_string() {
+            out.push({
+              kind: StrLit(""),
+              span: lex.span_from(start_pos, start_line, start_col),
+            })
+          }
+        }
+      }
     } else if is_digit(u) {
-      out.push(lex.lex_number())
+      try out.push(lex.lex_number()) catch {
+        err => {
+          record_err(err)
+          if lex.pos == start_pos && !lex.eof() {
+            lex.advance_char()
+          }
+          out.push({
+            kind: IntLit(0L),
+            span: lex.span_from(start_pos, start_line, start_col),
+          })
+        }
+      }
     } else if is_ident_start(u) {
       out.push(lex.lex_ident_or_kw())
     } else {
@@ -560,6 +625,7 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
             ':' => Some(Colon)
             '.' => Some(Dot)
             '=' => Some(Eq)
+            '@' => Some(At)
             '<' => Some(Lt)
             '>' => Some(Gt)
             '+' => Some(Plus)
@@ -580,38 +646,46 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
             }
             None =>
               if u == '~' {
-                raise DatalogError::make(
-                  Syntax,
-                  "operator `~` is not supported",
-                  span={
-                    offset: start_pos,
-                    length: 1,
-                    line: start_line,
-                    column: start_col,
-                  },
-                  source=src,
-                  hint="use `not Atom(...)` for stratified negation or `!expr` for boolean negation",
+                lex.advance_char()
+                record_err(
+                  DatalogError::make(
+                    Syntax,
+                    "operator `~` is not supported",
+                    span={
+                      offset: start_pos,
+                      length: 1,
+                      line: start_line,
+                      column: start_col,
+                    },
+                    source=src,
+                    hint="use `not Atom(...)` for stratified negation or `!expr` for boolean negation",
+                  ),
                 )
               } else if u == '?' {
-                raise DatalogError::make(
-                  Syntax,
-                  "nullable types (`T?`) are not supported",
-                  span={
-                    offset: start_pos,
-                    length: 1,
-                    line: start_line,
-                    column: start_col,
-                  },
-                  source=src,
-                  hint="relations hold non-null tuples; use a lifted lattice (`Flat<T>`, `Min<Int>`, etc.) for optional/absent values",
+                lex.advance_char()
+                record_err(
+                  DatalogError::make(
+                    Syntax,
+                    "nullable types (`T?`) are not supported",
+                    span={
+                      offset: start_pos,
+                      length: 1,
+                      line: start_line,
+                      column: start_col,
+                    },
+                    source=src,
+                    hint="relations hold non-null tuples; use a lifted lattice (`Flat<T>`, `Min<Int>`, etc.) for optional/absent values",
+                  ),
                 )
               } else {
                 lex.advance_char()
-                raise lex.esc_err(
-                  "unexpected character in Datalog source",
-                  start_pos,
-                  start_line,
-                  start_col,
+                record_err(
+                  lex.esc_err(
+                    "unexpected character in Datalog source",
+                    start_pos,
+                    start_line,
+                    start_col,
+                  ),
                 )
               }
           }
@@ -620,4 +694,29 @@ fn tokenize(src : String) -> Array[Token] raise DatalogError {
     }
   }
   out
+}
+
+///|
+/// Tokenizes a full Datalog source string into a flat token array ending with `Eof`.
+fn tokenize(src : String) -> Array[Token] raise DatalogError {
+  tokenize_impl(src, None)
+}
+
+///|
+/// Tokenizes a Datalog source string while collecting lexer errors instead of failing fast.
+fn tokenize_recovering(
+  src : String,
+  errs : Array[DatalogError],
+) -> Array[Token] {
+  tokenize_impl(src, Some(errs)) catch {
+    err => {
+      errs.push(err)
+      [
+        {
+          kind: Eof,
+          span: { offset: src.length(), length: 0, line: 1, column: 1, },
+        },
+      ]
+    }
+  }
 }

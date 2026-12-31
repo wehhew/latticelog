@@ -49,6 +49,32 @@ pub(all) struct PlanSummary {
 }
 
 ///|
+/// Declaration source span metadata for a declared `rel` or `lat`.
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct RelDeclSpan {
+  /// Declared relation or lattice name.
+  name : String
+  /// `true` for `lat` declarations, `false` for `rel` declarations.
+  is_lattice : Bool
+  /// Full declaration span (from `rel`/`lat` keyword through trailing `.`).
+  span : Span
+  /// Exact span of the relation/lattice identifier token.
+  name_span : Span
+}
+
+///|
+/// Multi-diagnostic static validation result returned by `validate_program_diagnostics`.
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct DiagnosticReport {
+  /// Static execution plan when `diagnostics` is empty; `None` if any error was found.
+  plan : PlanSummary?
+  /// Deterministically ordered syntax, type, stratification, and monotonicity diagnostics.
+  diagnostics : Array[DatalogError]
+  /// Declaration spans for every parsed `rel` and `lat` (retained even when rules fail).
+  decl_spans : Array[RelDeclSpan]
+}
+
+///|
 /// Internal static expression type distinguishing `Flat(T)` and `Custom(name)`
 /// without expanding the public `ColType` surface.
 #derive(Eq)
@@ -280,6 +306,7 @@ priv struct DepEdge {
   source : String
   is_e006 : Bool
   is_new : Bool
+  rule_idx : Int32
 }
 
 ///|

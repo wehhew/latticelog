@@ -303,6 +303,8 @@ fn load_and_inspect(
 
 Both `DatalogError` and `PlanSummary` derive `@json.ToJson`, so you can log them as structured JSON or return them straight from an HTTP API.
 
+For editor/LSP and batch CI validation that should report **all** independent syntax, type, stratification (`E003`), and monotonicity (`E006`) errors in a single pass—along with exact UTF-16 `RelDeclSpan` (`span` + `name_span`) locations for every `rel`/`lat` declaration—use `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)`. It returns a deterministically sorted `DiagnosticReport { plan, diagnostics, decl_spans }` (deriving `@json.ToJson`), retaining `decl_spans` even when downstream rules contain errors, while `validate_program` / `validate_program_with` remain fail-fast on the first error.
+
 ---
 
 ### Guide Navigation

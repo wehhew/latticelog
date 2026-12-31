@@ -1998,16 +1998,20 @@ fn compile_program(
     }
     let r_src = checked.rule_sources[r_idx]
     let rsp = rule.span
-    let rule_name = if rsp.offset >= 0 &&
-      rsp.length > 0 &&
-      rsp.offset + rsp.length <= r_src.length() {
-      let sub = r_src.clamped_view(
-        start=rsp.offset,
-        end=rsp.offset + rsp.length,
-      )
-      sub.to_owned()
-    } else {
-      head_sch.name
+    let rule_name = match rule.name {
+      Some(id) => id
+      None =>
+        if rsp.offset >= 0 &&
+          rsp.length > 0 &&
+          rsp.offset + rsp.length <= r_src.length() {
+          let sub = r_src.clamped_view(
+            start=rsp.offset,
+            end=rsp.offset + rsp.length,
+          )
+          sub.to_owned()
+        } else {
+          head_sch.name
+        }
     }
 
     // Helper: compile a single `PosAtom` step given currently bound vars

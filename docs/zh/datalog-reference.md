@@ -83,7 +83,7 @@ test "validate embedded policy rules" {
 }
 ```
 
-如果规则用到了自定义格或自定义函数，可直接使用 `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` 进行纯静态校验，无需提前构造运行期闭包。此外 `Value` 已实现 `Show`（支持 `val.to_string()` 与字符串插值）。
+如果规则用到了自定义格或自定义函数，可直接使用 `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` 进行纯静态校验，无需提前构造运行期闭包；面向 IDE/LSP 或 CI 需要单次扫描收集多条独立语法、类型、分层（`E003`）与单调性（`E006`）错误并获取 `rel`/`lat` 精确声明位置（`RelDeclSpan`）的场景，可调用 `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)`，返回可 JSON 序列化的 `DiagnosticReport { plan, diagnostics, decl_spans }`。此外 `Value` 已实现 `Show`（支持 `val.to_string()` 与字符串插值）。
 
 ---
 
@@ -96,6 +96,7 @@ test "validate embedded policy rules" {
 | 列类型（`ColType`） | `Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, `Any` | 没有 SQL 里的 `NULL`；查不到某个主键即代表格底值 `Bottom` |
 | 原始事实 | `Edge("a", "b", 4).` / `Dist("a", "b"; 4).` | 支持常量表达式（例如 `iv(0, 10)`、`set[1, 2]`） |
 | 推导规则 | `Head(...) :- Body1, Body2, ... .` | 必须满足范围受限（`E002`，结论里的变量必须在肯定条件中绑定）和分层规则（`E003`/`E006`） |
+| 规则注解 | `@rule("stable.id") Head(...) :- Body.` | 可选非空稳定规则 ID，原样输出到 `explain()` 溯源图 `RuleDerivation.rule_name`；未加注解的规则保持原有源码切片 |
 | 分层否定 | `not Blocked(x)` / `not Score(x; 99)` | “分层”指先等被否定表整张算完再做判断；`not Atom(...)` 专用于表记录否定，布尔值取反请用 `!expr` |
 | 无环 `let` 绑定 | `let next = d + w` | 多个 `let` 之间不能循环引用（构成无环图 DAG）；算出的普通离散变量可以直接和肯定条件（`PosAtom`）的列做等值匹配（`CheckLetEq`） |
 | 分层聚合 | `let n = agg count() over Edge(x, _)` | 支持 `count()`、`count_distinct(col)`、`sum(col)`、`min(col)`、`max(col)`、`collect_set(col)`。空分组时 `count`/`count_distinct`/`sum`/`collect_set` 分别绑定为 `0`/`0`/`0` 或 `0.0`/`set[]`，`min`/`max` 则跳过当前规则。`Int` 求和采用 128 位精确累加器防溢出；`Float` 求和严格按规范逻辑主键序从左到右累加；`collect_set` 受 `MAX_SET_DEPTH = 64` 与 `max_arena_cells` 预算保护 |
