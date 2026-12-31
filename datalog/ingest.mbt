@@ -336,20 +336,6 @@ pub fn Engine::load_program(
   // Phase 4: Infallible commit (all validations, joins, and budget checks already passed!)
   if topology_changed {
     let cp = new_compiled.unwrap()
-    // Capture per-relation stratum state before re-indexing strata
-    let old_rel_init = Array::make(old_rel_count, false)
-    let old_rel_recomp = Array::make(old_rel_count, false)
-    let old_rel_seen = Array::make(old_rel_count, 0)
-    match self.compiled {
-      Some(old_cp) =>
-        for rid = 0; rid < old_rel_count; rid = rid + 1 {
-          let os = old_cp.checked.rel_stratum[rid]
-          old_rel_init[rid] = self.strata[os].initialized
-          old_rel_recomp[rid] = self.strata[os].needs_recompute
-          old_rel_seen[rid] = self.strata[os].last_seen_epoch
-        }
-      None => ()
-    }
 
     // Release old secondary indexes across existing tables
     for rid = 0; rid < old_rel_count; rid = rid + 1 {
@@ -374,11 +360,30 @@ pub fn Engine::load_program(
           promoted_snaps.push((rid, rows))
         }
       }
+      let old_cleared = Array::make(self.strata.length(), -1)
       for rid = 0; rid < old_rel_count; rid = rid + 1 {
         if has_rule_head[rid] {
           let tbl = self.tables[rid]
           tbl.is_pure_edb = false
-          self.clear_table_release(rid)
+          let cleared = self.clear_table_release(rid)
+          if self.compiled is Some(old_cp) {
+            let os = old_cp.checked.rel_stratum[rid]
+            let prev = old_cleared[os]
+            old_cleared[os] = if prev < 0 {
+              cleared
+            } else {
+              sat_add_i32(prev, cleared)
+            }
+          }
+        }
+      }
+      if self.config.enable_provenance {
+        for os = 0; os < old_cleared.length(); os = os + 1 {
+          if old_cleared[os] >= 0 {
+            self.proofs.bump_dead_hint(
+              self.strata[os].proof_alloc_bound - old_cleared[os],
+            )
+          }
         }
       }
       for pair in promoted_snaps {
@@ -440,27 +445,19 @@ pub fn Engine::load_program(
           }
         }
       }
-      if rules_added {
-        if checked.strata_rules[s].length() > 0 {
-          next_strata[s].needs_recompute = true
-          next_strata[s].initialized = false
-          next_strata[s].last_seen_epoch = 0
-        } else {
-          // 0-rule pure-EDB stratum: carry forward any pending retract reseed!
-          let rid0 = checked.strata_rels[s][0]
-          if rid0 < old_rel_count {
-            next_strata[s].needs_recompute = old_rel_recomp[rid0]
-            next_strata[s].initialized = old_rel_init[rid0]
-            next_strata[s].last_seen_epoch = old_rel_seen[rid0]
-          }
-        }
+      if rules_added && checked.strata_rules[s].length() > 0 {
+        next_strata[s].needs_recompute = true
+        next_strata[s].initialized = false
+        next_strata[s].last_seen_epoch = 0
       } else {
-        // 0 new rules: preserve existing strata states cleanly
+        // 0-rule stratum (or 0 new rules): preserve existing stratum state & proof bound
         let rid0 = checked.strata_rels[s][0]
-        if rid0 < old_rel_count {
-          next_strata[s].needs_recompute = old_rel_recomp[rid0]
-          next_strata[s].initialized = old_rel_init[rid0]
-          next_strata[s].last_seen_epoch = old_rel_seen[rid0]
+        if rid0 < old_rel_count && self.compiled is Some(old_cp) {
+          let old_st = self.strata[old_cp.checked.rel_stratum[rid0]]
+          next_strata[s].needs_recompute = old_st.needs_recompute
+          next_strata[s].initialized = old_st.initialized
+          next_strata[s].last_seen_epoch = old_st.last_seen_epoch
+          next_strata[s].proof_alloc_bound = old_st.proof_alloc_bound
         }
       }
     }
@@ -497,7 +494,7 @@ pub fn Engine::load_program(
       }
       if tbl.edb is None ||
         (!self.strata[s].needs_recompute && !self.stratum_has_widen[s]) {
-        if self.insert_or_join_live_edb_row(rid, row, ep, prechecked=true) {
+        if self.insert_or_join_live_edb_row(rid, s, row, ep, prechecked=true) {
           edb_novel = true
         }
       }
@@ -657,6 +654,12 @@ pub fn Engine::add_fact(
         }
         tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
       }
+    }
+    if need_proofs > 0 && tbl.edb is Some(_) {
+      self.strata[s].proof_alloc_bound = sat_add_i32(
+        self.strata[s].proof_alloc_bound,
+        need_proofs,
+      )
     }
   }
   self.propagate_dirty_from_add(s)
@@ -937,7 +940,7 @@ fn FactBatchStager::commit(
     }
     if tbl.edb is None ||
       (!eng.strata[s].needs_recompute && !eng.stratum_has_widen[s]) {
-      if eng.insert_or_join_live_edb_row(rid, row, ep, prechecked=true) {
+      if eng.insert_or_join_live_edb_row(rid, s, row, ep, prechecked=true) {
         edb_novel = true
       }
     }
@@ -1011,7 +1014,7 @@ pub fn Engine::retract(
       tbl.remove_tid(tid, self.vt, self.idx_budget)
       self.total_facts -= 1
       if tbl.has_proofs {
-        self.proofs.dead_hint += 1
+        self.proofs.bump_dead_hint(1)
       }
       self.mark_recompute_closure(s)
       true
@@ -1056,7 +1059,7 @@ pub fn Engine::retract_key(
       tbl.remove_tid(tid, self.vt, self.idx_budget)
       self.total_facts -= 1
       if tbl.has_proofs {
-        self.proofs.dead_hint += 1
+        self.proofs.bump_dead_hint(1)
       }
       self.mark_recompute_closure(s)
       true

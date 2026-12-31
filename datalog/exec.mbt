@@ -952,13 +952,18 @@ fn Engine::clear_and_reseed_stratum(
   cp : CompiledProgram,
   s : Int32,
 ) -> Unit raise DatalogError {
+  let mut cleared_rows = 0
   for rid in cp.checked.strata_rels[s] {
     let tbl = self.tables[rid]
     if tbl.is_pure_edb && tbl.lat_kind is None {
       continue
     }
-    self.clear_table_release(rid)
+    cleared_rows = sat_add_i32(cleared_rows, self.clear_table_release(rid))
   }
+  if self.config.enable_provenance {
+    self.proofs.bump_dead_hint(self.strata[s].proof_alloc_bound - cleared_rows)
+  }
+  self.strata[s].proof_alloc_bound = 0
   let mut seeded_any = false
   let mut ep = 0
   for rid in cp.checked.strata_rels[s] {
@@ -972,7 +977,7 @@ fn Engine::clear_and_reseed_stratum(
         seeded_any = true
       }
       for row in edb.entries {
-        ignore(self.insert_or_join_live_edb_row(rid, row, ep))
+        ignore(self.insert_or_join_live_edb_row(rid, s, row, ep))
       }
     }
   }
@@ -1241,6 +1246,7 @@ fn Engine::run_stratum(
     }
   }
 
+  let stratum_alloc_before = self.proofs.total_allocated
   self.last_strata_evaluated += 1
   let is_rec = cp.checked.strata_recursive[s]
   let n_rels = self.tables.length()
@@ -1446,6 +1452,7 @@ fn Engine::run_stratum(
       }
     }
   }
+  self.credit_stratum_proofs(s, stratum_alloc_before)
   self.strata[s].initialized = true
   self.strata[s].last_seen_epoch = self.global_epoch
   (did_recompute, did_narrow_run)
@@ -1467,13 +1474,9 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
     Some(cp) => {
       self.pre_run_snap = self.vt.snapshot()
       self.aborted = true
-      let mut any_recomputed = false
       let mut any_narrowing_ran = false
       for s = 0; s < cp.checked.strata_rels.length(); s = s + 1 {
-        let (recomp, narrowed) = self.run_stratum(cp, s)
-        if recomp {
-          any_recomputed = true
-        }
+        let (_, narrowed) = self.run_stratum(cp, s)
         if narrowed {
           any_narrowing_ran = true
         }
@@ -1481,7 +1484,6 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
       if self.config.enable_provenance &&
         self.proofs.dead_hint > 0 &&
         (
-          any_recomputed ||
           any_narrowing_ran ||
           self.proofs.len() <= 4096 ||
           (

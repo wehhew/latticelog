@@ -383,3 +383,177 @@ test "BK2d_hub_prov_true" (b : @bench.T) {
   })
 }
 
+///|
+test "BK5b_explain_1node_in_50k_arena" (b : @bench.T) {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=true,
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+      max_proof_nodes=500_000,
+    ),
+  )
+  try {
+    eng.load_program("rel E(k: Int).\nrel Out(k: Int).\nOut(k) :- E(k).")
+    for i = 0; i < 25_000; i = i + 1 {
+      ignore(eng.add_fact("E", [Int(i.to_int64())]))
+    }
+    ignore(eng.run())
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(() => {
+    b.keep(eng.explain_json_str("Out", "[0]")) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK6a_set_union_redundant_merges" (b : @bench.T) {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=200_000,
+      max_arena_cells=4_000_000,
+    ),
+  )
+  try {
+    eng.load_program(
+      (
+        #|rel Base(k: Int, s: Set).
+        #|rel Sub(k: Int, s: Set).
+        #|lat Acc(k: Int; s: SetUnion).
+        #|Acc(k; s) :- Base(k, s).
+        #|Acc(k; s) :- Sub(k, s).
+      ),
+    )
+    let base_elems : Array[@latticelog.Value] = Array::makei(300, i => {
+      Int(i.to_int64())
+    })
+    ignore(eng.add_fact("Base", [Int(0L), Set(base_elems)]))
+    for i = 0; i < 2000; i = i + 1 {
+      let a = (i * 7) % 300
+      let b_el = (i * 13 + 1) % 300
+      ignore(
+        eng.add_fact("Sub", [
+          Int(0L),
+          Set([Int(a.to_int64()), Int(b_el.to_int64())]),
+        ]),
+      )
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(count=5U, () => {
+    eng.clear_derived()
+    b.keep(eng.run().total_facts()) catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+fn build_bk7_sbom_engine(prov : Bool) -> @latticelog.Engine {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      enable_provenance=prov,
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+      max_proof_nodes=500_000,
+    ),
+  )
+  try {
+    eng.load_program(
+      (
+        #|rel Dep(a: Int, b: Int).
+        #|rel Vuln(p: Int, cve: Int).
+        #|rel VexExempt(p: Int, cve: Int).
+        #|rel Reach(a: Int, b: Int).
+        #|rel Alert(p: Int, cve: Int).
+        #|Reach(a, b) :- Dep(a, b).
+        #|Reach(a, c) :- Dep(a, b), Reach(b, c).
+        #|Alert(p, c) :- Vuln(p, c), not VexExempt(p, c).
+        #|Alert(a, c) :- Reach(a, p), Vuln(p, c), not VexExempt(a, c).
+      ),
+    )
+    for i = 0; i < 3000; i = i + 1 {
+      if i % 10 != 9 && i + 1 < 3000 {
+        ignore(eng.add_fact("Dep", [Int(i.to_int64()), Int((i + 1).to_int64())]))
+      }
+      if i % 100 == 9 {
+        ignore(eng.add_fact("Vuln", [Int(i.to_int64()), Int((i / 100).to_int64())]))
+      }
+    }
+    ignore(eng.run())
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  eng
+}
+
+///|
+test "BK7a_sbom_vex_toggle_prov_false" (b : @bench.T) {
+  let eng = build_bk7_sbom_engine(false)
+  b.bench(count=5U, () => {
+    try {
+      ignore(eng.add_fact("VexExempt", [Int(0L), Int(0L)]))
+      ignore(eng.run())
+      ignore(eng.retract("VexExempt", [Int(0L), Int(0L)]))
+      b.keep(eng.run().total_facts())
+    } catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK7b_sbom_vex_toggle_prov_true" (b : @bench.T) {
+  let eng = build_bk7_sbom_engine(true)
+  b.bench(count=5U, () => {
+    try {
+      ignore(eng.add_fact("VexExempt", [Int(0L), Int(0L)]))
+      ignore(eng.run())
+      ignore(eng.retract("VexExempt", [Int(0L), Int(0L)]))
+      b.keep(eng.run().total_facts())
+    } catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}
+
+///|
+test "BK_edb_retract_knuth_r" (b : @bench.T) {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+    ),
+  )
+  try {
+    eng.load_program("lat Score(k: Int; v: Min<Int>).")
+    for i = 0; i < 5000; i = i + 1 {
+      ignore(eng.add_fact("Score", [Int(i.to_int64()), Int(10L)]))
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(count=5U, () => {
+    try {
+      let mut removed = 0
+      for i = 0; i < 200; i = i + 1 {
+        if eng.retract("Score", [Int(i.to_int64()), Int(10L)]) {
+          removed += 1
+        }
+      }
+      for i = 0; i < 200; i = i + 1 {
+        ignore(eng.add_fact("Score", [Int(i.to_int64()), Int(10L)]))
+      }
+      b.keep(removed)
+    } catch {
+      e => abort(e.format_diagnostic())
+    }
+  })
+}

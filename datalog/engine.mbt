@@ -10,6 +10,7 @@ priv struct StratumState {
   mut initialized : Bool
   mut needs_recompute : Bool
   mut last_seen_epoch : Int32
+  mut proof_alloc_bound : Int32
   agg_caches : Array[LazyGroupCache]
 }
 
@@ -19,6 +20,7 @@ fn new_stratum_state(agg_slot_count : Int32) -> StratumState {
     initialized: false,
     needs_recompute: false,
     last_seen_epoch: 0,
+    proof_alloc_bound: 0,
     agg_caches: Array::makei(agg_slot_count, _ => new_lazy_group_cache()),
   }
 }
@@ -29,6 +31,7 @@ fn StratumState::clone(self : StratumState) -> StratumState {
     initialized: self.initialized,
     needs_recompute: self.needs_recompute,
     last_seen_epoch: self.last_seen_epoch,
+    proof_alloc_bound: self.proof_alloc_bound,
     agg_caches: Array::makei(self.agg_caches.length(), i => {
       self.agg_caches[i].clone()
     }),
@@ -500,13 +503,35 @@ fn Engine::next_epoch(self : Engine) -> Int32 {
 }
 
 ///|
-/// Releases a table's rows/pages/indexes and accounts for invalidated proof roots.
-fn Engine::clear_table_release(self : Engine, rid : Int32) -> Unit {
+/// Releases a table's rows/pages/indexes, accounts for invalidated proof roots,
+/// and returns the count of cleared rows that owned proofs.
+fn Engine::clear_table_release(self : Engine, rid : Int32) -> Int32 {
   let tbl = self.tables[rid]
   let old_len = tbl.clear_release(self.vt, self.idx_budget)
   self.total_facts -= old_len
   if tbl.has_proofs && old_len > 0 {
-    self.proofs.dead_hint += old_len
+    self.proofs.bump_dead_hint(old_len)
+    old_len
+  } else {
+    0
+  }
+}
+
+///|
+fn Engine::credit_stratum_proofs(
+  self : Engine,
+  s : Int32,
+  alloc_before : Int64,
+) -> Unit {
+  if self.config.enable_provenance {
+    let delta = self.proofs.total_allocated - alloc_before
+    if delta > 0L {
+      self.strata[s].proof_alloc_bound = if delta >= 2_147_483_647L {
+        2_147_483_647
+      } else {
+        sat_add_i32(self.strata[s].proof_alloc_bound, delta.to_int())
+      }
+    }
   }
 }
 
@@ -594,7 +619,7 @@ fn Engine::alloc_join_proof_unchecked(
   contrib_id : Int32,
 ) -> Int32 {
   if merged == cand {
-    self.proofs.dead_hint += 1
+    self.proofs.bump_dead_hint(1)
     contrib_id
   } else {
     self.proofs.alloc_unchecked(
@@ -617,11 +642,11 @@ fn Engine::mark_staged_dead_proof(
   ri : Int32,
 ) -> Unit {
   st.proofs[ri] = -1
-  self.proofs.dead_hint += 1
+  self.proofs.bump_dead_hint(1)
 }
 
 ///|
-/// Inserts or lattice-joins a live EDB row into `self.tables[rid]`.
+/// Inserts or lattice-joins a live EDB row into `self.tables[rid]` in stratum `s`.
 /// When `prechecked == true` (`load_program` Phase 4 / `FactBatchStager::commit`),
 /// all budgets and proof slots were pre-validated so no `max_facts` re-check or
 /// proof compaction runs here. When `prechecked == false` (`clear_and_reseed_stratum`),
@@ -630,12 +655,15 @@ fn Engine::mark_staged_dead_proof(
 fn Engine::insert_or_join_live_edb_row(
   self : Engine,
   rid : Int32,
+  s : Int32,
   row : ArrayView[ValId],
   ep : Int32,
   prechecked~ : Bool = false,
 ) -> Bool raise DatalogError {
   let tbl = self.tables[rid]
   let klen = tbl.key_arity
+  let alloc_before = self.proofs.total_allocated
+  let mut novel_rel = false
   match tbl.lat_kind {
     None =>
       if tbl.pk_lookup_vals(row) < 0 {
@@ -652,9 +680,7 @@ fn Engine::insert_or_join_live_edb_row(
         }
         ignore(tbl.insert_new_row(row, ep, pid, self.vt, self.idx_budget))
         self.total_facts += 1
-        true
-      } else {
-        false
+        novel_rel = true
       }
     Some(lk) => {
       let existing_tid = tbl.pk_lookup_vals(row)
@@ -701,9 +727,12 @@ fn Engine::insert_or_join_live_edb_row(
           tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
         }
       }
-      false
     }
   }
+  if tbl.edb is Some(_) {
+    self.credit_stratum_proofs(s, alloc_before)
+  }
+  novel_rel
 }
 
 ///|
@@ -736,20 +765,22 @@ fn Engine::alloc_rule_derivation_unchecked(
     }
     arr
   }
-  let negations = if rule.neg_specs.length() == 0 {
+  let nneg = rule.neg_specs.length()
+  let negations = if nneg == 0 {
     empty_proof_ids
   } else {
-    FixedArray::makei(rule.neg_specs.length(), i => {
+    let narr = FixedArray::make(nneg, -1)
+    for i = 0; i < nneg; i = i + 1 {
       let ns = rule.neg_specs.unsafe_get(i)
       let ntbl = self.tables[ns.rel_id]
-      let key_pattern = FixedArray::makei(ns.key_pat_regs.length(), c => {
+      let klen_n = ns.key_pat_regs.length()
+      let key_pattern = FixedArray::make(klen_n, val_bottom)
+      for c = 0; c < klen_n; c = c + 1 {
         let r = ns.key_pat_regs.unsafe_get(c)
         if r >= 0 {
-          Some(regs.unsafe_get(r))
-        } else {
-          None
+          key_pattern.unsafe_set(c, regs.unsafe_get(r))
         }
-      })
+      }
       let val_pattern : ValId? = if ns.val_pat_reg >= 0 {
         Some(regs.unsafe_get(ns.val_pat_reg))
       } else {
@@ -774,17 +805,21 @@ fn Engine::alloc_rule_derivation_unchecked(
         }
       }
       let neg_ep = self.strata[ns.stratum].last_seen_epoch
-      self.proofs.alloc_unchecked(
-        NegatedAbsence(
-          rel_id=ns.rel_id,
-          key_pattern~,
-          val_pattern~,
-          stratum=ns.stratum,
-          epoch=neg_ep,
-          reason~,
+      narr.unsafe_set(
+        i,
+        self.proofs.alloc_unchecked(
+          NegatedAbsence(
+            rel_id=ns.rel_id,
+            key_pattern~,
+            val_pattern~,
+            stratum=ns.stratum,
+            epoch=neg_ep,
+            reason~,
+          ),
         ),
       )
-    })
+    }
+    narr
   }
   let aggregates = if rule.agg_specs.length() == 0 {
     empty_agg_proofs
@@ -1106,13 +1141,14 @@ pub fn Engine::clear_derived(self : Engine) -> Unit {
       tbl.delta_tids.clear()
       tbl.delta_epoch = -1
     } else {
-      self.clear_table_release(rid)
+      ignore(self.clear_table_release(rid))
     }
   }
   for st in self.strata {
     st.needs_recompute = true
     st.initialized = false
     st.last_seen_epoch = 0
+    st.proof_alloc_bound = 0
     for c in st.agg_caches {
       c.clear()
     }

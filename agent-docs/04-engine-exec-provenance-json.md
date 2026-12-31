@@ -44,7 +44,7 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 | `Narrowed` | Records descending narrowing refinement (`prior_id`, `rhs_id`, `prior_val`, `rhs_val`, `narrowed_val`, `step`). |
 | `NegatedAbsence` | Records stratified negation witness (`AbsentInStratum \| BottomValue \| ValueMismatch`). |
 
-`export_proof_dag_json` uses iterative stacks (Wasm32 stack-safe), flattens nested `LatticeJoin` chains for the same `(rel_id, key)` across BOTH `prev_id` and `contrib_id` spines, and re-indexes reachable nodes deterministically (`0 <= local_child < local_parent`) into `{ version: 1, root, nodes }`.
+`export_proof_dag_json` uses iterative stacks (Wasm32 stack-safe) and dual `SparseIntSet`s (`O(|SubDAG|)` time & memory instead of `O(|ProofArena|)`), flattens nested `LatticeJoin` chains for the same `(rel_id, key)` across BOTH `prev_id` and `contrib_id` spines, and re-indexes reachable nodes deterministically (`0 <= local_child < local_parent`) into `{ version: 1, root, nodes }`. `NegatedAbsence.key_pattern` stores an unboxed `FixedArray[ValId]` using `val_bottom` as the wildcard `_` sentinel.
 
 ## 3. Hard Invariants & Subtle Pitfalls
 
@@ -60,12 +60,13 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 
 ### `ProofArena`, `Engine::fork()`, JSON & ABI Invariants
 
-- **Reserve-before-read protocol (`provenance.mbt`, `engine.mbt`, `exec.mbt`, `narrow.mbt`)**:
-  - Callers MUST call `Engine::ensure_proof_capacity(need, extra_staged)` **before** reading any `Table.proofs` or `StagedTable.proofs` ID, then allocate with infallible `ProofArena::alloc_unchecked`.
-  - `compact_proof_arena` preserves topological order (`dst <= old`), remaps live `Table.proofs` and `extra_staged`, resets `dead_hint = 0`, and sets `next_gc_at = max(PROOF_GC_MIN_THRESHOLD, 2 * live_count)` (`PROOF_GC_MIN_THRESHOLD = 65_536`).
+- **Reserve-before-read & node-bounded GC (`provenance.mbt`, `engine.mbt`, `exec.mbt`, `ingest.mbt`, `narrow.mbt`)**:
+  - Callers MUST call `Engine::ensure_proof_capacity(need, extra_staged)` **before** reading any `Table.proofs` or `StagedTable.proofs` ID, then allocate with infallible `ProofArena::alloc_unchecked` (which bumps monotonic `ProofArena.total_allocated`).
+  - `run_stratum`, `clear_and_reseed_stratum`, and live EDB/program ingestion (`ingest.mbt`) track per-stratum `StratumState.proof_alloc_bound` and fold invalidated node upper bounds into saturating `ProofArena.dead_hint` on recomputation or rule-addition table clear (preserved across schema-only `load_program`, reset in `clear_derived()`/`reset()`, cloned in `Engine::fork()`). Post-run compaction triggers only for small arenas (`len <= 4096`), `any_narrowing_ran`, or `len >= next_gc_at && dead_hint > len / 2` (NOT unconditionally on `any_recomputed`).
+  - `compact_proof_arena` uses a single `remap` array, skips the untouched live prefix `[0 ..< first_dead)` (`dst <= old` and `child < parent` guarantee identity), remaps live `Table.proofs` and `extra_staged`, resets `dead_hint = 0`, and sets `next_gc_at = max(PROOF_GC_MIN_THRESHOLD, 2 * live_count)` (`PROOF_GC_MIN_THRESHOLD = 65_536`).
   - In `narrow.mbt`, all four non-update branches call `mark_staged_dead_proof` so dead `rhs` subgraphs never pin roots.
 - **`Engine::fork()` deep-clone scope (`engine.mbt`)**:
-  - Raises `EngineAborted` if `self.aborted`. Deep-clones `vt`, `idx_budget`, `custom_lattices`, `custom_fns`, `schemas` (and each `key_cols`), `name_to_id`, `rules_with_sources`, every `Table` (all `PagedU32`/`PagedI32` pages, `zone_maps`, `pk_slots`, `delta_tids`, `edb`, `indexes`), `strata` (and `agg_caches`), `stratum_has_widen`, and `proofs`; shares immutable `config` and `compiled`, value-copies the 7 scalar counters (`global_epoch`, `total_facts`, `next_json_node_id`, `last_iterations`, `last_widening`, `last_narrowing`, `last_strata_evaluated`), sets `aborted = false`, and captures a fresh `pre_run_snap = vt.snapshot()`.
+  - Raises `EngineAborted` if `self.aborted`. Deep-clones `vt`, `idx_budget`, `custom_lattices`, `custom_fns`, `schemas` (and each `key_cols`), `name_to_id`, `rules_with_sources`, every `Table` (all `PagedU32`/`PagedI32` pages, `zone_maps`, `pk_slots`, `delta_tids`, `edb`, `indexes`), `strata` (including `proof_alloc_bound` and `agg_caches`), `stratum_has_widen`, and `proofs` (including `total_allocated`); shares immutable `config` and `compiled`, value-copies the 7 scalar counters (`global_epoch`, `total_facts`, `next_json_node_id`, `last_iterations`, `last_widening`, `last_narrowing`, `last_strata_evaluated`), sets `aborted = false`, and captures a fresh `pre_run_snap = vt.snapshot()`.
 - **Strict RFC 8259 JSON, lone surrogates & `ShredExpr::Coalesce` (`json_codec.mbt`, `json_shred.mbt`)**:
   - String loaders (`load_json_str_*`, `explain_json_str`, `retract_key_json_str`) parse via `parse_json_strict` (`@json.parse(..., preserve_number_repr=true)`). `parse_rfc8259_exact_i64` decodes exact 64-bit integers beyond `±(2^53 - 1)`; pre-parsed `Number(d, repr=None)` outside `±(2^53 - 1)` raises `JsonPrecisionError` (`E014`).
   - `safe_json_string` / `sanitize_json_str` replaces unpaired UTF-16 surrogates with `U+FFFD` on export (zero-alloc fast path when clean).
