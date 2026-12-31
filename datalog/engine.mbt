@@ -1333,6 +1333,9 @@ pub fn Engine::register_lattice(
   ops : LatticeOps,
 ) -> Unit raise DatalogError {
   self.ensure_not_aborted()
+  if name.length() == 0 {
+    raise DatalogError::type_mismatch("custom lattice name must not be empty")
+  }
   if is_builtin_lattice_name(name) || self.custom_lattices.contains(name) {
     raise DatalogError::make(
       DuplicateDeclaration,
@@ -1352,6 +1355,9 @@ pub fn Engine::register_fn(
   f : (ArrayView[Value]) -> Value raise DatalogError,
 ) -> Unit raise DatalogError {
   self.ensure_not_aborted()
+  if name.length() == 0 {
+    raise DatalogError::type_mismatch("custom function name must not be empty")
+  }
   if arity < 0 {
     raise DatalogError::type_mismatch(
       "function `\{name}` arity must be non-negative",
@@ -1588,6 +1594,134 @@ fn Engine::col_names_for(self : Engine, rid : Int32) -> Array[String] {
     out.push(vn)
   }
   out
+}
+
+///|
+fn check_valid_value_col_type(
+  ty : ColType,
+  v : Value,
+  rel_name : String,
+) -> Unit raise DatalogError {
+  let ok = match ty {
+    Any => true
+    Int => v is Int(_)
+    Float => v is Float(_)
+    Bool => v is Bool(_)
+    Str => v is Str(_)
+    Set => v is Set(_)
+    Interval => v is IntervalEmpty || v is Interval(..)
+  }
+  if !ok {
+    raise DatalogError::type_mismatch(
+      "runtime column type mismatch in `\{rel_name}`",
+    )
+  }
+}
+
+///|
+fn Engine::lookup_live_key_tid(
+  self : Engine,
+  rel : String,
+  keys : ArrayView[Value],
+) -> (Int32, Int32) raise DatalogError {
+  self.ensure_not_aborted()
+  let rid = self.resolve_rel_id(rel)
+  let tbl = self.tables[rid]
+  if keys.length() != tbl.key_arity {
+    raise DatalogError::type_mismatch(
+      "key arity mismatch for `\{rel}`: expected \{tbl.key_arity}, got \{keys.length()}",
+    )
+  }
+  // 1. Validate finite floats / Set depth / budgets across ALL keys (zero ValTable mutation)
+  let ids_opt = self.lookup_values_readonly(keys)
+  // 2. Validate key column types even on miss (zero ValTable mutation)
+  let sch = self.schemas[rid]
+  for c = 0; c < sch.key_cols.length(); c = c + 1 {
+    check_valid_value_col_type(sch.key_cols[c].1, keys[c], rel)
+  }
+  match ids_opt {
+    None => (rid, -1)
+    Some(ids) => (rid, tbl.pk_lookup_vals(ids))
+  }
+}
+
+///|
+/// Returns the live row count of `rel` in `O(1)` time without sorting.
+pub fn Engine::count_rows(
+  self : Engine,
+  rel : String,
+) -> Int32 raise DatalogError {
+  self.ensure_not_aborted()
+  let rid = self.resolve_rel_id(rel)
+  self.tables[rid].len
+}
+
+///|
+/// Checks in `O(1)` time whether primary key `keys` currently exists in `rel`
+/// without sorting and with zero `ValTable` allocation.
+///
+/// For `lat` relations pass ONLY the key columns (before `;`); for 0-key
+/// relations pass `[]`.
+pub fn Engine::contains_key(
+  self : Engine,
+  rel : String,
+  keys : ArrayView[Value],
+) -> Bool raise DatalogError {
+  let (_, tid) = self.lookup_live_key_tid(rel, keys)
+  tid >= 0
+}
+
+///|
+/// Looks up a single live row in `rel` by primary key `keys` in `O(1)` time
+/// without sorting and with zero `ValTable` allocation.
+///
+/// Returns `Some(row)` (key columns followed by lattice value for `lat` relations)
+/// if present, or `None` if absent.
+pub fn Engine::query_key(
+  self : Engine,
+  rel : String,
+  keys : ArrayView[Value],
+) -> Array[Value]? raise DatalogError {
+  let (rid, tid) = self.lookup_live_key_tid(rel, keys)
+  if tid < 0 {
+    return None
+  }
+  let tbl = self.tables[rid]
+  let memo = SetSortMemo::new()
+  let budget = new_node_budget(self.vt.materialize_node_limit())
+  let row : Array[Value] = Array(capacity=tbl.cols.length())
+  for c = 0; c < tbl.cols.length(); c = c + 1 {
+    row.push(
+      self.vt.materialize_bounded_opt(
+        tbl.cols.unsafe_get(c).get(tid),
+        memo,
+        budget,
+      ),
+    )
+  }
+  Some(row)
+}
+
+///|
+/// Zero-copy `RowView` variant of `Engine::query_key` with `O(1)` lookup
+/// and zero `ValTable` allocation.
+///
+/// Returns an escape-safe `RowView` snapshot if `keys` is present, or `None` if absent.
+pub fn Engine::query_key_row(
+  self : Engine,
+  rel : String,
+  keys : ArrayView[Value],
+) -> RowView? raise DatalogError {
+  let (rid, tid) = self.lookup_live_key_tid(rel, keys)
+  if tid < 0 {
+    return None
+  }
+  let tbl = self.tables[rid]
+  Some({
+    vt: self.vt,
+    vals: tbl.snapshot_row(tid),
+    col_names: self.col_names_for(rid),
+  })
 }
 
 ///|

@@ -74,6 +74,44 @@ test "BK5a_50k_canonical_sort" (b : @bench.T) {
 }
 
 ///|
+test "BK5b_50k_point_lookup" (b : @bench.T) {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(
+      max_facts=200_000,
+      max_arena_cells=2_000_000,
+      max_index_entries=1_000_000,
+    ),
+  )
+  let mut probe_k = 0L
+  try {
+    eng.load_program("rel Big(k: Int, v: Int).")
+    let mut x = 123456789
+    for i = 0; i < 50_000; i = i + 1 {
+      x = x * 1103515245 + 12345
+      let k = (((x >> 1) & 0x7FFF_FFFF) % 1_000_000 + i).to_int64()
+      if i == 25_000 {
+        probe_k = k
+      }
+      ignore(eng.add_fact("Big", [Int(k), Int(i.to_int64())]))
+    }
+  } catch {
+    e => abort(e.format_diagnostic())
+  }
+  b.bench(() => {
+    let hit = eng.contains_key("Big", [Int(probe_k), Int(25_000L)]) catch {
+      e => abort(e.format_diagnostic())
+    }
+    let row = eng.query_key_row("Big", [Int(probe_k), Int(25_000L)]) catch {
+      e => abort(e.format_diagnostic())
+    }
+    let miss = eng.contains_key("Big", [Int(-999_999L), Int(-1L)]) catch {
+      e => abort(e.format_diagnostic())
+    }
+    b.keep((hit, row is Some(_), miss))
+  })
+}
+
+///|
 test "BK_iv_interval_arith_loop" (b : @bench.T) {
   let eng = @latticelog.Engine::new(
     config=@latticelog.EngineConfig::new(widen_delay=100, narrow_iterations=0),

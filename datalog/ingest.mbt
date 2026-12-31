@@ -685,6 +685,52 @@ pub fn Engine::add_fact(
 }
 
 ///|
+/// Atomically inserts a batch of EDB fact tuples into `rel`, returning the count
+/// of newly added EDB rows and consuming at most one epoch for the entire batch.
+///
+/// All-or-nothing on error: if any row fails arity/type validation, contains
+/// `NaN`/`±Infinity`, or trips a resource budget, `ValTable` rolls back cleanly
+/// with zero partial table/EDB mutations and without setting `aborted`.
+pub fn Engine::add_facts(
+  self : Engine,
+  rel : String,
+  rows : ArrayView[Array[Value]],
+) -> Int32 raise DatalogError {
+  self.ensure_not_aborted()
+  let rid = self.resolve_rel_id(rel)
+  if rows.length() == 0 {
+    return 0
+  }
+  let sch = self.schemas[rid]
+  let tbl = self.tables[rid]
+  let expected_len = tbl.cols.length()
+  let snap = self.vt.snapshot()
+  errdefer self.vt.rollback_to(snap)
+  let stager = new_fact_batch_stager(self.tables.length())
+  for ri = 0; ri < rows.length(); ri = ri + 1 {
+    let tuple = rows[ri]
+    if tuple.length() != expected_len {
+      raise DatalogError::type_mismatch(
+        "arity mismatch for `\{rel}` at row \{ri}: expected \{expected_len}, got \{tuple.length()}",
+      )
+    }
+    let row : Array[ValId] = Array(capacity=expected_len)
+    for c = 0; c < sch.key_cols.length(); c = c + 1 {
+      let vid = self.vt.intern_value(tuple[c])
+      check_valid_col_type(sch.key_cols[c].1, vid, rel)
+      row.push(vid)
+    }
+    if sch.lattice is Some((_, lk)) {
+      let vid = self.vt.intern_value(tuple[tbl.key_arity])
+      check_valid_lattice_type(lk, vid, rel)
+      row.push(vid)
+    }
+    stager.stage_row(self, rid, row, true)
+  }
+  stager.commit(self)
+}
+
+///|
 /// Single-pass atomic staging accumulator shared by `load_json_rows`, `load_json_doc`, and `load_json_shred`.
 ///
 /// Deduplicates candidate EDB rows once (skipping rows already present in EDB),

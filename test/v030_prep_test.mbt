@@ -816,3 +816,111 @@ test "v0.3.0 prep (#96): public max_join_steps, join_steps telemetry, resource_l
   assert_true(forked.query("Tagged").contains([Str("ok2"), Str("world_v1")]))
   assert_false(live.query("Tagged").contains([Str("ok2"), Str("world_v1")]))
 }
+
+///|
+test "issue97 public API: O(1) point lookups, atomic add_facts, needs_run, RowView & empty-name E004" {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+
+  // C1: empty-name E004 parity with validate_program_with
+  let bad_lat : Result[Unit, @latticelog.DatalogError] = try
+    Ok(eng.register_lattice("", @latticelog.LatticeOps::new(join=(a, _b) => a)))
+  catch {
+    e => Err(e)
+  }
+  assert_eq(bad_lat.unwrap_err().code(), "E004")
+
+  let bad_fn : Result[Unit, @latticelog.DatalogError] = try
+    Ok(eng.register_fn("", 1, _args => Int(0L)))
+  catch {
+    e => Err(e)
+  }
+  assert_eq(bad_fn.unwrap_err().code(), "E004")
+
+  eng.register_lattice(
+    "KeepFirst",
+    @latticelog.LatticeOps::new(join=(a, _b) => a),
+  )
+  assert_false(eng.needs_run())
+
+  eng.load_program(
+    (
+      #|rel Edge(u: Str, v: Str).
+      #|rel Reach(u: Str, v: Str).
+      #|lat Tags(k: Str; s: SetUnion).
+      #|lat Win(k: Str; r: Interval).
+      #|lat Blob(k: Str; b: KeepFirst).
+      #|Reach(u, v) :- Edge(u, v).
+      #|Reach(u, w) :- Reach(u, v), Edge(v, w).
+      #|Win(k; iv_add(iv_meet(r, iv_le(5)), iv(1, 1))) :- Win(k; r).
+    ),
+  )
+  assert_true(eng.needs_run())
+
+  // Atomic batch add_facts + rollback on bad row
+  let added = eng.add_facts("Edge", [
+    [Str("a"), Str("b")],
+    [Str("b"), Str("c")],
+    [Str("a"), Str("b")],
+  ])
+  assert_eq(added, 2)
+  assert_eq(eng.count_rows("Edge"), 2)
+
+  let cells_before = eng.stats().arena_cells()
+  let bad_batch : Result[Int32, @latticelog.DatalogError] = try
+    Ok(
+      eng.add_facts("Edge", [
+        [Str("c"), Str("d")],
+        [Str("bad_type"), Int(1L)],
+      ]),
+    )
+  catch {
+    e => Err(e)
+  }
+  assert_eq(bad_batch.unwrap_err().code(), "E004")
+  assert_eq(eng.count_rows("Edge"), 2)
+  assert_eq(eng.stats().arena_cells(), cells_before)
+  assert_false(eng.is_aborted())
+
+  ignore(eng.add_fact("Tags", [Str("k1"), Set([Str("y"), Str("x")])]))
+  ignore(eng.add_fact("Blob", [Str("b1"), Custom(tag=42, payload=b"\xAB\xCD")]))
+  ignore(eng.run())
+  assert_false(eng.needs_run())
+  assert_eq(eng.count_rows("Reach"), 3)
+
+  // Zero-alloc point lookup verification via public Engine::stats()
+  let st0 = eng.stats()
+  assert_true(eng.contains_key("Reach", [Str("a"), Str("c")]))
+  assert_false(eng.contains_key("Reach", [Str("never_seen_u"), Str("never_seen_v")]))
+  assert_eq(
+    eng.query_key("Tags", [Str("k1")]),
+    Some([Str("k1"), Set([Str("x"), Str("y")])]),
+  )
+  assert_eq(eng.query_key("Tags", [Str("never_seen_tag_key")]), None)
+  assert_true(eng.query_key_row("Reach", [Str("never_seen_1"), Str("never_seen_2")]) is None)
+  let st1 = eng.stats()
+  assert_eq(st1.arena_cells(), st0.arena_cells())
+  assert_eq(st1.string_bytes(), st0.string_bytes())
+
+  // C3: widenable recursive Interval staged visibility + needs_run()
+  assert_true(eng.add_fact("Win", [Str("w1"), Interval(lo=Some(0L), hi=Some(0L))]))
+  assert_false(eng.contains_key("Win", [Str("w1")]))
+  assert_true(eng.needs_run())
+  ignore(eng.run())
+  assert_false(eng.needs_run())
+  let rv_win = eng.query_key_row("Win", [Str("w1")]).unwrap()
+  assert_eq(rv_win.col_name(0), Some("k"))
+  assert_eq(rv_win.col_name(1), Some("r"))
+  assert_eq(rv_win.col_name(2), None)
+  assert_eq(rv_win.col_names(), ["k", "r"])
+  assert_true(rv_win.get_interval(1) is Some(_))
+
+  let rv_tags = eng.query_key_row("Tags", [Str("k1")]).unwrap()
+  assert_eq(rv_tags.get_set(1), [Str("x"), Str("y")])
+  assert_eq(rv_tags.to_values(), [Str("k1"), Set([Str("x"), Str("y")])])
+
+  let rv_blob = eng.query_key_row("Blob", [Str("b1")]).unwrap()
+  assert_eq(rv_blob.get_custom(1), (42, b"\xAB\xCD"))
+}
+

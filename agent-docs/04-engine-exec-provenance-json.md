@@ -8,10 +8,10 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 | :--- | :---: | :--- |
 | `datalog/json_codec.mbt` | 3 | `JsonIntEncoding`, `ShredStep`, `ShredExpr`, `ShredRule`, `ShredSpec`, `parse_json_strict`, `parse_rfc8259_exact_i64`, `safe_json_string`, canonical JSON encoders & row/key decoders. |
 | `datalog/provenance.mbt` | 7 | `ProofNode` (6 variants), `NegReason`, `AggProofSummary`, `ProofArena`, `compact_proof_arena` (Mark-and-Compact GC), iterative `export_proof_dag_json`. |
-| `datalog/engine.mbt` | 8 | `StratumState`, `StagedTable`, `EvalCtx`, `Engine` container, `Engine::new`, `fork()`, `register_lattice`, `register_fn`, `compact_values()`, `ensure_epoch_headroom()`, `renormalize_epochs()`, `clear_derived()`, `reset()`, `query*`, `explain()`, `ensure_proof_capacity`. |
-| `datalog/ingest.mbt` | 9 | Atomic `Engine::load_program`, `add_fact`, `FactBatchStager::commit`, `retract`, `retract_key`. |
+| `datalog/engine.mbt` | 8 | `StratumState`, `StagedTable`, `EvalCtx`, `Engine` container, `Engine::new`, `fork()`, `register_lattice`, `register_fn`, `compact_values()`, `ensure_epoch_headroom()`, `renormalize_epochs()`, `clear_derived()`, `reset()`, `count_rows`, `contains_key`, `query_key*`, `query*`, `explain()`, `ensure_proof_capacity`. |
+| `datalog/ingest.mbt` | 9 | Atomic `Engine::load_program`, `add_fact`, `add_facts`, `FactBatchStager::commit`, `retract`, `retract_key`. |
 | `datalog/narrow.mbt` | 9 | Isolated full-$T_P$ descending narrowing helpers: `Engine::seed_narrow_rhs`, `Engine::commit_narrow_step`. |
-| `datalog/exec.mbt` | 9 | `emit_head`, `stage_merge`, `exec_ops`, `commit_staged_round`, `run_stratum`, `Engine::run`. |
+| `datalog/exec.mbt` | 9 | `emit_head`, `stage_merge`, `exec_ops`, `commit_staged_round`, `run_stratum`, `Engine::needs_run`, `Engine::run`. |
 | `datalog/json_shred.mbt` | 10 | `ShredEvalResult` (`Found \| BranchMiss \| SkipRule`), iterative `validate_shred_spec`, iterative stack `Engine::load_json_shred` & `load_json_str_shred`. |
 | `datalog/json_rows.mbt` | 10 | `load_json_rows`, `load_json_str_rows`, `query_json`, `query_typed`, 4-table `load_json_doc`/`load_json_str_doc`, read-only `explain_json[_str]`, `retract_key_json[_str]`. |
 | `datalog/lib.mbt` | 11 | Public `version()`, `validate_program()`, `validate_program_with()`. |
@@ -25,7 +25,7 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 - **Round 1**: `old_win = (0, seen]`, `delta_win = (seen, frozen_limit]`, `total_win = (0, frozen_limit]`. Already-initialized strata with zero active branches skip in O(1).
 - **Round 2+ (recursive SCCs)**: `delta_win = (prev_delta_ep - 1, prev_delta_ep]` with `use_delta_tids = true`, skipping branches where `drive_in_stratum == false`.
 - **Round barrier**: all derivations funnel through `emit_head` -> `stage_merge` into `StagedTable`s, committed atomically via `commit_staged_round`.
-- **Widenable strata (`stratum_has_widen`)**: any `add_fact` or JSON ingestion touching a widenable recursive stratum marks that stratum and its downstream closure (`mark_recompute_closure`) for full `clear_and_reseed_stratum` recomputation so incremental runs match batch runs.
+- **Widenable strata (`stratum_has_widen`)**: any `add_fact`, `add_facts`, or JSON ingestion touching a widenable recursive stratum marks that stratum and its downstream closure (`mark_recompute_closure`) for full `clear_and_reseed_stratum` recomputation so incremental runs match batch runs (`needs_run()` returns `true` while staged).
 
 ### Bounded Descending Narrowing (`narrow.mbt`, `exec.mbt`)
 
@@ -52,10 +52,10 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 
 | State | Permitted Entrypoints | Blocked With `EngineAborted` (`E018`) |
 | :--- | :--- | :--- |
-| `aborted == true` | `is_aborted`, `stats`, `explain_plan`, `retract`, `retract_key`, `retract_key_json`, `retract_key_json_str`, `clear_derived`, `reset` | `run`, `query`, `query_rows`, `query_typed_rows`, `query_json`, `query_typed`, `explain`, `explain_json*`, `fork`, `compact_values`, `load_program`, `add_fact`, `load_json_*`, `register_*` |
+| `aborted == true` | `is_aborted`, `needs_run`, `stats`, `explain_plan`, `retract`, `retract_key`, `retract_key_json`, `retract_key_json_str`, `clear_derived`, `reset` | `run`, `count_rows`, `contains_key`, `query_key`, `query_key_row`, `query`, `query_rows`, `query_typed_rows`, `query_json`, `query_typed`, `explain`, `explain_json*`, `fork`, `compact_values`, `load_program`, `add_fact`, `add_facts`, `load_json_*`, `register_*` |
 
 `ValTable::rollback_to` is invoked in two strictly scoped patterns:
-1. **Transactional load `errdefer` rollback** (0 rows/schemas mutated; `aborted` stays `false`): `load_program` (`ingest.mbt`), `add_fact` (`ingest.mbt`), `load_json_rows` (`json_rows.mbt`), `load_json_doc` (`json_rows.mbt`), `load_json_shred` (`json_shred.mbt`).
+1. **Transactional load `errdefer` rollback** (0 rows/schemas mutated; `aborted` stays `false`): `load_program` (`ingest.mbt`), `add_fact` / `add_facts` (`ingest.mbt`), `load_json_rows` (`json_rows.mbt`), `load_json_doc` (`json_rows.mbt`), `load_json_shred` (`json_shred.mbt`).
 2. **Aborted-run recovery**: `Engine::clear_derived()` (`engine.mbt`) calls `compact_proofs(None)` FIRST (discarding derived proofs), then calls `self.vt.rollback_to(self.pre_run_snap)` ONLY when `self.aborted == true`. Normal `clear_derived()` keeps `ValTable` monotonic so escaped `RowView` snapshots stay valid; callers reclaim monotonic `ValTable` pools explicitly via `Engine::compact_values()`.
 
 ### `ProofArena`, `Engine::fork()`, JSON & ABI Invariants
