@@ -142,10 +142,20 @@ jobs:
           moon -C tools/ci_audit check --deny-warn
           moon -C tools/ci_audit test --target js
 
-      - name: Build tools/ci_audit JS ESM & run repository self-audit
+      - name: Fetch official OASIS SARIF 2.1.0 JSON Schema (SHA-256 verified) & install jsonschema
+        run: |
+          SCHEMA_PATH="${RUNNER_TEMP}/sarif-schema-2.1.0.json"
+          SCHEMA_SHA256="c3b4bb2d6093897483348925aaa73af03b3e3f4bd4ca38cef26dcb4212a2682e"
+          curl -fsSL "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/a560296ca8c921f3bdb8d4a8db57ab83dae968a7/sarif-2.1/schema/sarif-schema-2.1.0.json" -o "${SCHEMA_PATH}"
+          echo "${SCHEMA_SHA256}  ${SCHEMA_PATH}" | sha256sum -c -
+          python -m pip install --quiet jsonschema
+          echo "LATTICELOG_SARIF_SCHEMA_PATH=${SCHEMA_PATH}" >> "${GITHUB_ENV}"
+          echo "LATTICELOG_REQUIRE_SARIF_SCHEMA=1" >> "${GITHUB_ENV}"
+
+      - name: Build tools/ci_audit JS ESM & run repository self-audit (+ SARIF 2.1.0)
         run: |
           moon -C tools/ci_audit build --target js
-          python scripts/ci_self_audit.py
+          python scripts/ci_self_audit.py --sarif "${RUNNER_TEMP}/ci-self-audit.sarif"
           python -m unittest tests/test_ci_self_audit.py -v
 
   souffle-diff:
@@ -292,8 +302,17 @@ jobs:
           mkdir -p "${TOOLS_DIR}"
           npm --prefix "${TOOLS_DIR}" install --no-audit --no-fund --no-save \
             esbuild@0.28.2 typescript@5.9.3 publint@0.3.25 @arethetypeswrong/cli@0.18.6 \
-            vite@8.4.6 webpack@5.114.4 webpack-cli@8.0.0
+            vite@8.4.6 webpack@5.114.4 webpack-cli@8.0.0 ajv@8.21.0 ajv-formats@3.0.1
           echo "LATTICELOG_NPM_TOOLS_DIR=${TOOLS_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Fetch official OASIS SARIF 2.1.0 JSON Schema (SHA-256 verified)
+        run: |
+          SCHEMA_PATH="${RUNNER_TEMP}/sarif-schema-2.1.0.json"
+          SCHEMA_SHA256="c3b4bb2d6093897483348925aaa73af03b3e3f4bd4ca38cef26dcb4212a2682e"
+          curl -fsSL "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/a560296ca8c921f3bdb8d4a8db57ab83dae968a7/sarif-2.1/schema/sarif-schema-2.1.0.json" -o "${SCHEMA_PATH}"
+          echo "${SCHEMA_SHA256}  ${SCHEMA_PATH}" | sha256sum -c -
+          echo "LATTICELOG_SARIF_SCHEMA_PATH=${SCHEMA_PATH}" >> "${GITHUB_ENV}"
+          echo "LATTICELOG_REQUIRE_SARIF_SCHEMA=1" >> "${GITHUB_ENV}"
 
       - name: Set up Python
         uses: actions/setup-python@v5

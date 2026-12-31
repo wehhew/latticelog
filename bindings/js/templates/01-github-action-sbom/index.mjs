@@ -6,6 +6,7 @@ import {
   shredStep,
 } from "../../dist/index.js";
 import { formatProofTree, summarizeProofDag } from "../../dist/proof.js";
+import { buildSarifReport, normalizeArtifactUri } from "../../dist/sarif.js";
 
 /**
  * Production SBOM Policy Gate DSL.
@@ -519,4 +520,296 @@ export function renderGitHubStepSummary(report, whatIf) {
     );
   }
   return lines.join("\n");
+}
+
+function findJsonKeyLine(rawText, key) {
+  if (typeof rawText !== "string" || rawText.length === 0) return undefined;
+  const needle = JSON.stringify(key);
+  const idx = rawText.indexOf(needle);
+  if (idx === -1) return undefined;
+  return rawText.slice(0, idx).split("\n").length;
+}
+
+/**
+ * Builds a per-package artifact location map from an npm `package-lock.json`
+ * (v2/v3), resolving workspace `link: true` entries to their real package manifests
+ * (e.g. `package.json`, `packages/shared/package.json`, `node_modules/<pkg>/package.json`)
+ * and capturing optional 1-based line numbers when `rawLockfileText` is provided.
+ */
+export function extractNpmLockfileLocations(
+  lockJson,
+  { manifestUri = "package-lock.json", rawLockfileText } = {},
+) {
+  const packages = lockJson?.packages ?? {};
+  const map = new Map();
+  for (const [pkgPath, rawEntry] of Object.entries(packages)) {
+    if (!rawEntry || typeof rawEntry !== "object") continue;
+    let targetPath = pkgPath;
+    let entry = rawEntry;
+    if (rawEntry.link === true && typeof rawEntry.resolved === "string" && packages[rawEntry.resolved]) {
+      targetPath = rawEntry.resolved;
+      entry = packages[rawEntry.resolved];
+    }
+    const pkgId = packageIdFromEntry(targetPath, entry);
+    if (map.has(pkgId)) continue;
+    const pkgManifestUri = targetPath === "" ? "package.json" : `${targetPath}/package.json`;
+    const line = rawLockfileText ? findJsonKeyLine(rawLockfileText, targetPath) : undefined;
+    map.set(pkgId, {
+      uri: rawLockfileText && line !== undefined ? manifestUri : pkgManifestUri,
+      ...(line !== undefined ? { startLine: line } : { startLine: 1 }),
+      logicalName: pkgId,
+    });
+  }
+  return map;
+}
+
+/**
+ * Builds a per-component artifact location map from a CycloneDX 1.4/1.5 BOM,
+ * capturing exact line numbers inside the BOM JSON when `rawBomText` is provided.
+ */
+export function extractCycloneDxLocations(
+  bomJson,
+  { manifestUri = "sbom.cdx.json", rawBomText } = {},
+) {
+  const map = new Map();
+  const rootComp = bomJson?.metadata?.component;
+  const comps = [
+    ...(rootComp ? [rootComp] : []),
+    ...(Array.isArray(bomJson?.components) ? bomJson.components : []),
+  ];
+  for (const comp of comps) {
+    if (!comp || typeof comp !== "object") continue;
+    const id = comp["bom-ref"] || comp.purl || comp.name;
+    if (!id || map.has(id)) continue;
+    const line = rawBomText ? findJsonKeyLine(rawBomText, String(id)) : undefined;
+    map.set(String(id), {
+      uri: manifestUri,
+      ...(line !== undefined ? { startLine: line } : { startLine: 1 }),
+      logicalName: String(id),
+    });
+  }
+  return map;
+}
+
+function severityToSarifLevel(sev) {
+  const s = String(sev ?? "").toLowerCase();
+  if (s === "critical" || s === "high" || s === "error") return "error";
+  if (s === "medium" || s === "moderate" || s === "warn" || s === "warning") {
+    return "warning";
+  }
+  return "note";
+}
+
+/**
+ * Builds an OASIS SARIF 2.1.0 report from `collectSbomReport(engine)` via
+ * `@latticelog/core/sarif`, resolving every Proof DAG hop along the transitive
+ * dependency chain to its package's own manifest URI/line.
+ */
+export function buildSbomSarifReport(
+  report,
+  {
+    manifestUri = "package-lock.json",
+    pkgLocations = new Map(),
+    maxHops = 32,
+    maxFlows = 4,
+    includeRawProofDag = false,
+  } = {},
+) {
+  const fallbackUri = normalizeArtifactUri(manifestUri, "package-lock.json");
+
+  const lookupPkg = (pkgId) => {
+    const loc = pkgLocations.get(pkgId);
+    if (loc) return loc;
+    return { uri: fallbackUri, startLine: 1, logicalName: String(pkgId) };
+  };
+
+  const resolveSbomNode = (node) => {
+    if (node.type === "EdbFact") {
+      if (node.rel === "RootPkg" || node.rel === "CdxMetaRoot") {
+        const pkg = String(node.key[0]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `Root package ${pkg}`,
+          logicalLocations: [{ name: pkg, fullyQualifiedName: pkg, kind: "module" }],
+          kinds: ["acquire"],
+          importance: "essential",
+        };
+      }
+      if (node.rel === "Dep") {
+        const parent = String(node.key[0]);
+        const child = String(node.key[1]);
+        const loc = lookupPkg(child);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `Depends on ${child} (from ${parent})`,
+          logicalLocations: [{ name: child, fullyQualifiedName: child, kind: "module" }],
+          kinds: ["call"],
+        };
+      }
+      if (node.rel === "Advisory") {
+        const pkg = String(node.key[0]);
+        const cve = String(node.key[1]);
+        const sev = String(node.key[2]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `OSV advisory ${cve} (${sev}) affects ${pkg}`,
+          logicalLocations: [{ name: pkg, fullyQualifiedName: pkg, kind: "module" }],
+          kinds: ["danger"],
+        };
+      }
+      if (node.rel === "BranchReq") {
+        const pkg = String(node.key[0]);
+        const spdx = String(node.key[2]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `Package ${pkg} requires license ${spdx}`,
+          logicalLocations: [{ name: pkg, fullyQualifiedName: pkg, kind: "module" }],
+          kinds: ["acquire"],
+        };
+      }
+      return null;
+    }
+
+    if (node.type === "NegatedAbsence") {
+      if (node.rel === "VexExempt") {
+        const pkg = String(node.key_pattern[0]);
+        const cve = String(node.key_pattern[1]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `No VEX exemption for ${cve} on ${pkg}`,
+          kinds: ["branch", "false"],
+        };
+      }
+      if (node.rel === "PkgHasCleanBranch") {
+        const pkg = String(node.key_pattern[0]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `Package ${pkg} has no allowed SPDX OR-branch`,
+          kinds: ["branch", "false"],
+        };
+      }
+      return null;
+    }
+
+    if (node.type === "RuleDerivation") {
+      if (node.head.rel === "VulnFinding") {
+        const pkg = String(node.head.key[0]);
+        const cve = String(node.head.key[1]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `Reachable vulnerability ${cve} on ${pkg} (${node.head.key[3]} hop(s))`,
+          logicalLocations: [{ name: pkg, fullyQualifiedName: pkg, kind: "module" }],
+          kinds: ["danger"],
+          importance: "essential",
+        };
+      }
+      if (node.head.rel === "LicenseFinding") {
+        const pkg = String(node.head.key[0]);
+        const spdx = String(node.head.key[1]);
+        const loc = lookupPkg(pkg);
+        return {
+          uri: loc.uri,
+          startLine: loc.startLine,
+          message: `Disallowed license ${spdx} on ${pkg} (${node.head.key[2]} hop(s))`,
+          logicalLocations: [{ name: pkg, fullyQualifiedName: pkg, kind: "module" }],
+          kinds: ["caution"],
+          importance: "essential",
+        };
+      }
+      // Skip intermediate Depth/Reachable bookkeeping derivations (Dep hops already capture each edge)
+      return null;
+    }
+    return null;
+  };
+
+  const findings = [];
+  for (const v of report.vulns) {
+    const loc = lookupPkg(v.pkg);
+    findings.push({
+      ruleId: "LL-SBOM-VULN",
+      level: severityToSarifLevel(v.severity),
+      message: `${v.cve} (${v.severity}) reaches ${v.pkg} in ${v.hops} hop(s).`,
+      location: {
+        uri: loc.uri,
+        startLine: loc.startLine,
+        logicalLocations: [{ name: v.pkg, fullyQualifiedName: v.pkg, kind: "module" }],
+      },
+      fingerprintKey: ["LL-SBOM-VULN", v.pkg, v.cve],
+      proofDag: v.proof,
+      resolveNodeLocation: resolveSbomNode,
+      properties: {
+        package: v.pkg,
+        cve: v.cve,
+        severity: v.severity,
+        hops: v.hops,
+      },
+    });
+  }
+
+  for (const l of report.licenses) {
+    const loc = lookupPkg(l.pkg);
+    findings.push({
+      ruleId: "LL-SBOM-LICENSE",
+      level: "error",
+      message: `Package ${l.pkg} carries banned SPDX license ${l.spdx} (${l.hops} hop(s), no clean OR-branch).`,
+      location: {
+        uri: loc.uri,
+        startLine: loc.startLine,
+        logicalLocations: [{ name: l.pkg, fullyQualifiedName: l.pkg, kind: "module" }],
+      },
+      fingerprintKey: ["LL-SBOM-LICENSE", l.pkg, l.spdx],
+      proofDag: l.proof,
+      resolveNodeLocation: resolveSbomNode,
+      properties: {
+        package: l.pkg,
+        spdx: l.spdx,
+        hops: l.hops,
+      },
+    });
+  }
+
+  return buildSarifReport({
+    tool: {
+      name: "latticelog-sbom-gate",
+      fullName: "LatticeLog SBOM Policy Gate",
+      semanticVersion: "0.2.4",
+    },
+    rules: [
+      {
+        id: "LL-SBOM-VULN",
+        name: "ReachableVulnerability",
+        shortDescription: "Reachable production dependency vulnerability (non-VEX-exempt)",
+        fullDescription:
+          "A dependency reachable from the root package matches an active OSV/CVE advisory with no active VEX exemption.",
+        defaultLevel: "error",
+        tags: ["security", "sbom", "supply-chain"],
+      },
+      {
+        id: "LL-SBOM-LICENSE",
+        name: "DisallowedSpdxLicense",
+        shortDescription: "Reachable dependency violates SPDX license policy",
+        fullDescription:
+          "Every conjunctive branch in the package's DNF SPDX expression requires at least one banned license.",
+        defaultLevel: "error",
+        tags: ["compliance", "license", "sbom"],
+      },
+    ],
+    findings,
+    maxHops,
+    maxFlows,
+    includeRawProofDag,
+  });
 }

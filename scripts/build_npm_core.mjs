@@ -194,13 +194,14 @@ function buildAll() {
     `--outfile=${path.join(DIST_DIR, "bridge-js.js")}`,
   ]);
 
-  console.log("\n=== 3. Single-pass esbuild --splitting for 4 entries ===");
+  console.log("\n=== 3. Single-pass esbuild --splitting for 5 entries ===");
   runCmd(
     esbuild.cmd,
     [
       ...esbuild.prefixArgs,
       "src/index.ts",
       "src/proof.ts",
+      "src/sarif.ts",
       "src/wasm-node.ts",
       "src/wasm-browser.ts",
       "--bundle",
@@ -220,7 +221,7 @@ function buildAll() {
   runCmd(tsc.cmd, [...tsc.prefixArgs, "-p", path.join(JS_DIR, "tsconfig.json")]);
 
   // Verify expected .d.ts entrypoints exist
-  for (const dts of ["index.d.ts", "proof.d.ts", "wasm.d.ts"]) {
+  for (const dts of ["index.d.ts", "proof.d.ts", "sarif.d.ts", "wasm.d.ts"]) {
     if (!fs.existsSync(path.join(DIST_DIR, dts))) {
       throw new Error(`Expected declaration file missing: dist/${dts}`);
     }
@@ -400,6 +401,8 @@ function runVerifyPack() {
       "dist/index.d.ts",
       "dist/proof.js",
       "dist/proof.d.ts",
+      "dist/sarif.js",
+      "dist/sarif.d.ts",
       "dist/wasm-browser.js",
       "dist/wasm-node.js",
       "dist/wasm.d.ts",
@@ -454,6 +457,19 @@ import {
   type ProofAggregate,
   type ProofNode,
 } from "@latticelog/core/proof";
+import {
+  SARIF_SCHEMA_URL,
+  SARIF_THREAD_FLOW_LOCATION_KINDS,
+  buildSarifReport,
+  computePartialFingerprint,
+  isStandardThreadFlowKind,
+  normalizeArtifactUri,
+  proofDagToCodeFlows,
+  serializeSarifReport,
+  type SarifCodeFlow,
+  type SarifLog,
+  type SarifThreadFlowLocationKind,
+} from "@latticelog/core/sarif";
 import {
   supportsWasmRuntime,
   loadWasmRuntime,
@@ -596,6 +612,21 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
       cols: [shredExpr.field("x")],
     }),
   ]);
+  const sarifKind: SarifThreadFlowLocationKind = "taint";
+  const sarifFlows: SarifCodeFlow[] = proof ? proofDagToCodeFlows(proof, { maxHops: 8, maxFlows: 2 }) : [];
+  const sarifLog: SarifLog = buildSarifReport({
+    findings: [
+      {
+        ruleId: "LL-TEST",
+        message: "Test finding",
+        location: { uri: normalizeArtifactUri("src/a.ts"), startLine: 1 },
+        proofDag: proof,
+      },
+    ],
+  });
+  const sarifJson: string = serializeSarifReport(sarifLog);
+  const fp: string = computePartialFingerprint(["LL-TEST", "src/a.ts", 1]);
+  const kindOk: boolean = isStandardThreadFlowKind(sarifKind);
   let rtVer = VERSION;
   if (supportsWasmRuntime()) {
     const rt: WasmRuntime = await loadWasmRuntime(src);
@@ -603,7 +634,7 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
     void rt.validateProgramWith("rel A(x: Int).", valOpts);
   }
   eng.dispose();
-  void [plan, planWith, rows, rawJson, revivedErr, revivedVal, spec, formattedLines, formattedVal, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
+  void [plan, planWith, rows, rawJson, revivedErr, revivedVal, spec, formattedLines, formattedVal, sarifFlows, sarifJson, fp, kindOk, SARIF_SCHEMA_URL, SARIF_THREAD_FLOW_LOCATION_KINDS, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
   return summary + rtVer + DatalogError.name;
 }
 `;
@@ -732,6 +763,10 @@ export function runBundledSmoke() {
       path.join(consumerDir, "entry-proof.mjs"),
       'import { summarizeProofDag, formatProofTree } from "@latticelog/core/proof";\nexport { summarizeProofDag, formatProofTree };\n',
     );
+    fs.writeFileSync(
+      path.join(consumerDir, "entry-sarif.mjs"),
+      'import { buildSarifReport, proofDagToCodeFlows, computePartialFingerprint } from "@latticelog/core/sarif";\nexport { buildSarifReport, proofDagToCodeFlows, computePartialFingerprint };\n',
+    );
 
     const assertTreeShaken = (bundler, label, outFile, expectBridgeJs) => {
       const text = fs.readFileSync(outFile, "utf8");
@@ -755,7 +790,7 @@ export function runBundledSmoke() {
           throw new Error(`${bundler} [${label}] runtime smoke returned: ${execOut}`);
         }
       } else {
-        const limit = label === "proof" ? 25_000 : 85_000;
+        const limit = label === "proof" || label === "sarif" ? 25_000 : 85_000;
         if (hasBridge || bytes > limit) {
           throw new Error(
             `${bundler} [${label}] leaked bridge-js.js! bytes=${bytes}, hasBridge=${hasBridge}`,
@@ -774,6 +809,7 @@ export function runBundledSmoke() {
       ["core", "entry-core.mjs", ["browser", "import"], true],
       ["wasm", "entry-wasm.mjs", ["workerd", "browser", "import"], false],
       ["proof", "entry-proof.mjs", ["browser", "import"], false],
+      ["sarif", "entry-sarif.mjs", ["browser", "import"], false],
     ]) {
       const outfile = path.join(esbOut, `${label}.js`);
       runCmd(
@@ -808,6 +844,7 @@ export function runBundledSmoke() {
         ["core", "entry-core.mjs", true],
         ["wasm", "entry-wasm.mjs", false],
         ["proof", "entry-proof.mjs", false],
+        ["sarif", "entry-sarif.mjs", false],
       ]) {
         const subOut = path.join(viteOut, label);
         const cfgPath = path.join(consumerDir, `vite.${label}.config.mjs`);
@@ -822,7 +859,8 @@ export function runBundledSmoke() {
     minify: "esbuild",
     lib: { entry: ${JSON.stringify(path.join(consumerDir, entry))}, formats: ["es"], fileName: () => "${label}.js" }
   }
-};\n`,
+};
+`,
         );
         runCmd(vite.cmd, [...vite.prefixArgs, "build", "--config", cfgPath], {
           cwd: consumerDir,
@@ -837,6 +875,7 @@ export function runBundledSmoke() {
         ["core", "entry-core.mjs", true],
         ["wasm", "entry-wasm.mjs", false],
         ["proof", "entry-proof.mjs", false],
+        ["sarif", "entry-sarif.mjs", false],
       ]) {
         const subOut = path.join(wpOut, label);
         const cfgPath = path.join(consumerDir, `webpack.${label}.config.cjs`);

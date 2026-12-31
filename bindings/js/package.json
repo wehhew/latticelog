@@ -42,6 +42,11 @@
       "import": "./dist/proof.js",
       "default": "./dist/proof.js"
     },
+    "./sarif": {
+      "types": "./dist/sarif.d.ts",
+      "import": "./dist/sarif.js",
+      "default": "./dist/sarif.js"
+    },
     "./wasm": {
       "types": "./dist/wasm.d.ts",
       "workerd": "./dist/wasm-browser.js",

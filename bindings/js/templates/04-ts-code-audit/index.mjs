@@ -10,3 +10,4 @@ export {
   auditTypeScriptTaint,
   extractTsTaintFacts,
 } from "./tier_b_taint.mjs";
+export { buildTsAuditSarifReport } from "./sarif.mjs";

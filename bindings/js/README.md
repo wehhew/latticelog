@@ -19,6 +19,7 @@ Measured on `@latticelog/core@0.2.4` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-
 | `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601,906 B` (`587.8 KiB`) raw / **`154.9 KiB` gz9** | Uses JS bridge |
 | `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `472,979 B` (`461.9 KiB`) raw / **`184.4 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.7–3.6 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
+| `@latticelog/core/sarif` | Zero-dep OASIS SARIF 2.1.0 exporter mapping bounded `ProofDag`s to multi-location `codeFlows` (strict §3.38.8 `kinds`, SHA-256 `partialFingerprints`, opt-in raw `proofDag`) | `~12.3–17.0 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
 | `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundlers or explicit byte loading (`ArrayBuffer` / `Response` / `URL`; see Workers caveat below) | `472,979 B` (`461.9 KiB`) | Asset only |
 
 ---
@@ -220,16 +221,52 @@ const spec = shredSpec([
 
 ---
 
+## OASIS SARIF 2.1.0 Export (`@latticelog/core/sarif`)
+
+`@latticelog/core/sarif` is a zero-runtime-dependency, tree-shakable exporter (`0 B` of `bridge-js.js`) that maps Datalog findings and Why-Provenance `ProofDag`s into OASIS SARIF 2.1.0 reports ready for GitHub Code Scanning (`github/codeql-action/upload-sarif@v3`):
+
+- **Strict OASIS SARIF 2.1.0 §3.38.8 `kinds`**: `threadFlowLocation.kinds` only ever emits the 22 standard vocabulary values (`acquire`, `branch`, `call`, `caution`, `danger`, `false`, `function`, `taint`, `value`, etc.); ad-hoc values are stripped automatically.
+- **Per-hop file/line resolution**: pass a `resolveNodeLocation(node, nodeId, ctx)` callback to map every intermediate `EdbFact` / `RuleDerivation` / `NegatedAbsence` step to its own artifact URI and 1-based line number (return `null` to omit internal helper nodes).
+- **Bounded `codeFlows` & opt-in raw `proofDag`**: `maxHops` (default `32`) and `maxFlows` (default `4`) prevent exponential blowup on diamond DAGs while preserving origin & sink endpoints; raw `properties.proofDag` defaults to **`false`** (`includeRawProofDag: false`) to prevent report bloat.
+- **Deterministic `partialFingerprints`**: pure-JS SHA-256 over canonical length-prefixed key tuples (zero `node:crypto` dependency — works in browsers, Workers, and Node).
+
+```ts
+import { buildSarifReport, serializeSarifReport } from "@latticelog/core/sarif";
+
+const sarif = buildSarifReport({
+  tool: { name: "my-auditor", semanticVersion: "1.0.0" },
+  findings: [
+    {
+      ruleId: "LL-SQLI",
+      level: "error",
+      message: "Unsanitized input reaches pool.query()",
+      location: { uri: "src/db.ts", startLine: 22 },
+      proofDag: dag,
+      resolveNodeLocation: (node) =>
+        node.type === "EdbFact" && node.rel === "Source"
+          ? { uri: String(node.key[1]), startLine: Number(node.key[2]), kinds: ["taint", "acquire"] }
+          : undefined,
+    },
+  ],
+  maxHops: 32,
+  maxFlows: 4,
+  includeRawProofDag: false,
+});
+console.log(serializeSarifReport(sarif));
+```
+
+---
+
 ## Included Production Templates (`templates/`)
 
 All 4 templates live under [`bindings/js/templates/`](https://github.com/wehhew/latticelog/tree/main/bindings/js/templates) with runnable `node --test` suites:
 
-1. **`templates/01-github-action-sbom/`** — `package-lock.json` v2/v3 normalizer (`link: true` workspaces, `peerDependenciesMeta.optional`, SPDX `OR`/`AND`/`WITH`) via `loadJsonRows`, CycloneDX 1.4/1.5 via `loadJsonShred`, OSV advisories, `withFork` VEX What-If simulation, and GitHub Step Summary Markdown output.
+1. **`templates/01-github-action-sbom/`** — `package-lock.json` v2/v3 normalizer (`link: true` workspaces, `peerDependenciesMeta.optional`, SPDX `OR`/`AND`/`WITH`) via `loadJsonRows`, CycloneDX 1.4/1.5 via `loadJsonShred`, OSV advisories, `withFork` VEX What-If simulation, GitHub Step Summary Markdown, and **`cli.mjs --sarif`** outputting per-hop multi-manifest OASIS SARIF 2.1.0.
 2. **`templates/02-edge-rbac-middleware/`** — Dual-engine Edge RBAC + ABAC middleware (`hotBase` with `enableProvenance: false` + `auditBase` with `enableProvenance: true`), positive `Deny` derivation yielding non-empty 403 Proof DAGs with `NegatedAbsence` (zero `E019`), and `withFork` ABAC overrides.
 3. **`templates/03-agent-tool-guard/`** — `SnapshotGuardSession` with manifest write-invalidation (explicitly disposing superseded bases), backslash/POSIX/control-char/case-variant secret path checks, 2-hop symlink escape & transitive release blast radius rules, `withFork` remediation hints, and honest L1b `toctou_protected: false` disclosure.
-4. **`templates/04-ts-code-audit/`** — Direct `.ts`/`.js` AST static analyzer (peer dependency: `typescript`):
+4. **`templates/04-ts-code-audit/`** — Direct `.ts`/`.js` AST static analyzer (peer dependency: `typescript`) with **`cli.mjs --sarif`** emitting multi-file per-hop SARIF 2.1.0 `codeFlows`:
    - **Tier A (`tier_a_arch.mjs`)**: pure `ts.createSourceFile()` AST traversal (never `ts.preProcessFile()`), JSONC `tsconfig.json` `paths` via `ts.readConfigFile` + `ts.parseJsonConfigFileContent`, `.js -> .ts` & `index.ts` resolution, strict exclusion of `import type` / all-type named imports / `export type`, catching layer violations and cycles with `explain()` Proof DAGs.
-   - **Tier B (`tier_b_taint.mjs`)**: independent DSL extending `tools/analysis_kit` to label-specific 2-ary `Sanitized(var, label)`, syntactic AST SSA (`<file>::<fn>#<var>#<ver>`) preventing post-sink laundering (`let q = req.body.q; db.exec(q); q = escapeSql(q)`), destructuring/template/inter-procedural `CallArg` flow, exact sink line numbers, and `withFork` sanitizer What-If.
+   - **Tier B (`tier_b_taint.mjs`)**: independent DSL extending `tools/analysis_kit` to label-specific 2-ary `Sanitized(var, label)`, syntactic AST SSA (`<file>::<fn>#<var>#<ver>`) preventing post-sink laundering (`let q = req.body.q; db.exec(q); q = escapeSql(q)`), destructuring/template/inter-procedural `CallArg` flow, exact per-hop source file/line tracking, and `withFork` sanitizer What-If.
 
 ---
 

@@ -109,7 +109,7 @@ class JsBindingContractTests(unittest.TestCase):
             self.assertIn(required, files)
 
         exports = pkg["exports"]
-        for subpath in (".", "./proof", "./wasm"):
+        for subpath in (".", "./proof", "./sarif", "./wasm"):
             self.assertIn(subpath, exports, f"package.json exports missing {subpath}")
             cond = exports[subpath]
             self.assertIsInstance(cond, dict)

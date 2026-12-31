@@ -18,6 +18,7 @@
   "include": [
     "src/index.ts",
     "src/proof.ts",
+    "src/sarif.ts",
     "src/wasm.ts",
     "src/engine.ts",
     "src/errors.ts",

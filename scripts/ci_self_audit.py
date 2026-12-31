@@ -13,6 +13,7 @@ Zero external Python dependencies (Python 3 stdlib only).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import posixpath
@@ -21,6 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote as _url_quote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNNER = REPO_ROOT / "scripts" / "run_ci_audit.mjs"
@@ -218,38 +220,50 @@ def _strip_line_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
-def parse_moon_mod_imports(text: str) -> list[str]:
-    """Extract module names from `import { ... }` blocks in `moon.mod`."""
+def parse_moon_mod_imports_with_lines(text: str) -> list[tuple[str, int]]:
+    """Extract `(module_name, 1_based_line)` pairs from `import { ... }` blocks in `moon.mod`."""
     cleaned = _strip_line_comments(text)
-    deps: list[str] = []
+    deps: list[tuple[str, int]] = []
     for match in _IMPORT_BLOCK_RX.finditer(cleaned):
         body = match.group(1)
-        for line in body.splitlines():
+        body_start_line = cleaned[: match.start(1)].count("\n") + 1
+        for offset, line in enumerate(body.splitlines()):
             m = _QUOTED_STR_RX.search(line)
             if not m:
                 continue
             raw = m.group(1).strip()
             mod_name = raw.split("@", 1)[0].strip()
             if mod_name:
-                deps.append(mod_name)
+                deps.append((mod_name, body_start_line + offset))
     return deps
 
 
-def parse_moon_pkg_imports(text: str) -> list[tuple[str, str]]:
-    """Extract `(pkg_path, scope)` pairs from `moon.pkg` (`prod` vs `wbtest`/`test`)."""
+def parse_moon_mod_imports(text: str) -> list[str]:
+    """Extract module names from `import { ... }` blocks in `moon.mod`."""
+    return [dep for dep, _line in parse_moon_mod_imports_with_lines(text)]
+
+
+def parse_moon_pkg_imports_with_lines(text: str) -> list[tuple[str, str, int]]:
+    """Extract `(pkg_path, scope, 1_based_line)` tuples from `moon.pkg` (`prod` vs `wbtest`/`test`)."""
     cleaned = _strip_line_comments(text)
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, int]] = []
     for match in _IMPORT_BLOCK_RX.finditer(cleaned):
         body = match.group(1)
+        body_start_line = cleaned[: match.start(1)].count("\n") + 1
         scope = (match.group(2) or "prod").strip()
-        for line in body.splitlines():
+        for offset, line in enumerate(body.splitlines()):
             m = _QUOTED_STR_RX.search(line)
             if not m:
                 continue
             pkg = m.group(1).strip()
             if pkg:
-                out.append((pkg, scope))
+                out.append((pkg, scope, body_start_line + offset))
     return out
+
+
+def parse_moon_pkg_imports(text: str) -> list[tuple[str, str]]:
+    """Extract `(pkg_path, scope)` pairs from `moon.pkg` (`prod` vs `wbtest`/`test`)."""
+    return [(pkg, scope) for pkg, scope, _line in parse_moon_pkg_imports_with_lines(text)]
 
 
 def parse_package_list_output(stdout: str) -> list[str]:
@@ -283,24 +297,26 @@ def _read_moon_mod_name(moon_mod_path: Path) -> str:
     return m.group(1).strip()
 
 
-def extract_pkg_facts(
+def extract_pkg_facts_with_locations(
     repo_root: Path,
     *,
     publish_files: list[str] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    """Extract `ProdPkg`, `PkgDep`, and `PublishFile` facts from `datalog/`."""
+) -> tuple[dict[str, list[dict[str, Any]]], dict[tuple[str, str, str], tuple[str, int]]]:
+    """Extract `ProdPkg`, `PkgDep`, and `PublishFile` facts plus `(src, dst, scope) -> (file, line)`."""
     datalog_dir = repo_root / "datalog"
     root_mod = _read_moon_mod_name(datalog_dir / "moon.mod")
 
     prod_pkgs: set[str] = set()
     pkg_deps: set[tuple[str, str, str]] = set()
+    pkg_dep_lines: dict[tuple[str, str, str], tuple[str, int]] = {}
 
     # Module-level imports from datalog/moon.mod (should be empty for zero-dep core)
-    mod_imports = parse_moon_mod_imports(
+    for dep, lineno in parse_moon_mod_imports_with_lines(
         (datalog_dir / "moon.mod").read_text(encoding="utf-8")
-    )
-    for dep in mod_imports:
-        pkg_deps.add((root_mod, dep, "prod"))
+    ):
+        key = (root_mod, dep, "prod")
+        pkg_deps.add(key)
+        pkg_dep_lines.setdefault(key, ("datalog/moon.mod", lineno))
 
     # Package-level imports from datalog/**/moon.pkg
     for pkg_file in sorted(datalog_dir.rglob("moon.pkg")):
@@ -308,9 +324,14 @@ def extract_pkg_facts(
         if "_build" in rel_dir.split("/") or ".mooncakes" in rel_dir.split("/"):
             continue
         pkg_name = root_mod if rel_dir == "." else f"{root_mod}/{rel_dir}"
+        pkg_rel_posix = pkg_file.relative_to(repo_root).as_posix()
         prod_pkgs.add(pkg_name)
-        for dep, scope in parse_moon_pkg_imports(pkg_file.read_text(encoding="utf-8")):
-            pkg_deps.add((pkg_name, dep, scope))
+        for dep, scope, lineno in parse_moon_pkg_imports_with_lines(
+            pkg_file.read_text(encoding="utf-8")
+        ):
+            key = (pkg_name, dep, scope)
+            pkg_deps.add(key)
+            pkg_dep_lines.setdefault(key, (pkg_rel_posix, lineno))
 
     if publish_files is None:
         proc = subprocess.run(
@@ -328,7 +349,7 @@ def extract_pkg_facts(
             )
         publish_files = parse_package_list_output(proc.stdout)
 
-    return {
+    facts = {
         "ProdPkg": [{"pkg": p} for p in sorted(prod_pkgs)],
         "PkgDep": [
             {"src": s, "dst": d, "scope": sc}
@@ -336,6 +357,17 @@ def extract_pkg_facts(
         ],
         "PublishFile": [{"path": p} for p in sorted(set(publish_files))],
     }
+    return facts, pkg_dep_lines
+
+
+def extract_pkg_facts(
+    repo_root: Path,
+    *,
+    publish_files: list[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Extract `ProdPkg`, `PkgDep`, and `PublishFile` facts from `datalog/`."""
+    facts, _lines = extract_pkg_facts_with_locations(repo_root, publish_files=publish_files)
+    return facts
 
 
 # ---------------------------------------------------------------------------
@@ -511,12 +543,16 @@ def _extract_struct_field_types(clean_sources: dict[str, str]) -> dict[tuple[str
     return fields
 
 
-def extract_mbt_facts(
+def extract_mbt_facts_with_locations(
     datalog_dir: Path,
     *,
     layer_ranks: dict[str, int] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    """Extract `ProdFile`, `FnDef`, `FnCall`, and `AbortGuard` from `datalog/*.mbt`."""
+) -> tuple[
+    dict[str, list[dict[str, Any]]],
+    dict[str, tuple[str, int]],
+    dict[tuple[str, str], tuple[str, int]],
+]:
+    """Extract `ProdFile`, `FnDef`, `FnCall`, `AbortGuard` plus `FnDef`/`FnCall` line side-maps."""
     ranks = layer_ranks if layer_ranks is not None else FILE_LAYER_RANKS
     prod_files = sorted(
         p
@@ -540,11 +576,12 @@ def extract_mbt_facts(
 
     struct_fields = _extract_struct_field_types(clean_sources)
 
-    # Pass 1: collect all function definitions
-    fn_records: list[tuple[str, str, str, str | None, bool, int, str, str]] = []
+    # Pass 1: collect all function definitions + exact 1-based declaration & body start lines
+    fn_records: list[tuple[str, str, str, str | None, bool, int, str, str, int, int]] = []
     by_qual: dict[str, str] = {}
     by_free: dict[str, tuple[str, str]] = {}
     by_method: dict[str, list[tuple[str, str, str]]] = {}
+    fn_def_lines: dict[str, tuple[str, int]] = {}
 
     for fname, clean in clean_sources.items():
         matches = list(_FN_HDR_RX.finditer(clean))
@@ -553,6 +590,7 @@ def extract_mbt_facts(
             ty = m.group(2)
             short_name = m.group(3)
             qual = f"{ty}::{short_name}" if ty else short_name
+            decl_line = clean[: m.start()].count("\n") + 1
             next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(clean)
             chunk = clean[m.start() : next_start]
             brace_idx = chunk.find("{")
@@ -561,22 +599,35 @@ def extract_mbt_facts(
                 sig_text = chunk[:brace_idx]
                 body_text = chunk[brace_idx : end_brace + 1]
                 fn_lines = chunk[: end_brace + 1].count("\n") + 1
+                body_base_line = decl_line + chunk[:brace_idx].count("\n")
             else:
                 sig_text = chunk
                 body_text = ""
                 fn_lines = 1
+                body_base_line = decl_line
             fn_records.append(
-                (fname, qual, short_name, ty, is_pub, fn_lines, sig_text, body_text)
+                (fname, qual, short_name, ty, is_pub, fn_lines, sig_text, body_text, decl_line, body_base_line)
             )
             by_qual[qual] = fname
+            fn_def_lines.setdefault(qual, (f"datalog/{fname}", decl_line))
             if ty is None:
                 by_free[short_name] = (fname, qual)
             else:
                 by_method.setdefault(short_name, []).append((fname, qual, ty))
 
-    # Pass 2: resolve calls inside each function body
+    # Pass 2: resolve calls inside each function body + exact 1-based call-site line numbers
     fn_calls: set[tuple[str, str]] = set()
-    for _fname, src_qual, _short, src_ty, _is_pub, _lines, sig_text, body_text in fn_records:
+    fn_call_lines: dict[tuple[str, str], tuple[str, int]] = {}
+
+    def _record_call(src_file: str, src_q: str, dst_q: str, call_line: int) -> None:
+        key = (src_q, dst_q)
+        fn_calls.add(key)
+        rel_path = f"datalog/{src_file}"
+        prev = fn_call_lines.get(key)
+        if prev is None or call_line < prev[1]:
+            fn_call_lines[key] = (rel_path, call_line)
+
+    for fname, src_qual, _short, src_ty, _is_pub, _lines, sig_text, body_text, _decl_line, body_base_line in fn_records:
         if not body_text:
             continue
 
@@ -602,7 +653,8 @@ def extract_mbt_facts(
         for cm in _QUAL_CALL_RX.finditer(body_text):
             target = f"{cm.group(1)}::{cm.group(2)}"
             if target in by_qual:
-                fn_calls.add((src_qual, target))
+                call_line = body_base_line + body_text[: cm.start()].count("\n")
+                _record_call(fname, src_qual, target, call_line)
 
         # 2b. Receiver method calls: recv.method(...) or recv.field.method(...)
         for dm in _DOT_CALL_RX.finditer(body_text):
@@ -613,6 +665,7 @@ def extract_mbt_facts(
             if not cands:
                 continue
 
+            call_line = body_base_line + body_text[: dm.start()].count("\n")
             resolved_type: str | None = None
             if recv and recv in var_types:
                 base_ty = var_types[recv]
@@ -624,20 +677,21 @@ def extract_mbt_facts(
             if resolved_type is not None:
                 qual_target = f"{resolved_type}::{meth}"
                 if qual_target in by_qual:
-                    fn_calls.add((src_qual, qual_target))
+                    _record_call(fname, src_qual, qual_target, call_line)
                     continue
 
             if meth in STDLIB_METHODS:
                 continue
 
             if len(cands) == 1:
-                fn_calls.add((src_qual, cands[0][1]))
+                _record_call(fname, src_qual, cands[0][1], call_line)
 
         # 2c. Free function calls: name(...)
         for fm in _FREE_CALL_RX.finditer(body_text):
             nm = fm.group(1)
             if nm in by_free:
-                fn_calls.add((src_qual, by_free[nm][1]))
+                call_line = body_base_line + body_text[: fm.start()].count("\n")
+                _record_call(fname, src_qual, by_free[nm][1], call_line)
 
     fn_def_rows = [
         {
@@ -646,18 +700,31 @@ def extract_mbt_facts(
             "is_pub": is_pub,
             "fn_lines": fn_lines,
         }
-        for (fname, qual, _short, _ty, is_pub, fn_lines, _sig, _body) in fn_records
+        for (fname, qual, _short, _ty, is_pub, fn_lines, _sig, _body, _dl, _bl) in fn_records
     ]
     abort_guard_rows = [
         {"fn_name": g} for g in _ABORT_GUARD_NAMES if g in by_qual
     ]
 
-    return {
+    facts = {
         "ProdFile": prod_file_rows,
         "FnDef": fn_def_rows,
         "FnCall": [{"caller": c, "callee": t} for (c, t) in sorted(fn_calls)],
         "AbortGuard": abort_guard_rows,
     }
+    return facts, fn_def_lines, fn_call_lines
+
+
+def extract_mbt_facts(
+    datalog_dir: Path,
+    *,
+    layer_ranks: dict[str, int] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Extract `ProdFile`, `FnDef`, `FnCall`, and `AbortGuard` from `datalog/*.mbt`."""
+    facts, _fn_defs, _fn_calls = extract_mbt_facts_with_locations(
+        datalog_dir, layer_ranks=layer_ranks
+    )
+    return facts
 
 
 # ---------------------------------------------------------------------------
@@ -688,9 +755,9 @@ def _strip_inline_code(line: str) -> str:
     return "".join(out)
 
 
-def extract_markdown_relative_links(md_text: str) -> list[tuple[str, str]]:
-    """Extract `(raw_target, clean_rel_path)` relative links outside code blocks/spans."""
-    links: list[tuple[str, str]] = []
+def extract_markdown_relative_links_with_lines(md_text: str) -> list[tuple[str, str, int]]:
+    """Extract `(raw_target, clean_rel_path, 1_based_line)` relative links outside code blocks/spans."""
+    links: list[tuple[str, str, int]] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
@@ -704,14 +771,16 @@ def extract_markdown_relative_links(md_text: str) -> list[tuple[str, str]]:
                 in_fence = True
                 fence_char = m.group(1)[0]
                 fence_len = len(m.group(1))
+                non_fenced_lines.append("")
                 continue
             non_fenced_lines.append(_strip_inline_code(line))
         else:
             if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char).strip() == "":
                 in_fence = False
+            non_fenced_lines.append("")
             continue
 
-    def _handle_target(raw_spec: str) -> None:
+    def _handle_target(raw_spec: str, lineno: int) -> None:
         raw = raw_spec.strip()
         if raw.startswith("<") and ">" in raw:
             raw = raw[1 : raw.index(">")].strip()
@@ -728,14 +797,21 @@ def extract_markdown_relative_links(md_text: str) -> list[tuple[str, str]]:
         clean = raw.split("#", 1)[0].split("?", 1)[0].strip()
         if not clean:
             return
-        links.append((raw, clean))
+        links.append((raw, clean, lineno))
 
     cleaned_body = "\n".join(non_fenced_lines)
     for m in _MD_LINK_RX.finditer(cleaned_body):
-        _handle_target(m.group(1))
+        lineno = cleaned_body[: m.start(1)].count("\n") + 1
+        _handle_target(m.group(1), lineno)
     for m in _MD_REF_DEF_RX.finditer(cleaned_body):
-        _handle_target(m.group(2))
+        lineno = cleaned_body[: m.start(1)].count("\n") + 1
+        _handle_target(m.group(2), lineno)
     return links
+
+
+def extract_markdown_relative_links(md_text: str) -> list[tuple[str, str]]:
+    """Extract `(raw_target, clean_rel_path)` relative links outside code blocks/spans."""
+    return [(raw, clean) for raw, clean, _ln in extract_markdown_relative_links_with_lines(md_text)]
 
 
 def map_mkdocs_site_path_to_repo(site_path: str) -> str | None:
@@ -801,8 +877,10 @@ def classify_doc_page(rel_posix: str) -> tuple[str, str] | None:
     return None
 
 
-def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
-    """Extract `DocPage`, `DocHome`, `DocEntry`, `DocLink`, and `PkgReadme`."""
+def extract_doc_facts_with_locations(
+    repo_root: Path,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[tuple[str, str], int]]:
+    """Extract `DocPage`, `DocHome`, `DocEntry`, `DocLink`, `PkgReadme` plus `(src, raw_target) -> line`."""
     candidates: list[str] = []
     for fixed in (
         "README.md",
@@ -820,6 +898,7 @@ def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
 
     doc_pages: list[dict[str, Any]] = []
     doc_links: set[tuple[str, str, str, bool]] = set()
+    doc_link_lines: dict[tuple[str, str], int] = {}
     for rel in sorted(set(candidates)):
         cls = classify_doc_page(rel)
         if cls is None:
@@ -829,7 +908,7 @@ def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
 
         text = (repo_root / rel).read_text(encoding="utf-8")
         src_dir = posixpath.dirname(rel)
-        for raw_target, clean_rel in extract_markdown_relative_links(text):
+        for raw_target, clean_rel, lineno in extract_markdown_relative_links_with_lines(text):
             joined = posixpath.join(src_dir, clean_rel) if src_dir else clean_rel
             resolved = posixpath.normpath(joined)
             if resolved.startswith("./"):
@@ -842,6 +921,9 @@ def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
                 inside_repo = False
             exists = inside_repo and target_path.exists()
             doc_links.add((rel, raw_target, resolved, exists))
+            lk = (rel, raw_target)
+            if lk not in doc_link_lines or lineno < doc_link_lines[lk]:
+                doc_link_lines[lk] = lineno
 
     doc_homes = [
         {"path": h}
@@ -866,7 +948,7 @@ def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
         if (repo_root / p).is_file()
     ]
 
-    return {
+    facts = {
         "DocPage": doc_pages,
         "DocHome": doc_homes,
         "DocEntry": [
@@ -883,6 +965,39 @@ def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
         ],
         "PkgReadme": pkg_readmes,
     }
+    return facts, doc_link_lines
+
+
+def extract_doc_facts(repo_root: Path) -> dict[str, list[dict[str, Any]]]:
+    """Extract `DocPage`, `DocHome`, `DocEntry`, `DocLink`, and `PkgReadme`."""
+    facts, _lines = extract_doc_facts_with_locations(repo_root)
+    return facts
+
+
+def extract_all_facts_with_locations(
+    repo_root: Path,
+    *,
+    publish_files: list[str] | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Extract all 12 structured JSON fact tables plus source line side-maps for SARIF."""
+    facts: dict[str, list[dict[str, Any]]] = {}
+    pkg_facts, pkg_dep_lines = extract_pkg_facts_with_locations(
+        repo_root, publish_files=publish_files
+    )
+    mbt_facts, fn_def_lines, fn_call_lines = extract_mbt_facts_with_locations(
+        repo_root / "datalog"
+    )
+    doc_facts, doc_link_lines = extract_doc_facts_with_locations(repo_root)
+    facts.update(pkg_facts)
+    facts.update(mbt_facts)
+    facts.update(doc_facts)
+    side_maps = {
+        "pkg_dep_lines": pkg_dep_lines,
+        "fn_def_lines": fn_def_lines,
+        "fn_call_lines": fn_call_lines,
+        "doc_link_lines": doc_link_lines,
+    }
+    return facts, side_maps
 
 
 def extract_all_facts(
@@ -891,11 +1006,13 @@ def extract_all_facts(
     publish_files: list[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Extract all 12 structured JSON fact tables for `tools/ci_audit`."""
-    facts: dict[str, list[dict[str, Any]]] = {}
-    facts.update(extract_pkg_facts(repo_root, publish_files=publish_files))
-    facts.update(extract_mbt_facts(repo_root / "datalog"))
-    facts.update(extract_doc_facts(repo_root))
+    facts, _side_maps = extract_all_facts_with_locations(
+        repo_root, publish_files=publish_files
+    )
     return facts
+
+
+_DEFAULT_EXTRACT_ALL_FACTS = extract_all_facts
 
 
 # ---------------------------------------------------------------------------
@@ -1244,6 +1361,657 @@ def print_terminal_report(report: dict[str, Any]) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# 5. Zero-Dependency OASIS SARIF 2.1.0 Exporter (Stdlib Only)
+# ---------------------------------------------------------------------------
+
+SARIF_SCHEMA_URL = (
+    "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
+)
+
+# Exact 22 standard OASIS SARIF 2.1.0 §3.38.8 `threadFlowLocation.kinds` values.
+OASIS_210_THREAD_FLOW_KINDS: frozenset[str] = frozenset(
+    {
+        "acquire",
+        "release",
+        "enter",
+        "exit",
+        "call",
+        "return",
+        "branch",
+        "implicit",
+        "false",
+        "true",
+        "caution",
+        "danger",
+        "unknown",
+        "unreachable",
+        "taint",
+        "function",
+        "handler",
+        "lock",
+        "memory",
+        "resource",
+        "scope",
+        "value",
+    }
+)
+
+_SEMVER_20_RX = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+
+_AUDIT_RULE_CATALOG: dict[str, dict[str, Any]] = {
+    "ForbiddenProdDep": {
+        "id": "LL-AUDIT-FORBIDDEN-PROD-DEP",
+        "name": "ForbiddenProdDep",
+        "short": "Forbidden non-core or blocked production dependency in datalog/",
+        "full": "Production packages under datalog/ must maintain zero external dependencies and never import forbidden core packages (bigint, bench, quickcheck).",
+        "level": "error",
+        "tags": ["architecture", "supply-chain", "purity"],
+    },
+    "LatticePurityViolation": {
+        "id": "LL-AUDIT-LATTICE-PURITY",
+        "name": "LatticePurityViolation",
+        "short": "datalog/lattice/ must never import root wehhew/latticelog",
+        "full": "The datalog/lattice/ sub-package must stay strictly independent from root datalog/ engine modules.",
+        "level": "error",
+        "tags": ["architecture", "purity"],
+    },
+    "PublishManifestViolation": {
+        "id": "LL-AUDIT-PUBLISH-MANIFEST",
+        "name": "PublishManifestViolation",
+        "short": "Forbidden file or build artifact in datalog/ publish manifest",
+        "full": "Files listed by `moon -C datalog package --list` must not include build outputs, binaries, archives, secrets, or sibling directories.",
+        "level": "error",
+        "tags": ["packaging", "security"],
+    },
+    "UnexpectedLayerViolation": {
+        "id": "LL-AUDIT-LAYER-VIOLATION",
+        "name": "UnexpectedLayerViolation",
+        "short": "Kernel datalog/*.mbt call crosses upward across FILE_LAYER_RANKS",
+        "full": "A lower-ranked kernel file called a function in a strictly higher-ranked file without an explicit AllowedLayerException.",
+        "level": "error",
+        "tags": ["architecture", "layering"],
+    },
+    "UnexpectedFileCycle": {
+        "id": "LL-AUDIT-FILE-CYCLE",
+        "name": "UnexpectedFileCycle",
+        "short": "Unwhitelisted mutual dependency cycle among datalog/*.mbt files",
+        "full": "Two kernel files form a mutual call cycle outside AllowedFileCycle.",
+        "level": "error",
+        "tags": ["architecture", "cycles"],
+    },
+    "BrokenDocLink": {
+        "id": "LL-AUDIT-BROKEN-DOC-LINK",
+        "name": "BrokenDocLink",
+        "short": "Broken relative Markdown link in documentation",
+        "full": "A relative Markdown link resolves outside the repository or to a missing file.",
+        "level": "error",
+        "tags": ["documentation", "links"],
+    },
+    "OrphanDoc": {
+        "id": "LL-AUDIT-ORPHAN-DOC",
+        "name": "OrphanDoc",
+        "short": "Documentation page unreachable from READMEs and mkdocs.yml nav",
+        "full": "Every tracked documentation page must be reachable from README/README.zh-CN or mkdocs.yml nav.",
+        "level": "error",
+        "tags": ["documentation"],
+    },
+    "BrokenPackageReadmeLink": {
+        "id": "LL-AUDIT-BROKEN-PKG-README-LINK",
+        "name": "BrokenPackageReadmeLink",
+        "short": "Package README relative link escapes datalog/ publish root",
+        "full": "Relative links inside datalog/README.md or datalog/lattice/README.md break on mooncakes.io if they escape datalog/.",
+        "level": "error",
+        "tags": ["documentation", "packaging"],
+    },
+    "BilingualDrift": {
+        "id": "LL-AUDIT-BILINGUAL-DRIFT",
+        "name": "BilingualDrift",
+        "short": "Missing EN/ZH counterpart documentation page",
+        "full": "Every English documentation page must have a matching Chinese counterpart (and vice versa).",
+        "level": "error",
+        "tags": ["documentation", "i18n"],
+    },
+}
+
+
+def _normalize_artifact_uri(raw: str | None, fallback: str = "datalog/moon.mod") -> str:
+    cleaned = re.sub(r"^[A-Za-z]:", "", str(raw or "").strip().replace("\\", "/")).lstrip("/")
+    segs = [
+        _url_quote(seg.strip(), safe="-_.!~*'()")
+        for seg in cleaned.split("/")
+        if seg.strip() not in ("", ".", "..")
+    ]
+    if segs:
+        return "/".join(segs)
+    fb = re.sub(r"^[A-Za-z]:", "", fallback.strip().replace("\\", "/")).lstrip("/")
+    fb_segs = [
+        _url_quote(seg.strip(), safe="-_.!~*'()")
+        for seg in fb.split("/")
+        if seg.strip() not in ("", ".", "..")
+    ]
+    return "/".join(fb_segs) if fb_segs else "datalog/moon.mod"
+
+
+def _compute_partial_fingerprint(parts: list[Any]) -> str:
+    chunks: list[str] = [f"{len(parts)}:"]
+    for p in parts:
+        if p is None:
+            chunks.append("n;")
+        elif isinstance(p, bool):
+            chunks.append("b1;" if p else "b0;")
+        elif isinstance(p, (int, float)):
+            s = str(p)
+            chunks.append(f"d{len(s)}:{s}")
+        else:
+            s = str(p)
+            chunks.append(f"s{len(s)}:{s}")
+    return hashlib.sha256("".join(chunks).encode("utf-8")).hexdigest()
+
+
+def _sanitize_sarif_kinds(kinds: list[str] | None) -> list[str] | None:
+    if not kinds:
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    for k in kinds:
+        if k in OASIS_210_THREAD_FLOW_KINDS and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out or None
+
+
+def _proof_node_deps(node: dict[str, Any]) -> list[int]:
+    ntype = node.get("type")
+    if ntype in ("EdbFact", "NegatedAbsence"):
+        return []
+    if ntype == "RuleDerivation":
+        return [int(x) for x in node.get("premises", [])] + [
+            int(x) for x in node.get("negations", [])
+        ]
+    if ntype == "LatticeJoin":
+        return [int(x) for x in node.get("inputs", [])]
+    if ntype == "Widened":
+        return [int(node["prev_node"]), int(node["trigger_node"])]
+    if ntype == "Narrowed":
+        return [int(node["prior_node"]), int(node["rhs_node"])]
+    return []
+
+
+def _format_proof_node_brief(nid: int, node: dict[str, Any]) -> str:
+    ntype = node.get("type", "Unknown")
+    if ntype == "EdbFact":
+        return f"#{nid} [EdbFact] {node.get('rel')}({', '.join(str(x) for x in node.get('key', []))})"
+    if ntype == "RuleDerivation":
+        head = node.get("head", {})
+        rname = node.get("rule_name") or f"Rule #{node.get('rule_id', '?')}"
+        return f"#{nid} [{rname}] {head.get('rel')}({', '.join(str(x) for x in head.get('key', []))})"
+    if ntype == "NegatedAbsence":
+        return f"#{nid} [NegatedAbsence] not {node.get('rel')}({', '.join(str(x) for x in node.get('key_pattern', []))})"
+    if ntype == "LatticeJoin":
+        return f"#{nid} [LatticeJoin] {node.get('rel')}({', '.join(str(x) for x in node.get('key', []))}; {node.get('value')})"
+    return f"#{nid} [{ntype}] {node.get('rel', '')}"
+
+
+def _resolve_proof_node_location(
+    node: dict[str, Any],
+    side_maps: dict[str, Any],
+    fallback_uri: str,
+    fallback_line: int | None,
+) -> tuple[str, int | None, list[str] | None]:
+    fn_def_lines: dict[str, tuple[str, int]] = side_maps.get("fn_def_lines", {})
+    fn_call_lines: dict[tuple[str, str], tuple[str, int]] = side_maps.get("fn_call_lines", {})
+    doc_link_lines: dict[tuple[str, str], int] = side_maps.get("doc_link_lines", {})
+    pkg_dep_lines: dict[tuple[str, str, str], tuple[str, int]] = side_maps.get("pkg_dep_lines", {})
+
+    ntype = node.get("type")
+    if ntype == "EdbFact":
+        rel = node.get("rel", "")
+        key = node.get("key", [])
+        if rel == "FnCall" and len(key) >= 2:
+            caller, callee = str(key[0]), str(key[1])
+            loc = fn_call_lines.get((caller, callee)) or fn_def_lines.get(caller)
+            if loc:
+                return loc[0], loc[1], ["call"]
+            return fallback_uri, fallback_line, ["call"]
+        if rel == "FnDef" and len(key) >= 2:
+            fn_name, fname = str(key[0]), str(key[1])
+            loc = fn_def_lines.get(fn_name)
+            if loc:
+                return loc[0], loc[1], ["function"]
+            return f"datalog/{fname}", 1, ["function"]
+        if rel == "ProdFile" and len(key) >= 1:
+            return f"datalog/{key[0]}", 1, ["acquire"]
+        if rel == "DocLink" and len(key) >= 2:
+            src, raw_t = str(key[0]), str(key[1])
+            ln = doc_link_lines.get((src, raw_t))
+            return src, ln or 1, ["acquire"]
+        if rel in ("DocPage", "DocHome", "DocEntry", "PkgReadme") and len(key) >= 1:
+            return str(key[0]), 1, ["acquire"]
+        if rel == "PkgDep" and len(key) >= 3:
+            src_pkg, dst_pkg, scope = str(key[0]), str(key[1]), str(key[2])
+            loc = pkg_dep_lines.get((src_pkg, dst_pkg, scope))
+            if loc:
+                return loc[0], loc[1], ["acquire"]
+            if src_pkg == "wehhew/latticelog/lattice":
+                return "datalog/lattice/moon.pkg", 1, ["acquire"]
+            return "datalog/moon.mod", 1, ["acquire"]
+        if rel == "PublishFile" and len(key) >= 1:
+            return "datalog/moon.mod", 1, ["acquire"]
+        return fallback_uri, fallback_line, ["acquire"]
+
+    if ntype == "NegatedAbsence":
+        return fallback_uri, fallback_line, ["branch", "false"]
+
+    if ntype == "RuleDerivation":
+        head = node.get("head", {})
+        hrel = head.get("rel", "")
+        hkey = head.get("key", [])
+        if hrel in ("FileDep", "FileDist", "UnexpectedLayerViolation", "FileMutualCycle", "UnexpectedFileCycle") and len(hkey) >= 1:
+            return f"datalog/{hkey[0]}", 1, ["value"]
+        if hrel in ("BrokenDocLink", "BrokenPackageReadmeLink") and len(hkey) >= 2:
+            src, raw_t = str(hkey[0]), str(hkey[1])
+            return src, doc_link_lines.get((src, raw_t), 1), ["value"]
+        if hrel in ("OrphanDoc", "BilingualDrift") and len(hkey) >= 1:
+            return str(hkey[0]), 1, ["value"]
+        return fallback_uri, fallback_line, ["value"]
+
+    if ntype == "Widened":
+        return fallback_uri, fallback_line, ["caution", "value"]
+    return fallback_uri, fallback_line, ["value"]
+
+
+def _extract_dag_chains_bounded(
+    dag: dict[str, Any], max_flows: int
+) -> tuple[list[list[int]], bool]:
+    nodes = dag.get("nodes", {})
+    root = int(dag["root"])
+    memo: dict[int, tuple[list[list[int]], bool]] = {}
+    visiting: set[int] = set()
+
+    def is_leaf(nid: int) -> bool:
+        n = nodes.get(str(nid))
+        return not isinstance(n, dict) or n.get("type") in ("EdbFact", "NegatedAbsence")
+
+    def visit(nid: int) -> tuple[list[list[int]], bool]:
+        if nid in memo:
+            return memo[nid]
+        if nid in visiting:
+            return [[nid]], False
+        node = nodes.get(str(nid))
+        if not isinstance(node, dict):
+            return [[nid]], False
+        deps = _proof_node_deps(node)
+        if not deps:
+            res = ([[nid]], False)
+            memo[nid] = res
+            return res
+
+        visiting.add(nid)
+        out: list[list[int]] = []
+        truncated = False
+
+        if node.get("type") == "RuleDerivation":
+            derived_deps = [d for d in deps if not is_leaf(d)]
+            leaf_deps = [d for d in deps if is_leaf(d)]
+            if not derived_deps:
+                out.append([*leaf_deps, nid])
+            else:
+                for d in derived_deps:
+                    if len(out) >= max_flows:
+                        truncated = True
+                        break
+                    sub_chains, sub_trunc = visit(d)
+                    if sub_trunc:
+                        truncated = True
+                    for ch in sub_chains:
+                        if len(out) >= max_flows:
+                            truncated = True
+                            break
+                        out.append([*ch, *leaf_deps, nid])
+        else:
+            for d in deps:
+                if len(out) >= max_flows:
+                    truncated = True
+                    break
+                sub_chains, sub_trunc = visit(d)
+                if sub_trunc:
+                    truncated = True
+                for ch in sub_chains:
+                    if len(out) >= max_flows:
+                        truncated = True
+                        break
+                    out.append([*ch, nid])
+
+        visiting.remove(nid)
+        res = (out if out else [[nid]], truncated)
+        memo[nid] = res
+        return res
+
+    return visit(root)
+
+
+def _proof_dag_to_sarif_code_flows(
+    dag: dict[str, Any] | None,
+    side_maps: dict[str, Any],
+    fallback_uri: str,
+    fallback_line: int | None,
+    *,
+    max_hops: int = 32,
+    max_flows: int = 4,
+) -> list[dict[str, Any]]:
+    if not isinstance(dag, dict) or "root" not in dag or not isinstance(dag.get("nodes"), dict):
+        return []
+    nodes = dag["nodes"]
+    if str(dag["root"]) not in nodes:
+        return []
+
+    max_hops = max(1, int(max_hops))
+    max_flows = max(1, int(max_flows))
+    chains, truncated_flows = _extract_dag_chains_bounded(dag, min(max_flows * 2, max_flows + 8))
+
+    thread_flows: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    any_hop_trunc = False
+
+    for chain in chains:
+        hops: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        for nid in chain:
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+            node = nodes.get(str(nid))
+            if not isinstance(node, dict):
+                continue
+            uri, lineno, raw_kinds = _resolve_proof_node_location(
+                node, side_maps, fallback_uri, fallback_line
+            )
+            phys: dict[str, Any] = {
+                "artifactLocation": {"uri": _normalize_artifact_uri(uri, fallback_uri)}
+            }
+            if isinstance(lineno, int) and lineno >= 1:
+                phys["region"] = {"startLine": lineno}
+            loc_obj: dict[str, Any] = {
+                "physicalLocation": phys,
+                "message": {"text": _format_proof_node_brief(nid, node)},
+            }
+            hops.append({"location": loc_obj, "kinds": _sanitize_sarif_kinds(raw_kinds)})
+
+        if not hops:
+            continue
+
+        total_steps = len(hops)
+        truncated = total_steps > max_hops
+        if truncated:
+            any_hop_trunc = True
+            if max_hops == 1:
+                emitted = [hops[-1]]
+            else:
+                head = max_hops // 2
+                tail = max_hops - head
+                emitted = hops[:head] + hops[total_steps - tail :]
+        else:
+            emitted = hops
+
+        tfls: list[dict[str, Any]] = []
+        for idx, hop in enumerate(emitted):
+            entry: dict[str, Any] = {
+                "location": hop["location"],
+                "executionOrder": idx + 1,
+                "importance": "essential" if (idx == 0 or idx == len(emitted) - 1) else "important",
+            }
+            if hop["kinds"]:
+                entry["kinds"] = hop["kinds"]
+            tfls.append(entry)
+
+        dkey = "\0".join(
+            f"{t['location']['physicalLocation']['artifactLocation']['uri']}:"
+            f"{t['location']['physicalLocation'].get('region', {}).get('startLine', 0)}:"
+            f"{t['location']['message']['text']}"
+            for t in tfls
+        )
+        if dkey in seen_keys:
+            continue
+        seen_keys.add(dkey)
+
+        if len(thread_flows) >= max_flows:
+            truncated_flows = True
+            break
+
+        tf_obj: dict[str, Any] = {
+            "id": f"flow-{len(thread_flows) + 1}",
+            "locations": tfls,
+        }
+        if truncated:
+            tf_obj["message"] = {
+                "text": f"Derivation path truncated from {total_steps} steps to {len(emitted)} (maxHops={max_hops})."
+            }
+            tf_obj["properties"] = {
+                "truncated": True,
+                "totalSteps": total_steps,
+                "emittedSteps": len(emitted),
+                "maxHops": max_hops,
+            }
+        thread_flows.append(tf_obj)
+
+    if not thread_flows:
+        return []
+
+    msg = f"Why-Provenance derivation for root proof node #{dag['root']}"
+    notes: list[str] = []
+    if any_hop_trunc:
+        notes.append(f"hops truncated to maxHops={max_hops}")
+    if truncated_flows:
+        notes.append(f"flows truncated to maxFlows={max_flows}")
+    if notes:
+        msg = f"{msg} ({'; '.join(notes)})"
+
+    cf: dict[str, Any] = {"message": {"text": msg}, "threadFlows": thread_flows}
+    if any_hop_trunc or truncated_flows:
+        props: dict[str, Any] = {}
+        if any_hop_trunc:
+            props["truncatedHops"] = True
+            props["maxHops"] = max_hops
+        if truncated_flows:
+            props["truncatedFlows"] = True
+            props["maxFlows"] = max_flows
+        cf["properties"] = props
+    return [cf]
+
+
+def _resolve_blocking_primary_location(
+    item: dict[str, Any], side_maps: dict[str, Any]
+) -> tuple[str, int | None]:
+    rel = str(item.get("relation", ""))
+    row = item.get("row", {})
+    dag = item.get("proof")
+    fn_def_lines: dict[str, tuple[str, int]] = side_maps.get("fn_def_lines", {})
+    fn_call_lines: dict[tuple[str, str], tuple[str, int]] = side_maps.get("fn_call_lines", {})
+    doc_link_lines: dict[tuple[str, str], int] = side_maps.get("doc_link_lines", {})
+    pkg_dep_lines: dict[tuple[str, str, str], tuple[str, int]] = side_maps.get("pkg_dep_lines", {})
+
+    if rel == "ForbiddenProdDep":
+        src = str(row.get("src", ""))
+        dst = str(row.get("dst", ""))
+        loc = pkg_dep_lines.get((src, dst, "prod"))
+        if loc:
+            return loc
+        return ("datalog/lattice/moon.pkg" if src == "wehhew/latticelog/lattice" else "datalog/moon.mod"), 1
+
+    if rel == "LatticePurityViolation":
+        dst = str(row.get("dst", ""))
+        loc = pkg_dep_lines.get(("wehhew/latticelog/lattice", dst, "prod"))
+        return loc if loc else ("datalog/lattice/moon.pkg", 1)
+
+    if rel == "PublishManifestViolation":
+        return "datalog/moon.mod", 1
+
+    if rel in ("UnexpectedLayerViolation", "UnexpectedFileCycle"):
+        target_file = str(row.get("src") if rel == "UnexpectedLayerViolation" else row.get("a", ""))
+        target_uri = f"datalog/{target_file}" if target_file else "datalog/moon.mod"
+        # Scan proof DAG EdbFact("FnCall", [caller, callee]) to pinpoint exact offending call/fn line
+        if isinstance(dag, dict) and isinstance(dag.get("nodes"), dict):
+            for node in dag["nodes"].values():
+                if (
+                    isinstance(node, dict)
+                    and node.get("type") == "EdbFact"
+                    and node.get("rel") == "FnCall"
+                    and len(node.get("key", [])) >= 2
+                ):
+                    caller, callee = str(node["key"][0]), str(node["key"][1])
+                    loc = fn_call_lines.get((caller, callee)) or fn_def_lines.get(caller)
+                    if loc and loc[0] == target_uri:
+                        return loc
+        return target_uri, 1
+
+    if rel in ("BrokenDocLink", "BrokenPackageReadmeLink"):
+        src = str(row.get("src", "README.md"))
+        raw_t = str(row.get("raw_target", ""))
+        return src, doc_link_lines.get((src, raw_t), 1)
+
+    if rel in ("OrphanDoc", "BilingualDrift"):
+        return str(row.get("path", "README.md")), 1
+
+    return "tools/ci_audit/audit.mbt", 1
+
+
+def build_sarif_report(
+    report: dict[str, Any],
+    side_maps: dict[str, Any] | None = None,
+    *,
+    max_hops: int = 32,
+    max_flows: int = 4,
+    include_raw_proof_dag: bool = False,
+) -> dict[str, Any]:
+    """Convert a `run_ci_audit` JSON report into an OASIS SARIF 2.1.0 log (stdlib only)."""
+    smaps = side_maps or {}
+    rules: list[dict[str, Any]] = []
+    rule_idx_by_id: dict[str, int] = {}
+    results: list[dict[str, Any]] = []
+
+    def ensure_rule(rel_name: str) -> tuple[str, int, str]:
+        meta = _AUDIT_RULE_CATALOG.get(
+            rel_name,
+            {
+                "id": f"LL-AUDIT-{rel_name.upper()}",
+                "name": rel_name,
+                "short": f"CI self-audit violation in {rel_name}",
+                "full": f"Blocking violation derived in {rel_name}.",
+                "level": "error",
+                "tags": ["audit"],
+            },
+        )
+        rid = meta["id"]
+        if rid not in rule_idx_by_id:
+            rule_idx_by_id[rid] = len(rules)
+            rules.append(
+                {
+                    "id": rid,
+                    "name": meta["name"],
+                    "shortDescription": {"text": meta["short"]},
+                    "fullDescription": {"text": meta["full"]},
+                    "defaultConfiguration": {"level": meta["level"]},
+                    "properties": {"tags": list(meta["tags"])},
+                }
+            )
+        return rid, rule_idx_by_id[rid], meta["level"]
+
+    if not report.get("ok"):
+        err = report.get("error", {})
+        diag = str(err.get("diagnostic", err))
+        rid, ridx, lvl = ensure_rule("EngineError")
+        results.append(
+            {
+                "ruleId": rid,
+                "ruleIndex": ridx,
+                "level": lvl,
+                "message": {"text": f"latticelog CI self-audit engine error: {diag}"},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": "tools/ci_audit/audit.mbt"},
+                            "region": {"startLine": 1},
+                        }
+                    }
+                ],
+                "partialFingerprints": {
+                    "primaryLocationLineHash": _compute_partial_fingerprint([rid, diag])
+                },
+            }
+        )
+    else:
+        for item in report.get("blocking", []):
+            rel = str(item.get("relation", "UnknownViolation"))
+            group = str(item.get("group", "audit"))
+            row = item.get("row", {})
+            proof = item.get("proof")
+            rid, ridx, lvl = ensure_rule(rel)
+            uri_raw, lineno = _resolve_blocking_primary_location(item, smaps)
+            uri = _normalize_artifact_uri(uri_raw)
+
+            phys: dict[str, Any] = {"artifactLocation": {"uri": uri}}
+            if isinstance(lineno, int) and lineno >= 1:
+                phys["region"] = {"startLine": lineno}
+
+            row_canon = json.dumps(row, sort_keys=True, ensure_ascii=False)
+            msg = f"[{group}] {rel}: {row_canon}"
+            fp = _compute_partial_fingerprint([rid, uri, lineno or 0, row_canon])
+
+            code_flows = _proof_dag_to_sarif_code_flows(
+                proof,
+                smaps,
+                uri,
+                lineno,
+                max_hops=max_hops,
+                max_flows=max_flows,
+            )
+
+            props: dict[str, Any] = {"group": group, "relation": rel, "row": row}
+            if include_raw_proof_dag and isinstance(proof, dict):
+                props["proofDag"] = proof
+
+            res_obj: dict[str, Any] = {
+                "ruleId": rid,
+                "ruleIndex": ridx,
+                "level": lvl,
+                "message": {"text": msg},
+                "locations": [{"physicalLocation": phys}],
+                "partialFingerprints": {"primaryLocationLineHash": fp},
+                "properties": props,
+            }
+            if code_flows:
+                res_obj["codeFlows"] = code_flows
+            results.append(res_obj)
+
+    ver = str(report.get("engine_version", "0.2.2"))
+    driver: dict[str, Any] = {
+        "name": "latticelog-ci-self-audit",
+        "fullName": "latticelog Dogfooding CI Self-Audit",
+        "informationUri": "https://wehhew.github.io/latticelog/",
+        "rules": rules,
+    }
+    if _SEMVER_20_RX.match(ver):
+        driver["semanticVersion"] = ver
+    else:
+        driver["version"] = ver
+
+    return {
+        "$schema": SARIF_SCHEMA_URL,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": driver},
+                "results": results,
+            }
+        ],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run latticelog dogfooding CI self-audit."
@@ -1278,9 +2046,25 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional path to dump extracted facts JSON for debugging.",
     )
+    parser.add_argument(
+        "--sarif",
+        type=Path,
+        default=None,
+        help="Optional path to write OASIS SARIF 2.1.0 JSON report (GitHub Code Scanning compatible).",
+    )
+    parser.add_argument(
+        "--include-raw-proof-dag",
+        action="store_true",
+        help="Opt-in: embed raw Proof DAG JSON in SARIF result.properties.proofDag (default: false).",
+    )
     args = parser.parse_args(argv)
 
-    facts = extract_all_facts(args.repo_root)
+    if extract_all_facts is _DEFAULT_EXTRACT_ALL_FACTS:
+        facts, side_maps = extract_all_facts_with_locations(args.repo_root)
+    else:
+        facts = extract_all_facts(args.repo_root)
+        side_maps = {}
+
     if args.dump_facts is not None:
         args.dump_facts.write_text(
             json.dumps(facts, indent=2, ensure_ascii=False) + "\n",
@@ -1292,6 +2076,19 @@ def main(argv: list[str] | None = None) -> int:
         facts, runner_path=args.runner, module_path=args.module
     )
     print_terminal_report(report)
+
+    if args.sarif is not None:
+        sarif_log = build_sarif_report(
+            report,
+            side_maps,
+            include_raw_proof_dag=args.include_raw_proof_dag,
+        )
+        args.sarif.parent.mkdir(parents=True, exist_ok=True)
+        args.sarif.write_text(
+            json.dumps(sarif_log, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
     summary_md = render_markdown_summary(report)
     summary_target = args.summary_out
