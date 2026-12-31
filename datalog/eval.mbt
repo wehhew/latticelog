@@ -8,7 +8,7 @@ priv struct CustomLatticeRegistry {
 
 ///|
 fn CustomLatticeRegistry::new() -> CustomLatticeRegistry {
-  { idx: Map([]), ops: [] }
+  { idx: Map([]), ops: [], }
 }
 
 ///|
@@ -52,7 +52,7 @@ fn CustomLatticeRegistry::clone(
 ) -> CustomLatticeRegistry {
   let idx : Map[String, Int32] = Map([])
   self.idx.each((k, v) => idx[k] = v)
-  { idx, ops: self.ops.copy() }
+  { idx, ops: self.ops.copy(), }
 }
 
 ///|
@@ -80,7 +80,7 @@ priv struct CustomFnRegistry {
 
 ///|
 fn CustomFnRegistry::new() -> CustomFnRegistry {
-  { idx: Map([]), entries: [] }
+  { idx: Map([]), entries: [], }
 }
 
 ///|
@@ -107,7 +107,7 @@ fn CustomFnRegistry::set(
   is_monotone : Bool,
   func : (ArrayView[Value]) -> Value raise DatalogError,
 ) -> Unit {
-  let entry : CustomFnEntry = { arity, is_monotone, func }
+  let entry : CustomFnEntry = { arity, is_monotone, func, }
   match self.idx.get(name) {
     Some(i) => self.entries[i] = entry
     None => {
@@ -122,7 +122,7 @@ fn CustomFnRegistry::set(
 fn CustomFnRegistry::clone(self : CustomFnRegistry) -> CustomFnRegistry {
   let idx : Map[String, Int32] = Map([])
   self.idx.each((k, v) => idx[k] = v)
-  { idx, entries: self.entries.copy() }
+  { idx, entries: self.entries.copy(), }
 }
 
 ///|
@@ -522,17 +522,19 @@ fn check_row_predicates(
   tbl : Table,
   tid : Int32,
   regs : FixedArray[ValId],
-  eq_checks : FixedArray[(Int32, Int32)],
-  intra_eq : FixedArray[(Int32, Int32)],
+  eq_checks : FixedArray[Int32],
+  intra_eq : FixedArray[Int32],
 ) -> Bool {
-  for i = 0; i < eq_checks.length(); i = i + 1 {
-    let (col, reg) = eq_checks.unsafe_get(i)
+  for i = 0; i < eq_checks.length(); i = i + 2 {
+    let col = eq_checks.unsafe_get(i)
+    let reg = eq_checks.unsafe_get(i + 1)
     if tbl.cols.unsafe_get(col).get(tid) != regs.unsafe_get(reg) {
       return false
     }
   }
-  for i = 0; i < intra_eq.length(); i = i + 1 {
-    let (c1, c2) = intra_eq.unsafe_get(i)
+  for i = 0; i < intra_eq.length(); i = i + 2 {
+    let c1 = intra_eq.unsafe_get(i)
+    let c2 = intra_eq.unsafe_get(i + 1)
     if tbl.cols.unsafe_get(c1).get(tid) != tbl.cols.unsafe_get(c2).get(tid) {
       return false
     }
@@ -545,10 +547,11 @@ fn bind_row_cols(
   tbl : Table,
   tid : Int32,
   regs : FixedArray[ValId],
-  binds : FixedArray[(Int32, Int32)],
+  binds : FixedArray[Int32],
 ) -> Unit {
-  for i = 0; i < binds.length(); i = i + 1 {
-    let (col, reg) = binds.unsafe_get(i)
+  for i = 0; i < binds.length(); i = i + 2 {
+    let col = binds.unsafe_get(i)
+    let reg = binds.unsafe_get(i + 1)
     regs.unsafe_set(reg, tbl.cols.unsafe_get(col).get(tid))
   }
 }
@@ -714,8 +717,8 @@ fn eval_agg_step(
   agg_col_outer_reg : Int32,
   group_cols : FixedArray[Int32],
   group_regs : FixedArray[Int32],
-  eq_checks : FixedArray[(Int32, Int32)],
-  intra_eq : FixedArray[(Int32, Int32)],
+  eq_checks : FixedArray[Int32],
+  intra_eq : FixedArray[Int32],
   regs : FixedArray[ValId],
   vt : ValTable,
   max_index_entries : Int32,
@@ -886,8 +889,8 @@ fn eval_compiled_expr(
         Lt | Le | Gt | Ge => {
           let cmp = if (lv.0 | rv.0) < 0x2000_0000U {
             (lv.0 << 3)
-              .reinterpret_as_int()
-              .compare((rv.0 << 3).reinterpret_as_int())
+            .reinterpret_as_int()
+            .compare((rv.0 << 3).reinterpret_as_int())
           } else if lv.is_int() && rv.is_int() {
             vt.int_val_unchecked(lv).compare(vt.int_val_unchecked(rv))
           } else if lv.is_float() && rv.is_float() {

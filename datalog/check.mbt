@@ -169,8 +169,9 @@ fn require_agg_col(
 fn check_program(
   ast : ProgramAst,
   base_schemas : Array[RelSchema],
-  existing_rules : Array[(RuleStmt, String)],
+  existing_rules : Array[RuleStmt],
   env : CheckEnv,
+  existing_rule_sources~ : Array[String] = [],
 ) -> CheckedProgram raise DatalogError {
   let schemas : Array[RelSchema] = []
   let name_to_id : Map[String, Int32] = Map([])
@@ -181,12 +182,18 @@ fn check_program(
   }
 
   let facts : Array[FactStmt] = []
-  let rules : Array[RuleStmt] = Array(capacity=existing_rules.length())
-  let rule_sources : Array[String] = Array(capacity=existing_rules.length())
   let existing_rule_count = existing_rules.length()
-  for pair in existing_rules {
-    rules.push(pair.0)
-    rule_sources.push(pair.1)
+  let rules : Array[RuleStmt] = Array(capacity=existing_rule_count)
+  let rule_sources : Array[String] = Array(capacity=existing_rule_count)
+  for i = 0; i < existing_rule_count; i = i + 1 {
+    rules.push(existing_rules[i])
+    rule_sources.push(
+      if i < existing_rule_sources.length() {
+        existing_rule_sources[i]
+      } else {
+        ""
+      },
+    )
   }
 
   // Step 1: Collect & validate declarations (forbid built-in/custom fn & duplicate col names)
@@ -259,7 +266,11 @@ fn check_program(
   let dep_edges : Array[DepEdge] = []
   let rule_body_schemas : Array[Array[RelSchema?]] = []
   let rule_bind_orders : Array[Array[Int32]] = []
-  let agg_meta : Array[Array[(Int32, ColType, Array[String])]] = []
+  let agg_rule_starts : Array[Int32] = [0]
+  let agg_body_idx : Array[Int32] = []
+  let agg_res_types : Array[ExprType] = []
+  let agg_group_starts : Array[Int32] = [0]
+  let agg_group_names : Array[String] = []
 
   for r_idx = 0; r_idx < rules.length(); r_idx = r_idx + 1 {
     let is_new_rule = r_idx >= existing_rule_count
@@ -303,7 +314,6 @@ fn check_program(
     let var_types = ExprTypeEnv::new()
     let pos_vars : Map[String, Int32] = Map([])
     let b_schemas : Array[RelSchema?] = Array::make(rule.body.length(), None)
-    let rule_aggs : Array[(Int32, ColType, Array[String])] = []
 
     // Pass 1a: PosAtom bindings, literal pattern type checks, & cross-atom join type unification
     for b_idx = 0; b_idx < rule.body.length(); b_idx = b_idx + 1 {
@@ -406,7 +416,6 @@ fn check_program(
           )
           b_schemas[b_idx] = Some(agg_sch)
 
-          let group_by : Array[String] = []
           let group_seen : Map[String, Int32] = Map([])
           let inner_types = ExprTypeEnv::new()
 
@@ -439,7 +448,7 @@ fn check_program(
                 var_types.set(vname, merged)
                 if !group_seen.contains(vname) {
                   group_seen[vname] = 1
-                  group_by.push(vname)
+                  agg_group_names.push(vname)
                 }
               }
               inner_types.set(vname, merged)
@@ -449,11 +458,15 @@ fn check_program(
           let res_ty : ColType = match op {
             Count => Int
             CountDistinct => {
-              ignore(require_agg_col(inner_types, col, col_span, atom.rel, r_src))
+              ignore(
+                require_agg_col(inner_types, col, col_span, atom.rel, r_src),
+              )
               Int
             }
             CollectSet => {
-              ignore(require_agg_col(inner_types, col, col_span, atom.rel, r_src))
+              ignore(
+                require_agg_col(inner_types, col, col_span, atom.rel, r_src),
+              )
               Set
             }
             Sum | Min | Max => {
@@ -479,7 +492,9 @@ fn check_program(
               }
             }
           }
-          rule_aggs.push((b_idx, res_ty, group_by))
+          agg_body_idx.push(b_idx)
+          agg_res_types.push(Scalar(res_ty))
+          agg_group_starts.push(agg_group_names.length())
           var_types.set(target, Scalar(res_ty))
           outer_groupable[target] = 1
 
@@ -524,7 +539,7 @@ fn check_program(
             r_src,
             "negated atom `not \{atom.rel}`",
             "negated atom `not \{atom.rel}`",
-            (vname, vsp, col_et, desc, is_lat) =>
+            (vname, vsp, col_et, desc, is_lat) => {
               match var_types.get(vname) {
                 Some(vt) =>
                   ignore(unify_expr_type_or_err(col_et, vt, vsp, r_src, desc))
@@ -542,7 +557,8 @@ fn check_program(
                     hint~,
                   )
                 }
-              },
+              }
+            },
           )
           dep_edges.push({
             from_rel: neg_sch.id,
@@ -630,7 +646,7 @@ fn check_program(
       }
     }
 
-    agg_meta.push(rule_aggs)
+    agg_rule_starts.push(agg_body_idx.length())
     rule_body_schemas.push(b_schemas)
   }
 
@@ -745,49 +761,66 @@ fn check_program(
     }
   }
 
-  let raw_edges : Array[(Int32, Int32, Bool)] = []
+  let raw_fs : Array[Int32] = []
+  let raw_ts : Array[Int32] = []
+  let raw_strict : Array[Bool] = []
   for e in dep_edges {
     let fs = rel_stratum[e.from_rel]
     let ts = rel_stratum[e.to_rel]
     if fs != ts {
-      raw_edges.push((fs, ts, e.kind is Strict(_)))
+      raw_fs.push(fs)
+      raw_ts.push(ts)
+      raw_strict.push(e.kind is Strict(_))
     }
   }
-  let stratum_edges : Array[Array[(Int32, Bool)]] = Array::makei(n_strata, fn(
-    _,
-  ) {
-    []
-  })
-  if raw_edges.length() > 0 {
-    let idx : Array[Int32] = Array(capacity=raw_edges.length())
-    for i = 0; i < raw_edges.length(); i = i + 1 {
+  let stratum_edge_starts = Array::make(n_strata + 1, 0)
+  let stratum_edge_tos : Array[Int32] = []
+  let stratum_edge_strict : Array[Bool] = []
+  let mut cur_s = 0
+  let emit_edge = fn(fs : Int32, ts : Int32, is_strict : Bool) -> Unit {
+    while cur_s < fs {
+      cur_s += 1
+      stratum_edge_starts[cur_s] = stratum_edge_tos.length()
+    }
+    stratum_edge_tos.push(ts)
+    stratum_edge_strict.push(is_strict)
+  }
+  if raw_fs.length() > 0 {
+    let idx : Array[Int32] = Array(capacity=raw_fs.length())
+    for i = 0; i < raw_fs.length(); i = i + 1 {
       idx.push(i)
     }
     idx.sort_by((a, b) => {
-      let ea = raw_edges[a]
-      let eb = raw_edges[b]
-      let c0 = ea.0.compare(eb.0)
+      let c0 = raw_fs[a].compare(raw_fs[b])
       if c0 != 0 {
         c0
       } else {
-        ea.1.compare(eb.1)
+        raw_ts[a].compare(raw_ts[b])
       }
     })
-    let mut prev_fs = raw_edges[idx[0]].0
-    let mut prev_ts = raw_edges[idx[0]].1
-    let mut prev_strict = raw_edges[idx[0]].2
+    let i0 = idx[0]
+    let mut prev_fs = raw_fs[i0]
+    let mut prev_ts = raw_ts[i0]
+    let mut prev_strict = raw_strict[i0]
     for k = 1; k < idx.length(); k = k + 1 {
-      let e = raw_edges[idx[k]]
-      if e.0 == prev_fs && e.1 == prev_ts {
-        prev_strict = prev_strict || e.2
+      let ik = idx[k]
+      let efs = raw_fs[ik]
+      let ets = raw_ts[ik]
+      let est = raw_strict[ik]
+      if efs == prev_fs && ets == prev_ts {
+        prev_strict = prev_strict || est
       } else {
-        stratum_edges[prev_fs].push((prev_ts, prev_strict))
-        prev_fs = e.0
-        prev_ts = e.1
-        prev_strict = e.2
+        emit_edge(prev_fs, prev_ts, prev_strict)
+        prev_fs = efs
+        prev_ts = ets
+        prev_strict = est
       }
     }
-    stratum_edges[prev_fs].push((prev_ts, prev_strict))
+    emit_edge(prev_fs, prev_ts, prev_strict)
+  }
+  while cur_s < n_strata {
+    cur_s += 1
+    stratum_edge_starts[cur_s] = stratum_edge_tos.length()
   }
 
   {
@@ -796,12 +829,18 @@ fn check_program(
     facts,
     rules,
     rule_sources,
-    agg_meta,
+    agg_rule_starts,
+    agg_body_idx,
+    agg_res_types,
+    agg_group_starts,
+    agg_group_names,
     rel_stratum,
     strata_rels: sccs,
     strata_rules,
     strata_recursive,
-    stratum_edges,
+    stratum_edge_starts,
+    stratum_edge_tos,
+    stratum_edge_strict,
   }
 }
 

@@ -131,7 +131,8 @@ test "stage7b wb: Engine::fork zero physical aliasing across all backing pages a
   child.schemas[0].key_cols.clear()
   child.schemas.clear()
   child.name_to_id.clear()
-  child.rules_with_sources.clear()
+  child.rules.clear()
+  child.rule_sources.clear()
   child.stratum_has_widen.clear()
 
   // Verify parent physical cells & observables are 100% UNCHANGED

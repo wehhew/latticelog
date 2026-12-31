@@ -302,7 +302,8 @@ priv struct EvalCtx {
   row_buf : FixedArray[ValId]
   enable_provenance : Bool
   isolated_rhs : Bool
-  mut dedup_sets : Array[DedupSet]
+  dedup_sets : Array[DedupSet]
+  mut dedup_base : Int32
   mut staged_novel : Int32
 }
 
@@ -336,7 +337,8 @@ struct Engine {
   custom_fns : CustomFnRegistry
   mut schemas : Array[RelSchema]
   mut name_to_id : Map[String, Int32]
-  mut rules_with_sources : Array[(RuleStmt, String)]
+  mut rules : Array[RuleStmt]
+  mut rule_sources : Array[String]
   mut compiled : CompiledProgram?
   mut tables : Array[Table]
   mut strata : Array[StratumState]
@@ -369,7 +371,8 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
     custom_fns: CustomFnRegistry::new(),
     schemas: [],
     name_to_id: Map([]),
-    rules_with_sources: [],
+    rules: [],
+    rule_sources: [],
     compiled: None,
     tables: [],
     strata: [],
@@ -454,7 +457,8 @@ pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
     custom_fns,
     schemas,
     name_to_id,
-    rules_with_sources: self.rules_with_sources.copy(),
+    rules: self.rules.copy(),
+    rule_sources: self.rule_sources.copy(),
     compiled: self.compiled,
     tables: Array::makei(self.tables.length(), i => self.tables[i].clone()),
     strata: Array::makei(self.strata.length(), i => self.strata[i].clone()),
@@ -1051,7 +1055,8 @@ fn Engine::mark_recompute_closure(self : Engine, start : Int32) -> Unit {
   match self.compiled {
     None => ()
     Some(cp) => {
-      let edges = cp.checked.stratum_edges
+      let starts = cp.checked.stratum_edge_starts
+      let edge_tos = cp.checked.stratum_edge_tos
       let queue : Array[Int32] = [start]
       let mut head = 0
       while head < queue.length() {
@@ -1061,8 +1066,10 @@ fn Engine::mark_recompute_closure(self : Engine, start : Int32) -> Unit {
           continue
         }
         self.strata[s].needs_recompute = true
-        for edge in edges[s] {
-          let dst = edge.0
+        let lo = starts[s]
+        let hi = starts[s + 1]
+        for i = lo; i < hi; i = i + 1 {
+          let dst = edge_tos[i]
           if !self.strata[dst].needs_recompute {
             queue.push(dst)
           }
@@ -1081,7 +1088,9 @@ fn Engine::propagate_dirty_from_add(self : Engine, start : Int32) -> Unit {
         self.mark_recompute_closure(start)
         return
       }
-      let edges = cp.checked.stratum_edges
+      let starts = cp.checked.stratum_edge_starts
+      let edge_tos = cp.checked.stratum_edge_tos
+      let edge_strict = cp.checked.stratum_edge_strict
       let n = self.strata.length()
       let visited = Array::make(n, false)
       visited[start] = true
@@ -1090,9 +1099,11 @@ fn Engine::propagate_dirty_from_add(self : Engine, start : Int32) -> Unit {
       while head < queue.length() {
         let u = queue[head]
         head += 1
-        for edge in edges[u] {
-          let (v, is_strict) = edge
-          if is_strict || self.stratum_has_widen[v] {
+        let lo = starts[u]
+        let hi = starts[u + 1]
+        for i = lo; i < hi; i = i + 1 {
+          let v = edge_tos[i]
+          if edge_strict[i] || self.stratum_has_widen[v] {
             self.mark_recompute_closure(v)
           } else if !visited[v] {
             visited[v] = true
@@ -1182,7 +1193,8 @@ pub fn Engine::reset(self : Engine) -> Unit {
   self.idx_budget = new_index_budget(self.config.max_index_entries)
   self.schemas = []
   self.name_to_id = Map([])
-  self.rules_with_sources = []
+  self.rules = []
+  self.rule_sources = []
   self.compiled = None
   self.tables = []
   self.strata = []
@@ -1343,7 +1355,7 @@ pub fn Engine::explain(
   if tid < 0 {
     return None
   }
-  let rules = match self.compiled {
+  let rules : FixedArray[CompiledRule] = match self.compiled {
     Some(cp) => cp.rules
     None => []
   }

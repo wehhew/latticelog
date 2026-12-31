@@ -423,11 +423,16 @@ fn Parser::parse_binop_h(
 }
 
 ///|
-fn wrap_unaries(ops : Array[(UnOp, Span)], base : Expr) -> Expr {
+fn Parser::wrap_unaries(
+  self : Parser,
+  op_toks : Array[Int32],
+  base : Expr,
+) -> Expr {
   let mut expr = base
-  for i = ops.length() - 1; i >= 0; i = i - 1 {
-    let (uop, osp) = ops[i]
-    expr = Unary(uop, expr, merge_span(osp, expr.span()))
+  for i = op_toks.length() - 1; i >= 0; i = i - 1 {
+    let tok = self.tokens[op_toks[i]]
+    let uop : UnOp = if tok.kind == Minus { Neg } else { Not }
+    expr = Unary(uop, expr, merge_span(tok.span, expr.span()))
   }
   expr
 }
@@ -474,57 +479,62 @@ fn Parser::parse_expr_list(
 
 ///|
 fn Parser::parse_unary_h(self : Parser) -> (Expr, Int32) raise DatalogError {
-  let ops : Array[(UnOp, Span)] = []
+  let op_toks : Array[Int32] = []
   while true {
     match self.peek().kind {
       Minus => {
-        if self.depth + ops.length() >= MAX_PARSE_DEPTH {
+        if self.depth + op_toks.length() >= MAX_PARSE_DEPTH {
           raise self.syntax_err(
             "expression nesting depth exceeded limit (\{MAX_PARSE_DEPTH})",
             self.peek().span,
           )
         }
+        let op_pos = self.pos
         let op = self.bump()
         match self.peek().kind {
           MinIntMagnitude => {
             let lit = self.bump()
             return (
-              wrap_unaries(
-                ops,
+              self.wrap_unaries(
+                op_toks,
                 LitInt(@int64.MIN_VALUE, merge_span(op.span, lit.span)),
               ),
-              ops.length(),
+              op_toks.length(),
             )
           }
           IntLit(v) => {
             let lit = self.bump()
             return (
-              wrap_unaries(ops, LitInt(-v, merge_span(op.span, lit.span))),
-              ops.length(),
+              self.wrap_unaries(
+                op_toks,
+                LitInt(-v, merge_span(op.span, lit.span)),
+              ),
+              op_toks.length(),
             )
           }
           FloatLit(d) => {
             let lit = self.bump()
             return (
-              wrap_unaries(
-                ops,
+              self.wrap_unaries(
+                op_toks,
                 LitFloat(canon_float(-d), merge_span(op.span, lit.span)),
               ),
-              ops.length(),
+              op_toks.length(),
             )
           }
-          _ => ops.push((Neg, op.span))
+          _ => op_toks.push(op_pos)
         }
       }
       Bang => {
-        if self.depth + ops.length() >= MAX_PARSE_DEPTH {
+        if self.depth + op_toks.length() >= MAX_PARSE_DEPTH {
           raise self.syntax_err(
             "expression nesting depth exceeded limit (\{MAX_PARSE_DEPTH})",
             self.peek().span,
           )
         }
-        let op = self.bump()
-        ops.push((Not, op.span))
+        let op_pos = self.pos
+        ignore(self.bump())
+        op_toks.push(op_pos)
       }
       KwNot =>
         raise self.syntax_err(
@@ -535,14 +545,14 @@ fn Parser::parse_unary_h(self : Parser) -> (Expr, Int32) raise DatalogError {
       _ => break
     }
   }
-  self.depth += ops.length()
+  self.depth += op_toks.length()
   let (inner, inner_h) = self.parse_primary_h()
-  self.depth -= ops.length()
-  let total_h = inner_h + ops.length()
-  if ops.length() > 0 {
-    self.check_expr_depth(total_h, ops[0].1)
+  self.depth -= op_toks.length()
+  let total_h = inner_h + op_toks.length()
+  if op_toks.length() > 0 {
+    self.check_expr_depth(total_h, self.tokens[op_toks[0]].span)
   }
-  (wrap_unaries(ops, inner), total_h)
+  (self.wrap_unaries(op_toks, inner), total_h)
 }
 
 ///|
@@ -582,7 +592,8 @@ fn Parser::parse_primary_h(self : Parser) -> (Expr, Int32) raise DatalogError {
       ignore(self.bump())
       ignore(self.expect(LBracket, "`[` after `set`"))
       let (elems, max_child_h, rb_sp) = self.parse_expr_list(
-        RBracket, "`]` closing `set[...]`",
+        RBracket,
+        "`]` closing `set[...]`",
       )
       let h = max_child_h + 1
       self.check_expr_depth(h, tok.span)
