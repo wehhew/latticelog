@@ -668,11 +668,17 @@ fn check_program(
     if rel_stratum[e.from_rel] == rel_stratum[e.to_rel] {
       if e.kind is Strict(reason) {
         let from_name = schemas[e.from_rel].name
-        let to_name = schemas[e.to_rel].name
+        let cycle = format_scc_cycle(
+          schemas,
+          rel_stratum,
+          adj,
+          e.from_rel,
+          e.to_rel,
+        )
         if e.is_e006 {
           raise DatalogError::make(
             NonMonotoneLatticeRead,
-            "\{reason} (cycle between `\{from_name}` and `\{to_name}`)",
+            "\{reason} (cycle: \{cycle})",
             span=e.span,
             source=e.source,
             hint="move the non-monotone read of `\{from_name}` into a separate relation in a strictly higher stratum",
@@ -680,7 +686,7 @@ fn check_program(
         } else {
           raise DatalogError::make(
             StratificationCycle,
-            "unstratifiable cycle through \{reason}: `\{from_name}` -> `\{to_name}` -> `\{from_name}`",
+            "unstratifiable cycle through \{reason}: \{cycle}",
             span=e.span,
             source=e.source,
             hint="break the cycle so negation or aggregation only reads relations from strictly lower strata",
@@ -842,6 +848,54 @@ fn check_program(
     stratum_edge_tos,
     stratum_edge_strict,
   }
+}
+
+///|
+fn format_scc_cycle(
+  schemas : Array[RelSchema],
+  rel_stratum : Array[Int32],
+  adj : Array[Array[Int32]],
+  from_rel : Int32,
+  to_rel : Int32,
+) -> String {
+  let n_rels = schemas.length()
+  let scc_id = rel_stratum[from_rel]
+  // Backward BFS from `from_rel` to `to_rel` over incoming edges `adj`:
+  // -2 = unvisited, -3 = predecessor of current node, -1 = root, >= 0 = next hop
+  let next_hop = Array::make(n_rels, -2)
+  let queue : Array[Int32] = [from_rel]
+  next_hop[from_rel] = -1
+  let mut head = 0
+  while head < queue.length() {
+    let u = queue[head]
+    head += 1
+    if u == to_rel {
+      break
+    }
+    for v in adj[u] {
+      if rel_stratum[v] == scc_id && next_hop[v] == -2 {
+        next_hop[v] = -3
+      }
+    }
+    for v = 0; v < n_rels; v = v + 1 {
+      if next_hop[v] == -3 {
+        next_hop[v] = u
+        queue.push(v)
+      }
+    }
+  }
+  let sb = StringBuilder()
+  sb.write_char('`')
+  sb.write_string(schemas[from_rel].name)
+  sb.write_char('`')
+  let mut cur = to_rel
+  while cur >= 0 {
+    sb.write_string(" -> `")
+    sb.write_string(schemas[cur].name)
+    sb.write_char('`')
+    cur = next_hop[cur]
+  }
+  sb.to_string()
 }
 
 ///|

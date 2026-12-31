@@ -98,12 +98,24 @@ fn Parser::parse_col_type(self : Parser) -> ColType raise DatalogError {
         "Set" => Set
         "Interval" => Interval
         "Any" => Any
-        _ =>
+        _ => {
+          let alias_target = match name {
+            "String" => "Str"
+            "Boolean" => "Bool"
+            "Int64" => "Int"
+            _ => ""
+          }
+          let hint = if alias_target != "" {
+            "use `\{alias_target}` instead of `\{name}`"
+          } else {
+            "valid column types are Int, Float, Bool, Str, Set, Interval, Any"
+          }
           raise self.syntax_err(
             "unknown column type `\{name}`",
             tok.span,
-            hint="valid column types are Int, Float, Bool, Str, Set, Interval, Any",
+            hint~,
           )
+        }
       }
     }
     _ =>
@@ -256,7 +268,7 @@ fn Parser::parse_lat_decl(self : Parser) -> Stmt raise DatalogError {
   let lattice = self.parse_lattice_kind()
   if self.peek().kind == Comma {
     raise self.syntax_err(
-      "v0.1 supports exactly one lattice value column after `;`",
+      "lattice declarations support exactly one value column after `;`",
       self.peek().span,
     )
   }
@@ -391,6 +403,12 @@ fn Parser::parse_binop_h(
         bop = Mod
         prec = 5
       }
+      Eq =>
+        raise self.syntax_err(
+          "unexpected `=` in expression",
+          self.peek().span,
+          hint="use `==` for equality, or `let x = ...` to bind",
+        )
       _ => ()
     }
     if prec < min_prec {
@@ -668,9 +686,18 @@ fn Parser::parse_head_atom(self : Parser) -> HeadAtom raise DatalogError {
 }
 
 ///|
+fn Parser::body_atom_expr_err(self : Parser, sp : Span) -> DatalogError {
+  self.syntax_err(
+    "expressions are not allowed in body atoms",
+    sp,
+    hint="bind with `let v = ...` or use a filter",
+  )
+}
+
+///|
 fn Parser::parse_pattern(self : Parser) -> Pattern raise DatalogError {
   let tok = self.peek()
-  match tok.kind {
+  let pat : Pattern = match tok.kind {
     Ident("_") => {
       ignore(self.bump())
       Wildcard(tok.span)
@@ -703,6 +730,7 @@ fn Parser::parse_pattern(self : Parser) -> Pattern raise DatalogError {
           let lit = self.bump()
           LitFloat(canon_float(-d), merge_span(op.span, lit.span))
         }
+        Ident(_) | LParen => raise self.body_atom_expr_err(op.span)
         _ =>
           raise self.syntax_err(
             "expected numeric literal after `-` in atom pattern",
@@ -730,12 +758,37 @@ fn Parser::parse_pattern(self : Parser) -> Pattern raise DatalogError {
       ignore(self.bump())
       LitIntervalEmpty(tok.span)
     }
+    LParen | Bang | KwSet => raise self.body_atom_expr_err(tok.span)
     _ =>
       raise self.syntax_err(
         "expected variable, `_`, or literal in atom",
         tok.span,
       )
   }
+  let next = self.peek()
+  let is_expr_cont = match next.kind {
+    Plus
+    | Minus
+    | Star
+    | Slash
+    | Percent
+    | LParen
+    | PipePipe
+    | AmpAmp
+    | EqEq
+    | BangEq
+    | Lt
+    | Le
+    | Gt
+    | Ge
+    | KwIn => true
+    KwNot => self.peek_at(1).kind == KwIn
+    _ => false
+  }
+  if is_expr_cont {
+    raise self.body_atom_expr_err(next.span)
+  }
+  pat
 }
 
 ///|

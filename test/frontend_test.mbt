@@ -781,3 +781,327 @@ test "Stage 7A: E006 diagnostics have no duplicate E006: prefix" {
     }
   }
 }
+
+///|
+fn expect_validate_err(
+  src : String,
+  custom_fns~ : Array[(String, Int32, Bool)] = [],
+) -> @latticelog.DatalogError raise {
+  let res : @latticelog.DatalogError? = try {
+    ignore(@latticelog.validate_program_with(src, custom_fns~))
+    None
+  } catch {
+    e => Some(e)
+  }
+  match res {
+    Some(err) => err
+    None => fail("expected validation error for:\n\{src}")
+  }
+}
+
+///|
+test "Issue #94: stale v0.1 diagnostic strings removed" {
+  let cases : Array[String] = [
+    "rel R(x: Int). R(1) :- ~R(1).", "rel R(x: Int?).", "lat L(k: Int; a: Min<Int>, b: Max<Int>).",
+  ]
+  for src in cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    let diag = err.format_diagnostic()
+    assert_false(diag.contains("v0.1"))
+  }
+}
+
+///|
+test "Issue #94: exact intra-SCC BFS cycle witnesses for E003 and E006" {
+  // 1-node self-loop E003: renders `A` -> `A` without redundant 3rd node
+  let e_self = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|A(x) :- Base(x), not A(x).
+    ),
+  )
+  assert_eq(e_self.kind(), StratificationCycle)
+  assert_true(e_self.message().contains("`A` -> `A`"))
+  assert_false(e_self.message().contains("`A` -> `A` -> `A`"))
+
+  // 2-node E003: renders `Q` -> `P` -> `Q`
+  let e_two = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel P(x: Int).
+      #|rel Q(x: Int).
+      #|P(x) :- Base(x), not Q(x).
+      #|Q(x) :- P(x).
+    ),
+  )
+  assert_eq(e_two.kind(), StratificationCycle)
+  assert_true(e_two.message().contains("`Q` -> `P` -> `Q`"))
+
+  // 3-node E003: renders exact 3-hop path `C` -> `A` -> `B` -> `C` (no fabricated 2-hop shortcut)
+  let e_three = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel C(x: Int).
+      #|A(x) :- Base(x), not C(x).
+      #|B(x) :- A(x).
+      #|C(x) :- B(x).
+    ),
+  )
+  assert_eq(e_three.kind(), StratificationCycle)
+  assert_true(e_three.message().contains("`C` -> `A` -> `B` -> `C`"))
+  assert_false(e_three.message().contains("`C` -> `A` -> `C`"))
+
+  // Shortest-path BFS selection: 3-hop cycle beats 4-hop cycle even when 4-hop declared first
+  let e_short = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel D(x: Int).
+      #|rel E(x: Int).
+      #|rel C(x: Int).
+      #|A(x) :- Base(x), not E(x).
+      #|B(x) :- A(x).
+      #|D(x) :- B(x).
+      #|E(x) :- D(x).
+      #|E(x) :- C(x).
+      #|C(x) :- A(x).
+    ),
+  )
+  assert_eq(e_short.kind(), StratificationCycle)
+  assert_true(e_short.message().contains("`E` -> `A` -> `C` -> `E`"))
+  assert_false(e_short.message().contains("`B`"))
+
+  // Canonical relation-ID tie-breaking: among equal-length 3-hop cycles, lower relation ID (`B`) beats `C` even if `C` rule is declared first
+  let e_tie = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel C(x: Int).
+      #|rel D(x: Int).
+      #|A(x) :- Base(x), not D(x).
+      #|C(x) :- A(x).
+      #|D(x) :- C(x).
+      #|B(x) :- A(x).
+      #|D(x) :- B(x).
+    ),
+  )
+  assert_eq(e_tie.kind(), StratificationCycle)
+  assert_true(e_tie.message().contains("`D` -> `A` -> `B` -> `D`"))
+  assert_false(e_tie.message().contains("`C`"))
+
+  // 1-node self-loop E006
+  let e_lat_self = expect_validate_err(
+    (
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(x; d) :- Dist(x; d), d >= 10.
+    ),
+  )
+  assert_eq(e_lat_self.kind(), NonMonotoneLatticeRead)
+  assert_true(e_lat_self.message().contains("(cycle: `Dist` -> `Dist`)"))
+
+  // 3-node E006: includes intermediate node L3 (`L1` -> `L2` -> `L3` -> `L1`)
+  let e_lat3 = expect_validate_err(
+    (
+      #|lat L1(x: Int; d: Min<Int>).
+      #|lat L2(x: Int; d: Min<Int>).
+      #|lat L3(x: Int; d: Min<Int>).
+      #|L2(x; d) :- L1(x; d), d >= 10.
+      #|L3(x; d) :- L2(x; d).
+      #|L1(x; d) :- L3(x; d).
+    ),
+  )
+  assert_eq(e_lat3.kind(), NonMonotoneLatticeRead)
+  assert_true(
+    e_lat3.message().contains("(cycle: `L1` -> `L2` -> `L3` -> `L1`)"),
+  )
+}
+
+///|
+test "Issue #94: contextual E006 variable, lattice kind, and tone diagnostics" {
+  // Pass C filter (Min<Int> NonMono) — matches docs/03-e006-and-diagnostics.md #1
+  let e_flt = expect_validate_err(
+    (
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(x; d) :- Dist(x; d), d >= 10.
+    ),
+  )
+  assert_eq(e_flt.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_flt.message(),
+    "non-monotone filter on `d` (Min<Int>) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Dist` -> `Dist`)",
+  )
+
+  // Pass C bare BoolAnd filter — matches docs/03-e006-and-diagnostics.md #3
+  let e_ba = expect_validate_err(
+    (
+      #|lat AllOk(k: Str; b: BoolAnd).
+      #|AllOk(k; false) :- AllOk(k; b), b.
+    ),
+  )
+  assert_eq(e_ba.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_ba.message(),
+    "non-monotone filter on `b` (BoolAnd) (tone Mono(BoolAnd), requires Discrete or Mono(BoolOr)) (cycle: `AllOk` -> `AllOk`)",
+  )
+
+  // Pass C Interval bound filter — matches docs/03-e006-and-diagnostics.md #4
+  let e_iv = expect_validate_err(
+    (
+      #|lat Bounds(x: Str; r: Interval).
+      #|Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
+    ),
+  )
+  assert_eq(e_iv.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_iv.message(),
+    "non-monotone filter on `r` (Interval) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Bounds` -> `Bounds`)",
+  )
+
+  // Pass D head key escape — matches docs/03-e006-and-diagnostics.md #2
+  let e_hk = expect_validate_err(
+    (
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(d; d + 1) :- Dist(x; d).
+    ),
+  )
+  assert_eq(e_hk.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_hk.message(),
+    "lattice variable `d` (Min<Int>) escapes into key column of head `Dist` (cycle: `Dist` -> `Dist`)",
+  )
+
+  // Pass D head value incompatible lattice tone
+  let e_hv = expect_validate_err(
+    (
+      #|lat MinR(x: Int; d: Min<Int>).
+      #|lat MaxR(x: Int; d: Max<Int>).
+      #|MaxR(x; d) :- MinR(x; d).
+      #|MinR(x; d) :- MaxR(x; d).
+    ),
+  )
+  assert_eq(e_hv.kind(), NonMonotoneLatticeRead)
+  assert_true(e_hv.message().contains("`d` (Min<Int>)"))
+  assert_true(e_hv.message().contains("Mono(Min<Int>)"))
+  assert_true(e_hv.message().contains("Max<Int>"))
+
+  // Pass B agg over lattice variable includes lattice kind
+  let e_agg = expect_validate_err(
+    (
+      #|rel E(x: Int, y: Int).
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(x; d) :- Dist(x; d), let n = agg count() over E(d, _), n >= 0.
+    ),
+  )
+  assert_eq(e_agg.kind(), NonMonotoneLatticeRead)
+  assert_true(e_agg.message().contains("`d` (Min<Int>)"))
+
+  // Pass 2 joint SCC conflict MUST blame an offending expr var, NEVER an unrelated `unused` lattice var
+  let e_pass2_head = expect_validate_err(
+    (
+      #|lat H(x: Int; d: Flat<Any>).
+      #|lat A(x: Int; d: Flat<Int>).
+      #|lat B(x: Int; d: Flat<Str>).
+      #|lat F(x: Int; f: BoolOr).
+      #|A(x; 1) :- H(x; _).
+      #|B(x; "s") :- H(x; _).
+      #|F(x; true) :- H(x; _).
+      #|H(x; mix(a, b)) :- F(x; unused), A(x; a), B(x; b).
+    ),
+    custom_fns=[("mix", 2, true)],
+  )
+  assert_eq(e_pass2_head.kind(), NonMonotoneLatticeRead)
+  assert_false(e_pass2_head.message().contains("unused"))
+  assert_false(e_pass2_head.message().contains("(BoolOr)"))
+  assert_true(e_pass2_head.message().contains("`a` (Flat<Int>)"))
+  assert_true(e_pass2_head.message().contains("Flat<Any>"))
+
+  let e_pass2_flt = expect_validate_err(
+    (
+      #|lat H(x: Int; d: Flat<Any>).
+      #|lat A(x: Int; d: Flat<Int>).
+      #|lat B(x: Int; d: Flat<Str>).
+      #|lat F(x: Int; f: BoolOr).
+      #|A(x; 1) :- H(x; _).
+      #|B(x; "s") :- H(x; _).
+      #|F(x; true) :- H(x; _).
+      #|H(x; 1) :- F(x; unused), A(x; a), B(x; b), is_top(mix(a, b)).
+    ),
+    custom_fns=[("mix", 2, true)],
+  )
+  assert_eq(e_pass2_flt.kind(), NonMonotoneLatticeRead)
+  assert_false(e_pass2_flt.message().contains("unused"))
+  assert_false(e_pass2_flt.message().contains("`unused` (BoolOr)"))
+  assert_true(e_pass2_flt.message().contains("`a` (Flat<Int>)"))
+}
+
+///|
+test "Issue #94: targeted newcomer syntax hints without overriding unrelated syntax errors" {
+  // Type alias hints ONLY for String / Boolean / Int64
+  let e_str = expect_validate_err("rel R(x: String).")
+  assert_eq(e_str.kind(), Syntax)
+  assert_true(
+    e_str.format_diagnostic().contains("use `Str` instead of `String`"),
+  )
+
+  let e_bool = expect_validate_err("rel R(x: Boolean).")
+  assert_eq(e_bool.kind(), Syntax)
+  assert_true(
+    e_bool.format_diagnostic().contains("use `Bool` instead of `Boolean`"),
+  )
+
+  let e_i64 = expect_validate_err("rel R(x: Int64).")
+  assert_eq(e_i64.kind(), Syntax)
+  assert_true(
+    e_i64.format_diagnostic().contains("use `Int` instead of `Int64`"),
+  )
+
+  // Non-alias unknown column type MUST keep full valid-types hint
+  let e_text = expect_validate_err("rel R(x: Text).")
+  assert_eq(e_text.kind(), Syntax)
+  let d_text = e_text.format_diagnostic()
+  assert_true(
+    d_text.contains(
+      "valid column types are Int, Float, Bool, Str, Set, Interval, Any",
+    ),
+  )
+  assert_false(d_text.contains("instead of"))
+
+  // Body atom computed expressions: infix, call, prefix unary/parens
+  let expr_atom_cases : Array[String] = [
+    "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(u + 1; d).", "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(abs(u); d).",
+    "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist((u + 1); d).", "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(u; -d).",
+  ]
+  for src in expr_atom_cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    assert_true(err.format_diagnostic().contains("bind with `let v = ...`"))
+  }
+
+  // Missing closing `)` or missing comma in body atom MUST keep accurate closing-paren error (NO `let` hint)
+  let missing_paren_cases : Array[String] = [
+    "lat D(x: Int; d: Min<Int>). D(x; d) :- D(x; d.", "rel A(x: Int). rel B(x: Int). B(x) :- A(x), not A(x.",
+    "lat D(x: Int; d: Min<Int>). D(x; d) :- D(x y; d).", "lat D(x: Int; d: Min<Int>). D(x; d) :- D(x; d",
+  ]
+  for src in missing_paren_cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    let diag = err.format_diagnostic()
+    assert_true(diag.contains("expected `)` closing atom"))
+    assert_false(diag.contains("let v ="))
+  }
+
+  // Assignment `x = 5` in rule body gets targeted `==` / `let` hint
+  let e_eq = expect_validate_err(
+    "rel A(x: Int). rel Out(x: Int). Out(x) :- A(x), x = 5.",
+  )
+  assert_eq(e_eq.kind(), Syntax)
+  let d_eq = e_eq.format_diagnostic()
+  assert_true(d_eq.contains("use `==` for equality"))
+  assert_true(d_eq.contains("let x = ..."))
+}
