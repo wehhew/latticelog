@@ -382,8 +382,9 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 ### `RowView` 接口与快照逃逸安全
 
-- **按列取值方法**：`len()`、`col_index(name) -> Int32?`、`get_int32(col)`（带 `[-2^31, 2^31 - 1]` 范围检查）、`get_int64(col)`、`get_float(col)`、`get_bool(col)`、`get_str(col)`、`is_top(col)`（用于 `Flat<T>`）、`get_value(col)`、`to_values()`。下标越界、类型不符或整数越界均报 `DecodeError`（`E015`）。对 `lat` 格表，`cols[key_arity]` 就是格值列。
-- **引擎重置后依然可读**：每个 `RowView` 都保存一份不可变的 `FixedArray[ValId]` 快照并持有对应 `ValTable` 引用。就算你把 `query_rows` 回调里的 `RowView` 存下来，之后再调 `eng.clear_derived()` 或 `eng.reset()`（会给引擎换上新的 `ValTable`），手里留存的 `RowView` 仍然 100% 安全可读。
+- **列元数据与按列取值方法**：`len()`、`col_index(name) -> Int32?`、`col_name(col) -> String?`、`col_names() -> Array[String]`（返回防御性拷贝）、`get_int32(col)`（带 `[-2^31, 2^31 - 1]` 范围检查）、`get_int64(col)`、`get_float(col)`、`get_bool(col)`、`get_str(col)`、`is_top(col)`（用于 `Flat<T>`）、`get_set(col) -> Array[Value]`（规范排序并受节点预算保护）、`get_interval(col) -> (Int64?, Int64?)?`（`None` 表示 `IntervalEmpty`，否则为 `Some((lo, hi))`）、`get_custom(col) -> (Int32, Bytes)`、`get_value(col)`、`to_values()`。下标越界、类型不符或整数越界均报 `DecodeError`（`E015`）。对 `lat` 格表，`cols[key_arity]` 就是格值列。
+- **`to_values()` 分配与顺序契约**：`to_values()` 每次调用都会按声明列顺序（主键列在前、格值列在后）新分配一个 `Array[Value]` 并递归按规范顺序物化嵌套 `Value::Set`。在热路径或处理不可信嵌套集合时，优先使用强类型读取器（`get_int32`、`get_int64`、`get_str`、`get_interval`、`get_custom`、`get_set`）或带预算保护的 `get_value(col)`。
+- **引擎重置后依然可读**：每个 `RowView` 都保存一份不可变的 `FixedArray[ValId]` 快照并持有对应 `ValTable` 引用。就算你把 `query_rows` 或 `query_key_row` 返回的 `RowView` 存下来，之后再调 `eng.clear_derived()`、`eng.compact_values()` 或 `eng.reset()`（会给引擎换上新的 `ValTable`），手里留存的 `RowView` 仍然 100% 安全可读。
 
 ### 实测提速与查询接口选型表
 
@@ -398,6 +399,9 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 | 你的使用需求 | 推荐接口 |
 | :--- | :--- |
+| `O(1)` 活行数统计或主键存在性/单行点查（免全表排序，`v0.3.0`） | `count_rows(rel)` / `contains_key(rel, keys)` / `query_key(rel, keys)` / `query_key_row(rel, keys)`（命中与未命中均零 `ValTable` 分配） |
+| 原子单 epoch 批量写入 EDB（中途报错全量回滚，`v0.3.0`） | `add_facts(rel, rows)`（复用 `FactBatchStager`） |
+| 检测是否存在脏层、回撤层或可加宽递归暂存事实（`v0.3.0`） | `needs_run()`（向可加宽递归 `Interval` 写入事实后在 `run()` 前返回 `true`） |
 | 转 MoonBit 结构体、追求极限速度、含混合 `Int32`/`Int64` | `query_typed_rows[T : FromRow]` |
 | 边扫边汇总、不分配中间结果数组 | `query_rows(rel, rv => ...)` |
 | 已有 `@json.FromJson` 结构体或对接外部 JSON 协议 | `query_typed` + `col_encodings` |

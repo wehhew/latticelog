@@ -65,8 +65,11 @@ pub fn ColType::equal(Self, Self) -> Bool
 
 type Engine
 pub fn Engine::add_fact(Self, String, ArrayView[Value]) -> Bool raise DatalogError
+pub fn Engine::add_facts(Self, String, ArrayView[Array[Value]]) -> Int32 raise DatalogError
 pub fn Engine::clear_derived(Self) -> Unit
 pub fn Engine::compact_values(Self) -> Unit raise DatalogError
+pub fn Engine::contains_key(Self, String, ArrayView[Value]) -> Bool raise DatalogError
+pub fn Engine::count_rows(Self, String) -> Int32 raise DatalogError
 pub fn Engine::explain(Self, String, ArrayView[Value]) -> @json.Json? raise DatalogError
 pub fn Engine::explain_json(Self, String, @json.Json, strict_keys? : Bool) -> @json.Json? raise DatalogError
 pub fn Engine::explain_json_str(Self, String, StringView, strict_keys? : Bool) -> @json.Json? raise DatalogError
@@ -80,9 +83,12 @@ pub fn Engine::load_json_str_doc(Self, StringView, prefix? : String, max_depth? 
 pub fn Engine::load_json_str_rows(Self, String, StringView, strict_keys? : Bool) -> Int32 raise DatalogError
 pub fn Engine::load_json_str_shred(Self, StringView, ShredSpec) -> Int32 raise DatalogError
 pub fn Engine::load_program(Self, StringView) -> Unit raise DatalogError
+pub fn Engine::needs_run(Self) -> Bool
 pub fn Engine::new(config? : EngineConfig) -> Self
 pub fn Engine::query(Self, String) -> Array[Array[Value]] raise DatalogError
 pub fn Engine::query_json(Self, String, int_encoding? : JsonIntEncoding, col_encodings? : Map[String, JsonIntEncoding]) -> @json.Json raise DatalogError
+pub fn Engine::query_key(Self, String, ArrayView[Value]) -> Array[Value]? raise DatalogError
+pub fn Engine::query_key_row(Self, String, ArrayView[Value]) -> RowView? raise DatalogError
 pub fn Engine::query_rows(Self, String, (RowView) -> Unit raise DatalogError) -> Unit raise DatalogError
 pub fn[T : @json.FromJson] Engine::query_typed(Self, String, int_encoding? : JsonIntEncoding, col_encodings? : Map[String, JsonIntEncoding]) -> Array[T] raise DatalogError
 pub fn[T : FromRow] Engine::query_typed_rows(Self, String) -> Array[T] raise DatalogError
@@ -184,10 +190,15 @@ pub fn RelSchema::equal(Self, Self) -> Bool
 
 type RowView
 pub fn RowView::col_index(Self, String) -> Int32?
+pub fn RowView::col_name(Self, Int32) -> String?
+pub fn RowView::col_names(Self) -> Array[String]
 pub fn RowView::get_bool(Self, Int32) -> Bool raise DatalogError
+pub fn RowView::get_custom(Self, Int32) -> (Int32, Bytes) raise DatalogError
 pub fn RowView::get_float(Self, Int32) -> Double raise DatalogError
 pub fn RowView::get_int32(Self, Int32) -> Int32 raise DatalogError
 pub fn RowView::get_int64(Self, Int32) -> Int64 raise DatalogError
+pub fn RowView::get_interval(Self, Int32) -> (Int64?, Int64?)? raise DatalogError
+pub fn RowView::get_set(Self, Int32) -> Array[Value] raise DatalogError
 pub fn RowView::get_str(Self, Int32) -> String raise DatalogError
 pub fn RowView::get_value(Self, Int32) -> Value raise DatalogError
 pub fn RowView::is_top(Self, Int32) -> Bool raise DatalogError

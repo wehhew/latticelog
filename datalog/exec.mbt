@@ -1632,6 +1632,66 @@ fn Engine::run_stratum(
 }
 
 ///|
+/// Returns `true` iff calling `run()` would recompute or evaluate at least one stratum
+/// (or if the engine is currently aborted and requires `clear_derived()` / `reset()` first).
+///
+/// In particular, after `add_fact` / `add_facts` targets a widenable recursive lattice
+/// relation (such as a recursive `Interval`), facts stay staged in EDB until `run()`
+/// executes; `needs_run()` returns `true` so callers can detect unmaterialized state.
+pub fn Engine::needs_run(self : Engine) -> Bool {
+  if self.aborted {
+    return true
+  }
+  match self.compiled {
+    None => false
+    Some(cp) => {
+      let n_strata = cp.checked.strata_rels.length()
+      for s = 0; s < n_strata; s = s + 1 {
+        if self.strata[s].needs_recompute {
+          return true
+        }
+        let rule_ids = cp.checked.strata_rules[s]
+        if rule_ids.length() == 0 {
+          continue
+        }
+        if !self.strata[s].initialized {
+          return true
+        }
+        let seen = self.strata[s].last_seen_epoch
+        let frozen_limit = self.global_epoch
+        if seen < frozen_limit {
+          let r1_windows : BranchWindows = {
+            old_win: { lo_excl: 0, hi_incl: seen, use_delta_tids: false, },
+            delta_win: {
+              lo_excl: seen,
+              hi_incl: frozen_limit,
+              use_delta_tids: false,
+            },
+            total_win: {
+              lo_excl: 0,
+              hi_incl: frozen_limit,
+              use_delta_tids: false,
+            },
+          }
+          for r_idx in rule_ids {
+            let rule = cp.rules[r_idx]
+            if rule.pos_count == 0 {
+              continue
+            }
+            for bi = 0; bi < rule.branches.length(); bi = bi + 1 {
+              if self.branch_is_active(rule.branches.unsafe_get(bi), r1_windows) {
+                return true
+              }
+            }
+          }
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
 /// Evaluates all strata to fixpoint using semi-naive epoch-windowed execution.
 ///
 /// Sets the transaction lock (`aborted = true`) before mutating derived state and clears

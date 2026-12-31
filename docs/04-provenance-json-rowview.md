@@ -382,8 +382,9 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 ### `RowView` Methods & Snapshot Safety
 
-- **Column readers**: `len()`, `col_index(name) -> Int32?`, `get_int32(col)` (range-checked `[-2^31, 2^31 - 1]`), `get_int64(col)`, `get_float(col)`, `get_bool(col)`, `get_str(col)`, `is_top(col)` (for `Flat<T>`), `get_value(col)`, and `to_values()`. Out-of-bounds indices or type/range mismatches raise `DecodeError` (`E015`). For `lat` tables, `cols[key_arity]` is the lattice value column.
-- **Safe to keep after engine resets**: every `RowView` snapshots an immutable `FixedArray[ValId]` and holds a reference to its owning `ValTable`. Even if you collect `RowView` handles inside `query_rows(...)` and later call `eng.clear_derived()` or `eng.reset()` (which creates a fresh `ValTable` for the engine), those saved `RowView` handles remain 100% safe and readable.
+- **Column metadata & typed readers**: `len()`, `col_index(name) -> Int32?`, `col_name(col) -> String?`, `col_names() -> Array[String]` (defensive copy), `get_int32(col)` (range-checked `[-2^31, 2^31 - 1]`), `get_int64(col)`, `get_float(col)`, `get_bool(col)`, `get_str(col)`, `is_top(col)` (for `Flat<T>`), `get_set(col) -> Array[Value]` (canonically sorted, budget-checked), `get_interval(col) -> (Int64?, Int64?)?` (`None` for `IntervalEmpty`, `Some((lo, hi))` otherwise), `get_custom(col) -> (Int32, Bytes)`, `get_value(col)`, and `to_values()`. Out-of-bounds indices or type/range mismatches raise `DecodeError` (`E015`). For `lat` tables, `cols[key_arity]` is the lattice value column.
+- **`to_values()` allocation & ordering contract**: `to_values()` allocates a fresh `Array[Value]` in positional declaration order (key columns followed by the lattice value column) and materializes nested `Value::Set` values in canonical order. On hot loops or untrusted nested sets, prefer typed getters (`get_int32`, `get_int64`, `get_str`, `get_interval`, `get_custom`, `get_set`) or budget-checked `get_value(col)`.
+- **Safe to keep after engine resets**: every `RowView` snapshots an immutable `FixedArray[ValId]` and holds a reference to its owning `ValTable`. Even if you collect `RowView` handles inside `query_rows(...)` or `query_key_row(...)` and later call `eng.clear_derived()`, `eng.compact_values()`, or `eng.reset()` (which creates a fresh `ValTable` for the engine), those saved `RowView` handles remain 100% safe and readable.
 
 ### Measured Speedup & Which Query API to Pick
 
@@ -398,6 +399,9 @@ Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B
 
 | What You Need | Recommended API |
 | :--- | :--- |
+| `O(1)` live row count or primary-key membership / single-row lookup without sorting (`v0.3.0`) | `count_rows(rel)` / `contains_key(rel, keys)` / `query_key(rel, keys)` / `query_key_row(rel, keys)` (zero `ValTable` allocation on hit and miss) |
+| Atomic 1-epoch batch EDB ingestion with full rollback on error (`v0.3.0`) | `add_facts(rel, rows)` (backed by `FactBatchStager`) |
+| Detecting dirty, retracted, or widenable-staged strata before querying (`v0.3.0`) | `needs_run()` (returns `true` after `add_fact`/`add_facts` to widenable recursive `Interval` relations until `run()` executes) |
 | Typed MoonBit structs, maximum speed, mixed `Int32`/`Int64` | `query_typed_rows[T : FromRow]` |
 | Streaming over rows with zero intermediate array allocation | `query_rows(rel, rv => ...)` |
 | Existing `@json.FromJson` DTOs or external JSON schema compatibility | `query_typed` + `col_encodings` |
