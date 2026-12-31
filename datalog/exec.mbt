@@ -231,8 +231,7 @@ fn Engine::exec_intersect_ordered(
     return
   }
   if !fidx_second.is_fresh_for(tbl_second) {
-    if len_first <= 8 ||
-      len_first.to_int64() * 64L < tbl_second.len.to_int64() {
+    if len_first <= 8 || len_first.to_int64() * 64L < tbl_second.len.to_int64() {
       self.exec_intersect_dir(
         first, second, head_first, ops, next_idx, regs, ctx,
       )
@@ -319,9 +318,11 @@ fn Engine::exec_ops(
           }
           if eq_checks.length() == 0 &&
             intra_eq.length() == 0 &&
-            binds.length() == 2 {
-            let (c0, r0) = binds.unsafe_get(0)
-            let (c1, r1) = binds.unsafe_get(1)
+            binds.length() == 4 {
+            let c0 = binds.unsafe_get(0)
+            let r0 = binds.unsafe_get(1)
+            let c1 = binds.unsafe_get(2)
+            let r1 = binds.unsafe_get(3)
             let col0 = tbl.cols.unsafe_get(c0)
             let col1 = tbl.cols.unsafe_get(c1)
             for tid in tbl.delta_tids {
@@ -342,8 +343,9 @@ fn Engine::exec_ops(
         } else if zone_preds.length() == 0 {
           if eq_checks.length() == 0 &&
             intra_eq.length() == 0 &&
-            binds.length() == 1 {
-            let (bc0, br0) = binds.unsafe_get(0)
+            binds.length() == 2 {
+            let bc0 = binds.unsafe_get(0)
+            let br0 = binds.unsafe_get(1)
             let col0 = tbl.cols.unsafe_get(bc0)
             let n_pages = (tbl.len + PAGE_SIZE - 1) >> PAGE_SHIFT
             for page = 0; page < n_pages; page = page + 1 {
@@ -374,7 +376,7 @@ fn Engine::exec_ops(
         } else {
           let fast1 = eq_checks.length() == 0 &&
             intra_eq.length() == 0 &&
-            binds.length() == 1
+            binds.length() == 2
           let mut page = 0
           let mut page_start = 0
           while page_start < tbl.len {
@@ -386,7 +388,8 @@ fn Engine::exec_ops(
             }
             if !tbl.zone_page_excluded(page, zone_preds, regs, self.vt) {
               if fast1 {
-                let (bc0, br0) = binds.unsafe_get(0)
+                let bc0 = binds.unsafe_get(0)
+                let br0 = binds.unsafe_get(1)
                 self.exec_scan_page_fast1(
                   tbl,
                   tbl.cols.unsafe_get(bc0),
@@ -468,7 +471,7 @@ fn Engine::exec_ops(
               precheck_idx_id~,
               precheck_regs~,
             ) => {
-              let dset = ctx.dedup_sets[slot]
+              let dset = ctx.dedup_sets[ctx.dedup_base + slot]
               let next_i = idx + 2
               if precheck_rel_id >= 0 {
                 let ptbl = self.tables[precheck_rel_id]
@@ -483,13 +486,15 @@ fn Engine::exec_ops(
                 } else {
                   0
                 }
-                if eq_checks.length() == 1 &&
+                if eq_checks.length() == 2 &&
                   intra_eq.length() == 0 &&
-                  binds.length() == 1 {
-                  let (ec0, er0) = eq_checks.unsafe_get(0)
+                  binds.length() == 2 {
+                  let ec0 = eq_checks.unsafe_get(0)
+                  let er0 = eq_checks.unsafe_get(1)
                   let eq_col = tbl.cols.unsafe_get(ec0)
                   let eq_val = regs.unsafe_get(er0)
-                  let (bc0, br0) = binds.unsafe_get(0)
+                  let bc0 = binds.unsafe_get(0)
+                  let br0 = binds.unsafe_get(1)
                   let bind_col = tbl.cols.unsafe_get(bc0)
                   if pc_single &&
                     pc_r0 == br0 &&
@@ -636,14 +641,16 @@ fn Engine::exec_ops(
                     tid = fidx.next_tid.get(tid)
                   }
                 }
-              } else if eq_checks.length() == 1 &&
+              } else if eq_checks.length() == 2 &&
                 intra_eq.length() == 0 &&
-                binds.length() == 1 {
+                binds.length() == 2 {
                 let mut tid = fidx.probe_head(regs, probe_regs)
-                let (ec0, er0) = eq_checks.unsafe_get(0)
+                let ec0 = eq_checks.unsafe_get(0)
+                let er0 = eq_checks.unsafe_get(1)
                 let eq_col = tbl.cols.unsafe_get(ec0)
                 let eq_val = regs.unsafe_get(er0)
-                let (bc0, br0) = binds.unsafe_get(0)
+                let bc0 = binds.unsafe_get(0)
+                let br0 = binds.unsafe_get(1)
                 let bind_col = tbl.cols.unsafe_get(bc0)
                 while tid != -1 {
                   let ep = tbl.epochs.get(tid)
@@ -681,13 +688,15 @@ fn Engine::exec_ops(
         if tid == -1 {
           return
         }
-        if eq_checks.length() == 1 &&
+        if eq_checks.length() == 2 &&
           intra_eq.length() == 0 &&
-          binds.length() == 1 {
-          let (ec0, er0) = eq_checks.unsafe_get(0)
+          binds.length() == 2 {
+          let ec0 = eq_checks.unsafe_get(0)
+          let er0 = eq_checks.unsafe_get(1)
           let eq_col = tbl.cols.unsafe_get(ec0)
           let eq_val = regs.unsafe_get(er0)
-          let (bc0, br0) = binds.unsafe_get(0)
+          let bc0 = binds.unsafe_get(0)
+          let br0 = binds.unsafe_get(1)
           let bind_col = tbl.cols.unsafe_get(bc0)
           while tid != -1 {
             let ep = tbl.epochs.get(tid)
@@ -781,14 +790,14 @@ fn Engine::exec_ops(
             return
           }
         }
-        if ctx.dedup_sets[slot].seen_or_insert(regs, live_regs) {
+        if ctx.dedup_sets[ctx.dedup_base + slot].seen_or_insert(regs, live_regs) {
           return
         }
         idx += 1
       }
       NegCheck(rel_id~, mode~, eq_checks~) => {
         let tbl = self.tables[rel_id]
-        let empty_intra : FixedArray[(Int32, Int32)] = []
+        let empty_intra : FixedArray[Int32] = []
         let mut matched = false
         match mode {
           NegPk(key_regs) => {
@@ -925,9 +934,9 @@ fn Engine::branch_is_active(
   br : CompiledBranch,
   windows : BranchWindows,
 ) -> Bool {
-  for i = 0; i < br.atom_checks.length(); i = i + 1 {
-    let (rid, role) = br.atom_checks.unsafe_get(i)
-    let win = windows.for_role(role)
+  for i = 0; i < br.atom_checks.length(); i = i + 2 {
+    let rid = br.atom_checks.unsafe_get(i)
+    let win = windows.for_role_tag(br.atom_checks.unsafe_get(i + 1))
     if win.is_empty() {
       return false
     }
@@ -1190,6 +1199,7 @@ fn Engine::setup_eval_ctx(
     enable_provenance: self.config.enable_provenance,
     isolated_rhs,
     dedup_sets,
+    dedup_base: 0,
     staged_novel,
   }
 }
@@ -1199,18 +1209,16 @@ fn Engine::run_stratum(
   self : Engine,
   cp : CompiledProgram,
   s : Int32,
-) -> (Bool, Bool) raise DatalogError {
+) -> Bool raise DatalogError {
   // Re-seed BEFORE the 0-rule skip so 0-rule pure-EDB `lat` retracts re-seed properly!
-  let mut did_recompute = false
   if self.strata[s].needs_recompute {
     self.clear_and_reseed_stratum(cp, s)
-    did_recompute = true
   }
   let rule_ids = cp.checked.strata_rules[s]
   if rule_ids.length() == 0 {
     self.strata[s].initialized = true
     self.strata[s].last_seen_epoch = self.global_epoch
-    return (did_recompute, false)
+    return false
   }
 
   // Unified Round 1 window: `(0, seen]` / `(seen, frozen_limit]` / `(0, frozen_limit]`
@@ -1242,7 +1250,7 @@ fn Engine::run_stratum(
     }
     if !any_active {
       self.strata[s].last_seen_epoch = self.global_epoch
-      return (did_recompute, false)
+      return false
     }
   }
 
@@ -1268,20 +1276,23 @@ fn Engine::run_stratum(
     }
     f
   })
-  // Pre-allocate per-(rule, branch, dedup_slot) lazy `DedupSet`s (active with provenance too)
-  let rule_dedups : Array[Array[Array[DedupSet]]] = Array::makei(
-    rule_ids.length(),
-    i => {
-      let r = cp.rules[rule_ids[i]]
-      Array::makei(r.branches.length(), bi => {
-        let ws = r.branches.unsafe_get(bi).dedup_slot_widths
-        Array::makei(ws.length(), si => {
-          new_dedup_set(ws.unsafe_get(si), self.config.max_index_entries)
-        })
-      })
-    },
-  )
-  let empty_dedups : Array[DedupSet] = []
+  // Pre-allocate flat CSR pool of lazy `DedupSet`s per (rule, branch, dedup_slot)
+  let all_dedups : Array[DedupSet] = []
+  let branch_dedup_starts : Array[Int32] = [0]
+  let rule_br_base : Array[Int32] = Array(capacity=rule_ids.length())
+  for ri = 0; ri < rule_ids.length(); ri = ri + 1 {
+    let r = cp.rules[rule_ids[ri]]
+    rule_br_base.push(branch_dedup_starts.length() - 1)
+    for bi = 0; bi < r.branches.length(); bi = bi + 1 {
+      let ws = r.branches.unsafe_get(bi).dedup_slot_widths
+      for si = 0; si < ws.length(); si = si + 1 {
+        all_dedups.push(
+          new_dedup_set(ws.unsafe_get(si), self.config.max_index_entries),
+        )
+      }
+      branch_dedup_starts.push(all_dedups.length())
+    }
+  }
 
   let mut round_no = 1
   let mut prev_delta_ep = -1
@@ -1322,13 +1333,7 @@ fn Engine::run_stratum(
       let rule = cp.rules[rule_ids[ri]]
       let regs = rule_frames[ri]
       let ctx = self.setup_eval_ctx(
-        windows,
-        rule,
-        agg_caches,
-        staged_by_rel,
-        staged_list,
-        empty_dedups,
-        false,
+        windows, rule, agg_caches, staged_by_rel, staged_list, all_dedups, false,
         staged_novel_round,
       )
       if rule.pos_count == 0 {
@@ -1336,6 +1341,7 @@ fn Engine::run_stratum(
           self.exec_ops(rule.branches.unsafe_get(0).ops, 0, regs, ctx)
         }
       } else {
+        let br_base = rule_br_base[ri]
         for bi = 0; bi < rule.branches.length(); bi = bi + 1 {
           let br = rule.branches.unsafe_get(bi)
           if round_no > 1 && !br.drive_in_stratum {
@@ -1344,11 +1350,12 @@ fn Engine::run_stratum(
           if !self.branch_is_active(br, windows) {
             continue
           }
-          let dsets = rule_dedups[ri][bi]
-          for d in dsets {
-            d.reset_generation()
+          let dlo = branch_dedup_starts[br_base + bi]
+          let dhi = branch_dedup_starts[br_base + bi + 1]
+          for di = dlo; di < dhi; di = di + 1 {
+            all_dedups[di].reset_generation()
           }
-          ctx.dedup_sets = dsets
+          ctx.dedup_base = dlo
           self.exec_ops(br.ops, 0, regs, ctx)
         }
       }
@@ -1381,7 +1388,9 @@ fn Engine::run_stratum(
     }
     if rhs_list.length() > 0 {
       did_narrow_run = true
-      for step_no = 1; step_no <= self.config.narrow_iterations; step_no = step_no + 1 {
+      for step_no = 1
+          step_no <= self.config.narrow_iterations
+          step_no = step_no + 1 {
         self.last_iterations += 1
         if self.last_iterations > self.config.max_iterations {
           raise DatalogError::resource_limit(
@@ -1410,24 +1419,19 @@ fn Engine::run_stratum(
           }
           let regs = rule_frames[ri]
           let ctx = self.setup_eval_ctx(
-            narrow_windows,
-            rule,
-            agg_caches,
-            rhs_by_rel,
-            rhs_list,
-            empty_dedups,
-            true,
+            narrow_windows, rule, agg_caches, rhs_by_rel, rhs_list, all_dedups, true,
             0,
           )
           let br0 = rule.branches.unsafe_get(0)
           if rule.pos_count == 0 {
             self.exec_ops(br0.ops, 0, regs, ctx)
           } else if self.branch_is_active(br0, narrow_windows) {
-            let dsets = rule_dedups[ri][0]
-            for d in dsets {
-              d.reset_generation()
+            let dlo = branch_dedup_starts[rule_br_base[ri]]
+            let dhi = branch_dedup_starts[rule_br_base[ri] + 1]
+            for di = dlo; di < dhi; di = di + 1 {
+              all_dedups[di].reset_generation()
             }
-            ctx.dedup_sets = dsets
+            ctx.dedup_base = dlo
             self.exec_ops(br0.ops, 0, regs, ctx)
           }
         }
@@ -1455,7 +1459,7 @@ fn Engine::run_stratum(
   self.credit_stratum_proofs(s, stratum_alloc_before)
   self.strata[s].initialized = true
   self.strata[s].last_seen_epoch = self.global_epoch
-  (did_recompute, did_narrow_run)
+  did_narrow_run
 }
 
 ///|
@@ -1476,8 +1480,7 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
       self.aborted = true
       let mut any_narrowing_ran = false
       for s = 0; s < cp.checked.strata_rels.length(); s = s + 1 {
-        let (_, narrowed) = self.run_stratum(cp, s)
-        if narrowed {
+        if self.run_stratum(cp, s) {
           any_narrowing_ran = true
         }
       }

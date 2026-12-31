@@ -24,7 +24,7 @@ fn ValTable::set_bsearch_pos(
   self : ValTable,
   lo0 : Int32,
   hi0 : Int32,
-  target : UInt,
+  target : UInt32,
 ) -> Int32 {
   let mut l = lo0
   let mut r = hi0
@@ -50,11 +50,7 @@ fn ValTable::set_contains(
 ) -> Bool {
   assert_set_tag(set_id)
   let idx = set_id.payload()
-  self.set_bsearch_pos(
-    self.set_offsets[idx],
-    self.set_offsets[idx + 1],
-    elem.0,
-  ) >=
+  self.set_bsearch_pos(self.set_offsets[idx], self.set_offsets[idx + 1], elem.0) >=
   0
 }
 
@@ -74,7 +70,7 @@ fn ValTable::set_range_is_subset(
   if len_s > len_b {
     return false
   }
-  if len_s <= (len_b >> 3) {
+  if len_s <= len_b >> 3 {
     let mut lo = b_lo
     for i = s_lo; i < s_hi; i = i + 1 {
       let pos = self.set_bsearch_pos(lo, b_hi, self.set_elems[i].0)
@@ -931,7 +927,7 @@ priv struct SetSortMemo {
 
 ///|
 fn SetSortMemo::new() -> SetSortMemo {
-  { slots: [], keys: [], vals: [] }
+  { slots: [], keys: [], vals: [], }
 }
 
 ///|
@@ -1071,11 +1067,7 @@ fn ValTable::sorted_set_semantic_memo(
     order.push(start + i)
   }
   order.sort_by((a, b) => {
-    self.semantic_compare_memo(
-      self.set_elems[a],
-      self.set_elems[b],
-      memo,
-    )
+    self.semantic_compare_memo(self.set_elems[a], self.set_elems[b], memo)
   })
   let out : Array[ValId] = Array(capacity=len)
   for i = 0; i < len; i = i + 1 {
@@ -1289,7 +1281,8 @@ fn ValTable::format_val(self : ValTable, id : ValId) -> String {
 /// Streams a deterministic human-readable representation of `Value` to `logger`
 /// using an explicit stack for nested `Set`s (Wasm32 stack-safe, zero O(depth^2) copies).
 fn write_public_value(v : Value, logger : &Logger) -> Unit {
-  let stack : Array[(Array[Value], Int32)] = []
+  let stack_arrs : Array[Array[Value]] = []
+  let stack_pos : Array[Int32] = []
   let write_leaf = fn(item : Value) -> Array[Value]? {
     match item {
       Int(i) => {
@@ -1350,23 +1343,31 @@ fn write_public_value(v : Value, logger : &Logger) -> Unit {
   }
   match write_leaf(v) {
     None => return
-    Some(xs) => stack.push((xs, 0))
+    Some(xs) => {
+      stack_arrs.push(xs)
+      stack_pos.push(0)
+    }
   }
-  while stack.length() > 0 {
-    let top_idx = stack.length() - 1
-    let (elems, pos) = stack[top_idx]
+  while stack_arrs.length() > 0 {
+    let top_idx = stack_arrs.length() - 1
+    let elems = stack_arrs[top_idx]
+    let pos = stack_pos[top_idx]
     if pos < elems.length() {
       if pos > 0 {
         logger.write_string(", ")
       }
-      stack[top_idx] = (elems, pos + 1)
+      stack_pos[top_idx] = pos + 1
       match write_leaf(elems[pos]) {
         None => ()
-        Some(sub) => stack.push((sub, 0))
+        Some(sub) => {
+          stack_arrs.push(sub)
+          stack_pos.push(0)
+        }
       }
     } else {
       logger.write_char(']')
-      ignore(stack.pop())
+      ignore(stack_arrs.pop())
+      ignore(stack_pos.pop())
     }
   }
 }
@@ -1572,11 +1573,7 @@ fn ValTable::str_split_set(
     if ids.length() >= next_compact {
       sort_dedup_valids_inplace(ids)
       let cur = ids.length()
-      let doubled = if cur >= 1_073_741_823 {
-        2_147_483_647
-      } else {
-        cur * 2
-      }
+      let doubled = if cur >= 1_073_741_823 { 2_147_483_647 } else { cur * 2 }
       next_compact = if doubled > 256 { doubled } else { 256 }
     }
   }
@@ -1770,7 +1767,8 @@ fn ValTable::val_to_str(
     written: 0,
   }
   let memo = SetSortMemo::new()
-  let stack : Array[(Array[ValId], Int32)] = []
+  let stack_arrs : Array[Array[ValId]] = []
+  let stack_pos : Array[Int32] = []
   let write_vid_leaf = fn(vid : ValId) -> Array[ValId]? raise DatalogError {
     let vt = vid.tag()
     if vt == TAG_INLINE_INT {
@@ -1829,23 +1827,31 @@ fn ValTable::val_to_str(
   }
   match write_vid_leaf(id) {
     None => ()
-    Some(xs) => stack.push((xs, 0))
+    Some(xs) => {
+      stack_arrs.push(xs)
+      stack_pos.push(0)
+    }
   }
-  while stack.length() > 0 {
-    let top_idx = stack.length() - 1
-    let (elems, pos) = stack[top_idx]
+  while stack_arrs.length() > 0 {
+    let top_idx = stack_arrs.length() - 1
+    let elems = stack_arrs[top_idx]
+    let pos = stack_pos[top_idx]
     if pos < elems.length() {
       if pos > 0 {
         w.bwrite_str(", ")
       }
-      stack[top_idx] = (elems, pos + 1)
+      stack_pos[top_idx] = pos + 1
       match write_vid_leaf(elems[pos]) {
         None => ()
-        Some(sub) => stack.push((sub, 0))
+        Some(sub) => {
+          stack_arrs.push(sub)
+          stack_pos.push(0)
+        }
       }
     } else {
       w.bwrite_ascii_char(']')
-      ignore(stack.pop())
+      ignore(stack_arrs.pop())
+      ignore(stack_pos.pop())
     }
   }
   self.intern_str(w.buf.to_string())

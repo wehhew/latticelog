@@ -11,14 +11,23 @@ priv enum BoundVal {
 }
 
 ///|
-fn lookup_shred_ctx(
-  stack : Array[(String, BoundVal)],
-  name : String,
-) -> BoundVal? {
+/// Shared work/context stack item for `json_shred.mbt` so traversal, validation,
+/// `Coalesce`, and lexical context stacks reuse one `Array[ShredWork]` monomorphization.
+priv enum ShredWork {
+  StepNode(ShredRule, Int32, Json, Int32) // (rule, step_idx, cur_json, depth)
+  PushCtx(String, BoundVal)
+  PopCtx(Int32) // truncate ctx stack back to saved len
+  CoalesceFrame(Array[ShredExpr], Int32)
+  ValExpr(ShredExpr, Int32)
+  ValRule(ShredRule, Map[String, Int32], Int32)
+}
+
+///|
+fn lookup_shred_ctx(stack : Array[ShredWork], name : String) -> BoundVal? {
   let mut i = stack.length() - 1
   while i >= 0 {
-    if stack[i].0 == name {
-      return Some(stack[i].1)
+    if stack[i] is PushCtx(k, v) && k == name {
+      return Some(v)
     }
     i -= 1
   }
@@ -66,7 +75,7 @@ priv enum ShredEvalResult {
 fn eval_shred_leaf(
   expr : ShredExpr,
   cur : Json,
-  ctx : Array[(String, BoundVal)],
+  ctx : Array[ShredWork],
   optional : Bool,
 ) -> ShredEvalResult raise DatalogError {
   match expr {
@@ -154,10 +163,10 @@ fn shred_miss_error_msg(expr : ShredExpr) -> String {
 fn eval_shred_expr_raw(
   expr : ShredExpr,
   cur : Json,
-  ctx : Array[(String, BoundVal)],
+  ctx : Array[ShredWork],
   optional : Bool,
 ) -> BoundVal? raise DatalogError {
-  let stack : Array[(Array[ShredExpr], Int32)] = []
+  let stack : Array[ShredWork] = []
   let mut cur_expr : ShredExpr? = Some(expr)
   while true {
     match cur_expr {
@@ -168,7 +177,7 @@ fn eval_shred_expr_raw(
             "ShredExpr::Coalesce must contain at least one candidate expression",
           )
         }
-        stack.push((cands, 1))
+        stack.push(CoalesceFrame(cands, 1))
         cur_expr = Some(cands[0])
       }
       Some(leaf) =>
@@ -181,9 +190,11 @@ fn eval_shred_expr_raw(
         let mut found_next = false
         while stack.length() > 0 {
           let top = stack.length() - 1
-          let (cands, next_i) = stack[top]
+          guard stack[top] is CoalesceFrame(cands, next_i) else {
+            abort("unreachable")
+          }
           if next_i < cands.length() {
-            stack[top] = (cands, next_i + 1)
+            stack[top] = CoalesceFrame(cands, next_i + 1)
             cur_expr = Some(cands[next_i])
             found_next = true
             break
@@ -249,40 +260,45 @@ fn validate_shred_const_value(
     Some(b) => b
     None => new_node_budget(MAX_SET_TREE_NODES)
   }
-  let stack : Array[(Array[Value], Int32)] = []
+  let stack_arrs : Array[Array[Value]] = []
+  let stack_pos : Array[Int32] = []
   match root {
     Float(d) => ignore(canon_float(d))
     Set(xs) => {
       if xs.length() > 0 {
         b.charge(1, "ShredExpr::Const Set")
       }
-      stack.push((xs, 0))
+      stack_arrs.push(xs)
+      stack_pos.push(0)
     }
     _ => return
   }
-  while stack.length() > 0 {
-    let top = stack.length() - 1
-    let (elems, pos) = stack[top]
+  while stack_arrs.length() > 0 {
+    let top = stack_arrs.length() - 1
+    let elems = stack_arrs[top]
+    let pos = stack_pos[top]
     if pos < elems.length() {
       let elem = elems[pos]
-      stack[top] = (elems, pos + 1)
+      stack_pos[top] = pos + 1
       b.charge(1, "ShredExpr::Const Set")
       match elem {
         Float(d) => ignore(canon_float(d))
         Set(sub) => {
-          if stack.length() >= MAX_SET_DEPTH {
+          if stack_arrs.length() >= MAX_SET_DEPTH {
             raise DatalogError::make(
               ResourceLimitExceeded,
               "nested Set depth exceeds limit \{MAX_SET_DEPTH}",
               hint="Flatten nested Set values to depth <= \{MAX_SET_DEPTH}.",
             )
           }
-          stack.push((sub, 0))
+          stack_arrs.push(sub)
+          stack_pos.push(0)
         }
         _ => ()
       }
     } else {
-      ignore(stack.pop())
+      ignore(stack_arrs.pop())
+      ignore(stack_pos.pop())
     }
   }
 }
@@ -298,10 +314,12 @@ fn validate_shred_expr(
   spec_expr_nodes : Ref[Int32],
   const_budget : NodeBudget,
 ) -> Unit raise DatalogError {
-  let stack : Array[(ShredExpr, Int32)] = [(root, 0)]
+  let stack : Array[ShredWork] = [ValExpr(root, 0)]
   let mut nodes = 0
   while stack.length() > 0 {
-    let (e, depth) = stack.pop().unwrap()
+    guard stack.pop().unwrap() is ValExpr(e, depth) else {
+      abort("unreachable")
+    }
     nodes += 1
     if nodes > MAX_SHRED_EXPR_NODES {
       raise DatalogError::make(
@@ -358,7 +376,7 @@ fn validate_shred_expr(
           )
         }
         for i = cands.length() - 1; i >= 0; i = i - 1 {
-          stack.push((cands[i], depth + 1))
+          stack.push(ValExpr(cands[i], depth + 1))
         }
       }
       SelfVal | Field(_) | Path(_) => ()
@@ -384,16 +402,18 @@ fn Engine::validate_shred_spec(
       "ShredSpec expanded rule count exceeded limit (\{MAX_SHRED_RULE_NODES})",
     )
   }
-  let work : Array[(ShredRule, Map[String, Int32], Int32)] = []
+  let work : Array[ShredWork] = []
   let empty_env : Map[String, Int32] = Map([])
   for i = spec.rules.length() - 1; i >= 0; i = i - 1 {
-    work.push((spec.rules[i], empty_env, 0))
+    work.push(ValRule(spec.rules[i], empty_env, 0))
   }
   let mut rule_nodes = 0
   let spec_expr_nodes : Ref[Int32] = Ref(0)
   let const_budget = new_node_budget(MAX_SET_TREE_NODES)
   while work.length() > 0 {
-    let (rule, parent_env, depth) = work.pop().unwrap()
+    guard work.pop().unwrap() is ValRule(rule, parent_env, depth) else {
+      abort("unreachable")
+    }
     rule_nodes += 1
     if rule_nodes > MAX_SHRED_RULE_NODES {
       raise DatalogError::make(
@@ -462,17 +482,10 @@ fn Engine::validate_shred_spec(
         )
       }
       for i = rule.children.length() - 1; i >= 0; i = i - 1 {
-        work.push((rule.children[i], env, depth + 1))
+        work.push(ValRule(rule.children[i], env, depth + 1))
       }
     }
   }
-}
-
-///|
-priv enum ShredWork {
-  StepNode(ShredRule, Int32, Json, Int32) // (rule, step_idx, cur_json, depth)
-  PushCtx(String, BoundVal)
-  PopCtx(Int32) // truncate ctx stack back to saved len
 }
 
 ///|
@@ -490,7 +503,7 @@ pub fn Engine::load_json_shred(
   errdefer self.vt.rollback_to(snap)
 
   let stager = new_fact_batch_stager(self.tables.length())
-  let ctx : Array[(String, BoundVal)] = []
+  let ctx : Array[ShredWork] = []
   let work : Array[ShredWork] = []
   let max_shred_steps = shred_step_limit(self.config.max_arena_cells)
   let mut shred_steps = 0
@@ -500,7 +513,7 @@ pub fn Engine::load_json_shred(
 
   while work.length() > 0 {
     match work.pop().unwrap() {
-      PushCtx(name, bv) => ctx.push((name, bv))
+      PushCtx(name, bv) => ctx.push(PushCtx(name, bv))
       PopCtx(target_len) =>
         while ctx.length() > target_len {
           ignore(ctx.pop())
@@ -649,7 +662,7 @@ pub fn Engine::load_json_shred(
           let mut skipped = false
           for pair in rule.bind {
             match eval_shred_expr_raw(pair.1, cur, ctx, rule.optional) {
-              Some(bv) => ctx.push((pair.0, bv))
+              Some(bv) => ctx.push(PushCtx(pair.0, bv))
               None => {
                 skipped = true
                 break
@@ -714,6 +727,7 @@ pub fn Engine::load_json_shred(
           }
         }
       }
+      CoalesceFrame(_) | ValExpr(_) | ValRule(_) => abort("unreachable")
     }
   }
   stager.commit(self)

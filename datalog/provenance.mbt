@@ -169,10 +169,7 @@ fn ProofArena::bump_dead_hint(self : ProofArena, delta : Int32) -> Unit {
 }
 
 ///|
-fn ProofArena::update_next_gc_at(
-  self : ProofArena,
-  live_count : Int32,
-) -> Unit {
+fn ProofArena::update_next_gc_at(self : ProofArena, live_count : Int32) -> Unit {
   self.dead_hint = 0
   let doubled = live_count * 2
   self.next_gc_at = if doubled > PROOF_GC_MIN_THRESHOLD && doubled > live_count {
@@ -464,7 +461,7 @@ priv struct SparseIntSet {
 
 ///|
 fn new_sparse_int_set() -> SparseIntSet {
-  { keys: [], mask: 0, len: 0 }
+  { keys: [], mask: 0, len: 0, }
 }
 
 ///|
@@ -541,10 +538,20 @@ fn find_local_pid(reachable : Array[Int32], target : Int32) -> Int32 {
 }
 
 ///|
+fn json_i32(n : Int32) -> Json {
+  Json::number(n.to_double())
+}
+
+///|
+fn json_local_pid(reachable : Array[Int32], id : Int32) -> Json {
+  json_i32(find_local_pid(reachable, id))
+}
+
+///|
 fn encode_local_ids(reachable : Array[Int32], ids : ArrayView[Int32]) -> Json {
   let xs : Array[Json] = Array(capacity=ids.length())
   for id in ids {
-    xs.push(Json::number(find_local_pid(reachable, id).to_double()))
+    xs.push(json_local_pid(reachable, id))
   }
   Json::array(xs)
 }
@@ -558,7 +565,10 @@ priv struct ProofJsonCtx {
 }
 
 ///|
-fn ProofJsonCtx::vid(self : ProofJsonCtx, vid : ValId) -> Json raise DatalogError {
+fn ProofJsonCtx::vid(
+  self : ProofJsonCtx,
+  vid : ValId,
+) -> Json raise DatalogError {
   encode_value_json(
     self.vt.materialize_bounded_opt(vid, self.memo, self.mat_budget),
     AsString,
@@ -591,7 +601,7 @@ fn export_proof_dag_json(
   root_pid : Int32,
   vt : ValTable,
   schemas : Array[RelSchema],
-  rules : Array[CompiledRule],
+  rules : FixedArray[CompiledRule],
 ) -> Json raise DatalogError {
   let visited = new_sparse_int_set()
   let reachable : Array[Int32] = []
@@ -677,7 +687,7 @@ fn export_proof_dag_json(
         if val is Some(v) {
           obj["value"] = enc.vid(v)
         }
-        obj["epoch"] = Json::number(epoch.to_double())
+        obj["epoch"] = json_i32(epoch)
       }
       RuleDerivation(
         rule_id~,
@@ -689,7 +699,7 @@ fn export_proof_dag_json(
         aggregates~,
       ) => {
         obj["type"] = Json::string("RuleDerivation")
-        obj["rule_id"] = Json::number(rule_id.to_double())
+        obj["rule_id"] = json_i32(rule_id)
         let rname = if rule_id >= 0 && rule_id < rules.length() {
           rules[rule_id].rule_name
         } else {
@@ -712,7 +722,7 @@ fn export_proof_dag_json(
           ao["op"] = Json::string(agg_op_name(a.op))
           ao["rel"] = safe_json_string(schemas[a.rel_id].name)
           ao["group_key"] = enc.vids(a.group_key)
-          ao["matched_count"] = Json::number(a.matched_count.to_double())
+          ao["matched_count"] = json_i32(a.matched_count)
           ao["result"] = enc.vid(a.result)
           aggs.push(Json::object(ao))
         }
@@ -741,18 +751,14 @@ fn export_proof_dag_json(
         obj["type"] = Json::string("Widened")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = enc.vids(key)
-        obj["prev_node"] = Json::number(
-          find_local_pid(reachable, prev_id).to_double(),
-        )
-        obj["trigger_node"] = Json::number(
-          find_local_pid(reachable, trigger_id).to_double(),
-        )
+        obj["prev_node"] = json_local_pid(reachable, prev_id)
+        obj["trigger_node"] = json_local_pid(reachable, trigger_id)
         obj["prev_value"] = enc.vid(prev_val)
         obj["trigger_value"] = enc.vid(trigger_val)
         obj["joined_value"] = enc.vid(joined_val)
         obj["widened_value"] = enc.vid(widened_val)
-        obj["upgrades_count"] = Json::number(upgrades_count.to_double())
-        obj["threshold_k"] = Json::number(threshold_k.to_double())
+        obj["upgrades_count"] = json_i32(upgrades_count)
+        obj["threshold_k"] = json_i32(threshold_k)
       }
       Narrowed(
         rel_id~,
@@ -767,16 +773,12 @@ fn export_proof_dag_json(
         obj["type"] = Json::string("Narrowed")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
         obj["key"] = enc.vids(key)
-        obj["prior_node"] = Json::number(
-          find_local_pid(reachable, prior_id).to_double(),
-        )
-        obj["rhs_node"] = Json::number(
-          find_local_pid(reachable, rhs_id).to_double(),
-        )
+        obj["prior_node"] = json_local_pid(reachable, prior_id)
+        obj["rhs_node"] = json_local_pid(reachable, rhs_id)
         obj["prior_value"] = enc.vid(prior_val)
         obj["rhs_value"] = enc.vid(rhs_val)
         obj["narrowed_value"] = enc.vid(narrowed_val)
-        obj["step"] = Json::number(step.to_double())
+        obj["step"] = json_i32(step)
       }
       NegatedAbsence(
         rel_id~,
@@ -801,8 +803,8 @@ fn export_proof_dag_json(
         if val_pattern is Some(vp) {
           obj["val_pattern"] = enc.vid(vp)
         }
-        obj["stratum"] = Json::number(stratum.to_double())
-        obj["epoch"] = Json::number(epoch.to_double())
+        obj["stratum"] = json_i32(stratum)
+        obj["epoch"] = json_i32(epoch)
         match reason {
           AbsentInStratum => obj["reason"] = Json::string("absent_in_stratum")
           BottomValue => obj["reason"] = Json::string("bottom_value")
@@ -818,10 +820,8 @@ fn export_proof_dag_json(
   }
 
   let root_obj : Map[String, Json] = Map([])
-  root_obj["version"] = Json::number(1.0)
-  root_obj["root"] = Json::number(
-    find_local_pid(reachable, root_pid).to_double(),
-  )
+  root_obj["version"] = json_i32(1)
+  root_obj["root"] = json_local_pid(reachable, root_pid)
   root_obj["nodes"] = Json::object(nodes_obj)
   Json::object(root_obj)
 }

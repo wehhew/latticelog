@@ -847,8 +847,7 @@ fn decode_json_int(j : Json) -> Int64 raise DatalogError {
       if d < MIN_SAFE_JSON_F64 || d > MAX_SAFE_JSON_F64 {
         ignore(
           check_safe_json_int_f64(
-            d,
-            "Use `load_json_str_rows` / `@json.parse(..., preserve_number_repr=true)`, or encode Int64 as a JSON string.",
+            d, "Use `load_json_str_rows` / `@json.parse(..., preserve_number_repr=true)`, or encode Int64 as a JSON string.",
           ),
         )
       }
@@ -1045,27 +1044,31 @@ fn decode_json_set_to_value_with(
   }
   let budget = new_node_budget(node_limit)
   budget.charge(1, "JSON Set")
-  let frames : Array[(Array[Json], Int32, Array[Value])] = [
-    (root_elems, 0, Array(capacity=bounded_cap(root_elems.length(), budget))),
+  let frame_jsons : Array[Json] = [root]
+  let frame_pos : Array[Int32] = [0]
+  let frame_accs : Array[Array[Value]] = [
+    Array(capacity=bounded_cap(root_elems.length(), budget)),
   ]
   while true {
-    let top_idx = frames.length() - 1
-    let (src, pos, acc) = frames[top_idx]
+    let top_idx = frame_jsons.length() - 1
+    guard frame_jsons[top_idx] is Array(src) else { abort("unreachable") }
+    let pos = frame_pos[top_idx]
+    let acc = frame_accs[top_idx]
     if pos < src.length() {
       let elem = src[pos]
-      frames[top_idx] = (src, pos + 1, acc)
+      frame_pos[top_idx] = pos + 1
       match elem {
         Array(sub) => {
-          if frames.length() >= MAX_SET_JSON_DEPTH {
+          if frame_jsons.length() >= MAX_SET_JSON_DEPTH {
             raise DatalogError::make(
               InvalidJson,
               "nested Set depth exceeds limit \{MAX_SET_JSON_DEPTH}",
             )
           }
           budget.charge(1, "JSON Set")
-          frames.push(
-            (sub, 0, Array(capacity=bounded_cap(sub.length(), budget))),
-          )
+          frame_jsons.push(elem)
+          frame_pos.push(0)
+          frame_accs.push(Array(capacity=bounded_cap(sub.length(), budget)))
         }
         other => {
           budget.charge(1, "JSON Set")
@@ -1078,11 +1081,13 @@ fn decode_json_set_to_value_with(
       }
     } else {
       let sv = Value::Set(acc)
-      ignore(frames.pop())
-      if frames.length() == 0 {
+      ignore(frame_jsons.pop())
+      ignore(frame_pos.pop())
+      ignore(frame_accs.pop())
+      if frame_jsons.length() == 0 {
         return sv
       }
-      frames[frames.length() - 1].2.push(sv)
+      frame_accs[frame_accs.length() - 1].push(sv)
     }
   }
   Set([])
@@ -1266,14 +1271,20 @@ fn decode_json_row_for_schema(
 /// Iterative read-only `Set` JSON decoder (zero `ValTable` mutation, capped at
 /// `MAX_SET_JSON_DEPTH` and `MAX_SET_TREE_NODES`).
 fn decode_json_set_to_value_iter(root : Json) -> Value raise DatalogError {
-  decode_json_set_to_value_with(root, MAX_SET_TREE_NODES, JSON_KEY_PRECISION_HINT)
+  decode_json_set_to_value_with(
+    root,
+    MAX_SET_TREE_NODES,
+    JSON_KEY_PRECISION_HINT,
+  )
 }
 
 ///|
 /// Read-only `Any` JSON decoder matching `decode_json_any_scalar` with zero `ValTable` mutation.
 fn decode_json_any_scalar_to_value(j : Json) -> Value raise DatalogError {
   decode_json_any_scalar_to_value_with(
-    j, MAX_SET_TREE_NODES, JSON_KEY_PRECISION_HINT,
+    j,
+    MAX_SET_TREE_NODES,
+    JSON_KEY_PRECISION_HINT,
   )
 }
 
