@@ -495,9 +495,122 @@ class TestEndToEndDogfoodAudit(unittest.TestCase):
                     self.fail("LATTICELOG_REQUIRE_SARIF_SCHEMA=1 requires python jsonschema or node ajv")
             else:
                 schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
-                jsonschema.validate(instance=clean_sarif, schema=schema)
-                jsonschema.validate(instance=sarif, schema=schema)
-                jsonschema.validate(instance=sarif_raw, schema=schema)
+                checker = jsonschema.FormatChecker()
+                if require_schema:
+                    self.assertIn("uri", checker.checkers)
+                    self.assertIn("uri-reference", checker.checkers)
+                validator = jsonschema.Draft4Validator(schema, format_checker=checker)
+                validator.validate(clean_sarif)
+                validator.validate(sarif)
+                validator.validate(sarif_raw)
+
+    def test_sarif_hardening_dot_segments_single_encoding_deep_chain_and_malformed_nodes(self) -> None:
+        # 1. RFC 3986 dot-segment resolution & segment space preservation
+        self.assertEqual(audit._normalize_artifact_uri("docs/zh/../01.md"), "docs/01.md")
+        self.assertEqual(audit._normalize_artifact_uri("a/b/../c.mbt"), "a/c.mbt")
+        self.assertEqual(audit._normalize_artifact_uri("foo/ bar.md"), "foo/%20bar.md")
+
+        # 2. No double percent-encoding in codeFlows fallback URI
+        space_report = {
+            "ok": True,
+            "engine_version": "0.2.2",
+            "blocking": [
+                {
+                    "group": "docs",
+                    "relation": "OrphanDoc",
+                    "row": {"path": "docs/my guide.md"},
+                    "proof": {
+                        "version": 1,
+                        "root": 1,
+                        "nodes": {
+                            "0": {
+                                "type": "NegatedAbsence",
+                                "rel": "ReachableDoc",
+                                "key_pattern": ["docs/my guide.md"],
+                            },
+                            "1": {
+                                "type": "RuleDerivation",
+                                "rule_id": 0,
+                                "head": {"rel": "OrphanDoc", "key": ["docs/my guide.md"]},
+                                "premises": [],
+                                "negations": [0],
+                            },
+                        },
+                    },
+                }
+            ],
+        }
+        space_sarif = audit.build_sarif_report(space_report)
+        res0 = space_sarif["runs"][0]["results"][0]
+        self.assertEqual(
+            res0["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "docs/my%20guide.md",
+        )
+        for hop in res0["codeFlows"][0]["threadFlows"][0]["locations"]:
+            self.assertEqual(
+                hop["location"]["physicalLocation"]["artifactLocation"]["uri"],
+                "docs/my%20guide.md",
+            )
+
+        # 3. Deep linear chain (1,500 nodes) must not hit Python RecursionError
+        deep_nodes: dict[str, dict] = {
+            "0": {"type": "EdbFact", "rel": "ProdFile", "key": ["a.mbt"]}
+        }
+        for i in range(1, 1500):
+            deep_nodes[str(i)] = {
+                "type": "RuleDerivation",
+                "rule_id": 0,
+                "head": {"rel": "FileDep", "key": [f"f{i}.mbt"]},
+                "premises": [i - 1],
+            }
+        deep_cfs = audit._proof_dag_to_sarif_code_flows(
+            {"version": 1, "root": 1499, "nodes": deep_nodes},
+            {},
+            "datalog/a.mbt",
+            1,
+            max_hops=8,
+            max_flows=2,
+        )
+        self.assertEqual(len(deep_cfs), 1)
+        self.assertEqual(len(deep_cfs[0]["threadFlows"][0]["locations"]), 8)
+
+        # 4. Malformed / unknown ProofNode and bad root must never crash
+        for bad_dag in (
+            {"version": 1, "root": None, "nodes": {}},
+            {"version": 1, "root": 0, "nodes": {"0": {"type": "Widened", "rel": "X", "key": ["a"]}}},
+            {
+                "version": 1,
+                "root": 1,
+                "nodes": {
+                    "0": {"type": "Truncated"},
+                    "1": {"type": "RuleDerivation", "rule_id": 0, "head": {"rel": "A", "key": ["x"]}, "premises": None},
+                },
+            },
+        ):
+            cfs = audit._proof_dag_to_sarif_code_flows(bad_dag, {}, "datalog/a.mbt", 1)
+            self.assertIsInstance(cfs, list)
+
+        # 5. Dropped long candidate chain must NOT trigger false-positive truncatedHops
+        mixed_nodes = {
+            "0": {"type": "EdbFact", "rel": "ProdFile", "key": ["short.mbt"]},
+            "1": {"type": "EdbFact", "rel": "ProdFile", "key": ["l1.mbt"]},
+            "2": {"type": "RuleDerivation", "rule_id": 0, "head": {"rel": "FileDep", "key": ["l2.mbt"]}, "premises": [1]},
+            "3": {"type": "RuleDerivation", "rule_id": 0, "head": {"rel": "FileDep", "key": ["l3.mbt"]}, "premises": [2]},
+            "4": {"type": "RuleDerivation", "rule_id": 0, "head": {"rel": "FileDep", "key": ["l4.mbt"]}, "premises": [3]},
+            "5": {"type": "LatticeJoin", "rel": "Top", "key": ["k"], "value": 1, "inputs": [0, 4]},
+        }
+        mixed_cfs = audit._proof_dag_to_sarif_code_flows(
+            {"version": 1, "root": 5, "nodes": mixed_nodes},
+            {},
+            "datalog/a.mbt",
+            1,
+            max_hops=3,
+            max_flows=1,
+        )
+        self.assertEqual(len(mixed_cfs[0]["threadFlows"]), 1)
+        self.assertEqual(len(mixed_cfs[0]["threadFlows"][0]["locations"]), 2)
+        self.assertNotIn("truncatedHops", mixed_cfs[0].get("properties", {}))
+        self.assertTrue(mixed_cfs[0]["properties"]["truncatedFlows"])
 
 
 if __name__ == "__main__":

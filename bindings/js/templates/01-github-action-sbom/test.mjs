@@ -257,6 +257,22 @@ test("Template 01: multi-hop SBOM SARIF 2.1.0 resolves distinct per-hop manifest
       }
     }
 
+    // Regression: spaces in manifestUri must be encoded once (%20), never double-encoded (%2520)
+    const spaceSarif = buildSbomSarifReport(report, {
+      manifestUri: "my dir/package lock.json",
+    });
+    const spaceVuln = spaceSarif.runs[0].results.find((r) => r.ruleId === "LL-SBOM-VULN");
+    assert.equal(
+      spaceVuln.locations[0].physicalLocation.artifactLocation.uri,
+      "my%20dir/package%20lock.json",
+    );
+    for (const h of spaceVuln.codeFlows[0].threadFlows[0].locations) {
+      assert.equal(
+        h.location.physicalLocation.artifactLocation.uri,
+        "my%20dir/package%20lock.json",
+      );
+    }
+
     // Validate against official OASIS SARIF 2.1.0 schema when configured (mandatory when LATTICELOG_REQUIRE_SARIF_SCHEMA=1)
     const schemaPath = process.env.LATTICELOG_SARIF_SCHEMA_PATH;
     if (process.env.LATTICELOG_REQUIRE_SARIF_SCHEMA === "1") {

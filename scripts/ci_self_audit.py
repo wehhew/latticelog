@@ -1479,22 +1479,28 @@ _AUDIT_RULE_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 
+def _normalize_path_segments_to_uri(raw: str) -> str:
+    cleaned = re.sub(r"^[A-Za-z]:", "", raw.strip().replace("\\", "/")).lstrip("/")
+    if not cleaned:
+        return ""
+    stack: list[str] = []
+    for seg in cleaned.split("/"):
+        if seg == "" or seg == ".":
+            continue
+        if seg == "..":
+            if stack:
+                stack.pop()
+            continue
+        stack.append(_url_quote(seg, safe="-_.!~*'()"))
+    return "/".join(stack)
+
+
 def _normalize_artifact_uri(raw: str | None, fallback: str = "datalog/moon.mod") -> str:
-    cleaned = re.sub(r"^[A-Za-z]:", "", str(raw or "").strip().replace("\\", "/")).lstrip("/")
-    segs = [
-        _url_quote(seg.strip(), safe="-_.!~*'()")
-        for seg in cleaned.split("/")
-        if seg.strip() not in ("", ".", "..")
-    ]
-    if segs:
-        return "/".join(segs)
-    fb = re.sub(r"^[A-Za-z]:", "", fallback.strip().replace("\\", "/")).lstrip("/")
-    fb_segs = [
-        _url_quote(seg.strip(), safe="-_.!~*'()")
-        for seg in fb.split("/")
-        if seg.strip() not in ("", ".", "..")
-    ]
-    return "/".join(fb_segs) if fb_segs else "datalog/moon.mod"
+    resolved = _normalize_path_segments_to_uri(str(raw or ""))
+    if resolved:
+        return resolved
+    fb = _normalize_path_segments_to_uri(fallback)
+    return fb if fb else "datalog/moon.mod"
 
 
 def _compute_partial_fingerprint(parts: list[Any]) -> str:
@@ -1525,35 +1531,69 @@ def _sanitize_sarif_kinds(kinds: list[str] | None) -> list[str] | None:
     return out or None
 
 
+def _is_strict_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _proof_node_deps(node: dict[str, Any]) -> list[int]:
+    if not isinstance(node, dict):
+        return []
     ntype = node.get("type")
     if ntype in ("EdbFact", "NegatedAbsence"):
         return []
+    out: list[int] = []
     if ntype == "RuleDerivation":
-        return [int(x) for x in node.get("premises", [])] + [
-            int(x) for x in node.get("negations", [])
-        ]
+        for field in ("premises", "negations"):
+            vals = node.get(field)
+            if isinstance(vals, list):
+                for x in vals:
+                    if _is_strict_int(x):
+                        out.append(x)
+        return out
     if ntype == "LatticeJoin":
-        return [int(x) for x in node.get("inputs", [])]
+        vals = node.get("inputs")
+        if isinstance(vals, list):
+            for x in vals:
+                if _is_strict_int(x):
+                    out.append(x)
+        return out
     if ntype == "Widened":
-        return [int(node["prev_node"]), int(node["trigger_node"])]
+        for field in ("prev_node", "trigger_node"):
+            x = node.get(field)
+            if _is_strict_int(x):
+                out.append(x)
+        return out
     if ntype == "Narrowed":
-        return [int(node["prior_node"]), int(node["rhs_node"])]
+        for field in ("prior_node", "rhs_node"):
+            x = node.get(field)
+            if _is_strict_int(x):
+                out.append(x)
+        return out
     return []
 
 
 def _format_proof_node_brief(nid: int, node: dict[str, Any]) -> str:
+    if not isinstance(node, dict):
+        return f"#{nid} [Unknown]"
     ntype = node.get("type", "Unknown")
     if ntype == "EdbFact":
-        return f"#{nid} [EdbFact] {node.get('rel')}({', '.join(str(x) for x in node.get('key', []))})"
+        key = node.get("key")
+        kstr = ", ".join(str(x) for x in key) if isinstance(key, list) else ""
+        return f"#{nid} [EdbFact] {node.get('rel')}({kstr})"
     if ntype == "RuleDerivation":
-        head = node.get("head", {})
+        head = node.get("head") if isinstance(node.get("head"), dict) else {}
+        hkey = head.get("key")
+        kstr = ", ".join(str(x) for x in hkey) if isinstance(hkey, list) else ""
         rname = node.get("rule_name") or f"Rule #{node.get('rule_id', '?')}"
-        return f"#{nid} [{rname}] {head.get('rel')}({', '.join(str(x) for x in head.get('key', []))})"
+        return f"#{nid} [{rname}] {head.get('rel')}({kstr})"
     if ntype == "NegatedAbsence":
-        return f"#{nid} [NegatedAbsence] not {node.get('rel')}({', '.join(str(x) for x in node.get('key_pattern', []))})"
+        kp = node.get("key_pattern")
+        kstr = ", ".join(str(x) for x in kp) if isinstance(kp, list) else ""
+        return f"#{nid} [NegatedAbsence] not {node.get('rel')}({kstr})"
     if ntype == "LatticeJoin":
-        return f"#{nid} [LatticeJoin] {node.get('rel')}({', '.join(str(x) for x in node.get('key', []))}; {node.get('value')})"
+        key = node.get("key")
+        kstr = ", ".join(str(x) for x in key) if isinstance(key, list) else ""
+        return f"#{nid} [LatticeJoin] {node.get('rel')}({kstr}; {node.get('value')})"
     return f"#{nid} [{ntype}] {node.get('rel', '')}"
 
 
@@ -1571,7 +1611,7 @@ def _resolve_proof_node_location(
     ntype = node.get("type")
     if ntype == "EdbFact":
         rel = node.get("rel", "")
-        key = node.get("key", [])
+        key = node.get("key") if isinstance(node.get("key"), list) else []
         if rel == "FnCall" and len(key) >= 2:
             caller, callee = str(key[0]), str(key[1])
             loc = fn_call_lines.get((caller, callee)) or fn_def_lines.get(caller)
@@ -1608,9 +1648,9 @@ def _resolve_proof_node_location(
         return fallback_uri, fallback_line, ["branch", "false"]
 
     if ntype == "RuleDerivation":
-        head = node.get("head", {})
+        head = node.get("head") if isinstance(node.get("head"), dict) else {}
         hrel = head.get("rel", "")
-        hkey = head.get("key", [])
+        hkey = head.get("key") if isinstance(head.get("key"), list) else []
         if hrel in ("FileDep", "FileDist", "UnexpectedLayerViolation", "FileMutualCycle", "UnexpectedFileCycle") and len(hkey) >= 1:
             return f"datalog/{hkey[0]}", 1, ["value"]
         if hrel in ("BrokenDocLink", "BrokenPackageReadmeLink") and len(hkey) >= 2:
@@ -1628,71 +1668,91 @@ def _resolve_proof_node_location(
 def _extract_dag_chains_bounded(
     dag: dict[str, Any], max_flows: int
 ) -> tuple[list[list[int]], bool]:
-    nodes = dag.get("nodes", {})
-    root = int(dag["root"])
-    memo: dict[int, tuple[list[list[int]], bool]] = {}
-    visiting: set[int] = set()
+    nodes = dag.get("nodes")
+    raw_root = dag.get("root")
+    if not isinstance(nodes, dict) or not _is_strict_int(raw_root):
+        return [], False
+    root = int(raw_root)
+    # Cons-cell step: (nid, leaf_deps_tuple, prev_step_or_None)
+    memo: dict[int, tuple[list[tuple[int, tuple[int, ...], Any]], bool]] = {}
+    in_stack: set[int] = set()
 
     def is_leaf(nid: int) -> bool:
         n = nodes.get(str(nid))
         return not isinstance(n, dict) or n.get("type") in ("EdbFact", "NegatedAbsence")
 
-    def visit(nid: int) -> tuple[list[list[int]], bool]:
-        if nid in memo:
-            return memo[nid]
-        if nid in visiting:
-            return [[nid]], False
-        node = nodes.get(str(nid))
-        if not isinstance(node, dict):
-            return [[nid]], False
-        deps = _proof_node_deps(node)
-        if not deps:
-            res = ([[nid]], False)
-            memo[nid] = res
-            return res
+    # Explicit iterative post-order DFS stack: (nid, expanded, child_deps, leaf_deps_tuple)
+    stack: list[tuple[int, bool, list[int], tuple[int, ...]]] = [(root, False, [], ())]
 
-        visiting.add(nid)
-        out: list[list[int]] = []
-        truncated = False
+    while stack:
+        nid, expanded, child_deps, leaf_deps = stack.pop()
+        if not expanded:
+            if nid in memo or nid in in_stack:
+                continue
+            node = nodes.get(str(nid))
+            if not isinstance(node, dict):
+                memo[nid] = ([(nid, (), None)], False)
+                continue
+            deps = _proof_node_deps(node)
+            if not deps:
+                memo[nid] = ([(nid, (), None)], False)
+                continue
 
-        if node.get("type") == "RuleDerivation":
-            derived_deps = [d for d in deps if not is_leaf(d)]
-            leaf_deps = [d for d in deps if is_leaf(d)]
-            if not derived_deps:
-                out.append([*leaf_deps, nid])
+            if node.get("type") == "RuleDerivation":
+                derived = [d for d in deps if not is_leaf(d)]
+                leaves = tuple(d for d in deps if is_leaf(d))
+                if not derived:
+                    memo[nid] = ([(nid, leaves, None)], False)
+                    continue
+                in_stack.add(nid)
+                stack.append((nid, True, derived, leaves))
+                pushed: set[int] = set()
+                for d in reversed(derived):
+                    if d not in memo and d not in in_stack and d not in pushed:
+                        pushed.add(d)
+                        stack.append((d, False, [], ()))
             else:
-                for d in derived_deps:
-                    if len(out) >= max_flows:
-                        truncated = True
-                        break
-                    sub_chains, sub_trunc = visit(d)
-                    if sub_trunc:
-                        truncated = True
-                    for ch in sub_chains:
-                        if len(out) >= max_flows:
-                            truncated = True
-                            break
-                        out.append([*ch, *leaf_deps, nid])
+                in_stack.add(nid)
+                stack.append((nid, True, deps, ()))
+                pushed = set()
+                for d in reversed(deps):
+                    if d not in memo and d not in in_stack and d not in pushed:
+                        pushed.add(d)
+                        stack.append((d, False, [], ()))
         else:
-            for d in deps:
+            in_stack.discard(nid)
+            if nid in memo:
+                continue
+            out: list[tuple[int, tuple[int, ...], Any]] = []
+            truncated = False
+            for d in child_deps:
                 if len(out) >= max_flows:
                     truncated = True
                     break
-                sub_chains, sub_trunc = visit(d)
+                sub_tails, sub_trunc = memo.get(d, ([(d, (), None)], False))
                 if sub_trunc:
                     truncated = True
-                for ch in sub_chains:
+                for tail in sub_tails:
                     if len(out) >= max_flows:
                         truncated = True
                         break
-                    out.append([*ch, nid])
+                    out.append((nid, leaf_deps, tail))
+            memo[nid] = (out if out else [(nid, leaf_deps, None)], truncated)
 
-        visiting.remove(nid)
-        res = (out if out else [[nid]], truncated)
-        memo[nid] = res
-        return res
-
-    return visit(root)
+    root_tails, root_trunc = memo.get(root, ([(root, (), None)], False))
+    materialized: list[list[int]] = []
+    for tail in root_tails:
+        steps: list[tuple[int, tuple[int, ...]]] = []
+        cur: Any = tail
+        while cur is not None:
+            steps.append((cur[0], cur[1]))
+            cur = cur[2]
+        chain: list[int] = []
+        for s_nid, s_leaves in reversed(steps):
+            chain.extend(s_leaves)
+            chain.append(s_nid)
+        materialized.append(chain)
+    return materialized, root_trunc
 
 
 def _proof_dag_to_sarif_code_flows(
@@ -1704,10 +1764,15 @@ def _proof_dag_to_sarif_code_flows(
     max_hops: int = 32,
     max_flows: int = 4,
 ) -> list[dict[str, Any]]:
-    if not isinstance(dag, dict) or "root" not in dag or not isinstance(dag.get("nodes"), dict):
+    if (
+        not isinstance(dag, dict)
+        or not _is_strict_int(dag.get("root"))
+        or not isinstance(dag.get("nodes"), dict)
+    ):
         return []
     nodes = dag["nodes"]
-    if str(dag["root"]) not in nodes:
+    root_id = int(dag["root"])
+    if str(root_id) not in nodes:
         return []
 
     max_hops = max(1, int(max_hops))
@@ -1734,7 +1799,7 @@ def _proof_dag_to_sarif_code_flows(
             phys: dict[str, Any] = {
                 "artifactLocation": {"uri": _normalize_artifact_uri(uri, fallback_uri)}
             }
-            if isinstance(lineno, int) and lineno >= 1:
+            if _is_strict_int(lineno) and lineno >= 1:
                 phys["region"] = {"startLine": lineno}
             loc_obj: dict[str, Any] = {
                 "physicalLocation": phys,
@@ -1748,7 +1813,6 @@ def _proof_dag_to_sarif_code_flows(
         total_steps = len(hops)
         truncated = total_steps > max_hops
         if truncated:
-            any_hop_trunc = True
             if max_hops == 1:
                 emitted = [hops[-1]]
             else:
@@ -1783,6 +1847,9 @@ def _proof_dag_to_sarif_code_flows(
             truncated_flows = True
             break
 
+        if truncated:
+            any_hop_trunc = True
+
         tf_obj: dict[str, Any] = {
             "id": f"flow-{len(thread_flows) + 1}",
             "locations": tfls,
@@ -1802,7 +1869,7 @@ def _proof_dag_to_sarif_code_flows(
     if not thread_flows:
         return []
 
-    msg = f"Why-Provenance derivation for root proof node #{dag['root']}"
+    msg = f"Why-Provenance derivation for root proof node #{root_id}"
     notes: list[str] = []
     if any_hop_trunc:
         notes.append(f"hops truncated to maxHops={max_hops}")
@@ -1861,7 +1928,8 @@ def _resolve_blocking_primary_location(
                     isinstance(node, dict)
                     and node.get("type") == "EdbFact"
                     and node.get("rel") == "FnCall"
-                    and len(node.get("key", [])) >= 2
+                    and isinstance(node.get("key"), list)
+                    and len(node["key"]) >= 2
                 ):
                     caller, callee = str(node["key"][0]), str(node["key"][1])
                     loc = fn_call_lines.get((caller, callee)) or fn_def_lines.get(caller)
@@ -1955,7 +2023,7 @@ def build_sarif_report(
             uri = _normalize_artifact_uri(uri_raw)
 
             phys: dict[str, Any] = {"artifactLocation": {"uri": uri}}
-            if isinstance(lineno, int) and lineno >= 1:
+            if _is_strict_int(lineno) and lineno >= 1:
                 phys["region"] = {"startLine": lineno}
 
             row_canon = json.dumps(row, sort_keys=True, ensure_ascii=False)
@@ -1965,7 +2033,7 @@ def build_sarif_report(
             code_flows = _proof_dag_to_sarif_code_flows(
                 proof,
                 smaps,
-                uri,
+                uri_raw,
                 lineno,
                 max_hops=max_hops,
                 max_flows=max_flows,

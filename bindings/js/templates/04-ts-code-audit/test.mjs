@@ -260,6 +260,39 @@ test("Template 04: multi-file 3-hop taint & cycle SARIF 2.1.0 resolves distinct 
       assert.equal(written.version, "2.1.0");
       assert.ok(written.runs[0].results.some((r) => r.ruleId === "LL-TS-TAINT-SQLI"));
       assert.ok(written.runs[0].results.some((r) => r.ruleId === "LL-TS-LAYER-VIOLATION"));
+
+      // Regression: passing --dir <tmp>/src --tsconfig <tmp>/tsconfig.json must preserve `src/` prefix
+      const tsconfigPath = path.join(tmpDir, "tsconfig.json");
+      fs.writeFileSync(tsconfigPath, JSON.stringify({ compilerOptions: { baseUrl: "." } }), "utf8");
+      const outSrcPath = path.join(tmpDir, "ts-audit-src.sarif");
+      let srcExit = 0;
+      try {
+        execFileSync(
+          process.execPath,
+          [
+            cliPath,
+            "--dir",
+            path.join(tmpDir, "src"),
+            "--tsconfig",
+            tsconfigPath,
+            "--sarif",
+            outSrcPath,
+          ],
+          { encoding: "utf8" },
+        );
+      } catch (err) {
+        srcExit = err.status ?? 2;
+      }
+      assert.equal(srcExit, 1, "CLI --dir src must still detect layer & taint violations");
+      const writtenSrc = JSON.parse(fs.readFileSync(outSrcPath, "utf8"));
+      const layerFinding = writtenSrc.runs[0].results.find(
+        (r) => r.ruleId === "LL-TS-LAYER-VIOLATION",
+      );
+      assert.ok(layerFinding, "CLI --dir src must preserve src/domain/a.ts layer detection");
+      assert.equal(
+        layerFinding.locations[0].physicalLocation.artifactLocation.uri,
+        "src/domain/a.ts",
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

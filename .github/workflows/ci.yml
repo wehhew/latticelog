@@ -148,7 +148,7 @@ jobs:
           SCHEMA_SHA256="c3b4bb2d6093897483348925aaa73af03b3e3f4bd4ca38cef26dcb4212a2682e"
           curl -fsSL "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/a560296ca8c921f3bdb8d4a8db57ab83dae968a7/sarif-2.1/schema/sarif-schema-2.1.0.json" -o "${SCHEMA_PATH}"
           echo "${SCHEMA_SHA256}  ${SCHEMA_PATH}" | sha256sum -c -
-          python -m pip install --quiet jsonschema
+          python -m pip install --quiet "jsonschema[format]"
           echo "LATTICELOG_SARIF_SCHEMA_PATH=${SCHEMA_PATH}" >> "${GITHUB_ENV}"
           echo "LATTICELOG_REQUIRE_SARIF_SCHEMA=1" >> "${GITHUB_ENV}"
 

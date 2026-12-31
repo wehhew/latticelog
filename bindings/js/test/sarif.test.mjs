@@ -204,6 +204,9 @@ test("normalizeArtifactUri enforces strict RFC 3986 relative URI references", ()
   assert.equal(normalizeArtifactUri("/abs/path/file.ts"), "abs/path/file.ts");
   assert.equal(normalizeArtifactUri("C:\\repo\\src\\a b.ts"), "repo/src/a%20b.ts");
   assert.equal(normalizeArtifactUri("../../secret/.env"), "secret/.env");
+  assert.equal(normalizeArtifactUri("a/b/../c.ts"), "a/c.ts");
+  assert.equal(normalizeArtifactUri("docs/zh/../01.md"), "docs/01.md");
+  assert.equal(normalizeArtifactUri("foo/ bar.ts"), "foo/%20bar.ts");
   assert.equal(normalizeArtifactUri("dir/file#1?q=2.ts"), "dir/file%231%3Fq%3D2.ts");
   assert.equal(normalizeArtifactUri("   /./../  ", "fallback.dl"), "fallback.dl");
 });
@@ -528,3 +531,126 @@ test("proofDagToCodeFlows stays fast and strictly bounded on a 20-layer diamond 
     assert.ok(tf.locations.length <= 8);
   }
 });
+
+test("buildSarifReport enforces OASIS schema invariants on regions, uniqueItems, URIs, and importance", () => {
+  const report = buildSarifReport({
+    tool: {
+      name: "edge-tool",
+      informationUri: "",
+    },
+    rules: [
+      {
+        id: "R-EDGE",
+        tags: ["security", "security", "taint"],
+        helpUri: "not a valid uri",
+      },
+    ],
+    findings: [
+      {
+        ruleId: "R-EDGE",
+        message: "Missing startLine and stale endColumn",
+        locations: [
+          { uri: "a.ts", startLine: 0, startColumn: 5 },
+          { uri: "b.ts", startColumn: 5 },
+          { uri: "c.ts", endLine: 10 },
+          { uri: "d.ts", startLine: 10, endLine: 5, endColumn: 20 },
+          {
+            uri: "e.ts",
+            startLine: 4,
+            logicalLocations: [{ name: "foo" }, { name: "foo" }],
+          },
+        ],
+        proofDag: {
+          version: 1,
+          root: 0,
+          nodes: { "0": { type: "EdbFact", rel: "Src", key: ["x"] } },
+        },
+        resolveNodeLocation: () => ({
+          uri: "e.ts",
+          startLine: 4,
+          importance: /** @type {any} */ ("bogus"),
+        }),
+      },
+    ],
+  });
+  assertValidSarif210(report, "edge-schema-sanitization");
+  const driver = report.runs[0].tool.driver;
+  assert.equal(driver.informationUri, undefined);
+  assert.deepEqual(driver.rules[0].properties?.tags, ["security", "taint"]);
+  assert.equal(driver.rules[0].helpUri, undefined);
+  const locs = report.runs[0].results[0].locations;
+  assert.equal(locs[0].physicalLocation?.region, undefined);
+  assert.equal(locs[1].physicalLocation?.region, undefined);
+  assert.equal(locs[2].physicalLocation?.region, undefined);
+  assert.deepEqual(locs[3].physicalLocation?.region, { startLine: 10 });
+  assert.equal(locs[4].logicalLocations?.length, 1);
+  assert.equal(
+    report.runs[0].results[0].codeFlows[0].threadFlows[0].locations[0].importance,
+    "essential",
+  );
+});
+
+test("proofDagToCodeFlows handles 15,000-node chains, malformed/unknown nodes, and accurate truncatedHops", () => {
+  // 1. 15,000-node linear chain must not overflow call stack
+  const deepNodes = { "0": { type: "EdbFact", rel: "Seed", key: ["k0"] } };
+  for (let i = 1; i <= 15000; i += 1) {
+    deepNodes[String(i)] = {
+      type: "RuleDerivation",
+      rule_id: 0,
+      head: { rel: "Step", key: [`k${i}`] },
+      premises: [i - 1],
+    };
+  }
+  const deepReport = buildSarifReport({
+    maxHops: 6,
+    maxFlows: 2,
+    findings: [
+      {
+        ruleId: "LL-DEEP",
+        message: "Deep chain",
+        location: { uri: "deep.dl", startLine: 1 },
+        proofDag: { version: 1, root: 15000, nodes: deepNodes },
+      },
+    ],
+  });
+  assertValidSarif210(deepReport, "deep-15k-chain");
+  assert.equal(deepReport.runs[0].results[0].codeFlows[0].threadFlows[0].locations.length, 6);
+
+  // 2. Unknown `Truncated` & malformed nodes must never throw
+  const malformedCfs = proofDagToCodeFlows(
+    /** @type {any} */ ({
+      version: 1,
+      root: 1,
+      nodes: {
+        "0": { type: "Truncated" },
+        "1": {
+          type: "RuleDerivation",
+          rule_id: 0,
+          head: { rel: "A", key: ["x"] },
+          premises: [0],
+        },
+      },
+    }),
+  );
+  assert.equal(malformedCfs.length, 1);
+  assert.deepEqual(proofDagToCodeFlows(/** @type {any} */ ({ version: 1, root: null, nodes: {} })), []);
+
+  // 3. Long candidate dropped by maxFlows must NOT set false-positive truncatedHops
+  const mixedNodes = {
+    "0": { type: "EdbFact", rel: "S", key: ["short"] },
+    "1": { type: "EdbFact", rel: "S", key: ["l1"] },
+    "2": { type: "RuleDerivation", rule_id: 0, head: { rel: "R", key: ["l2"] }, premises: [1] },
+    "3": { type: "RuleDerivation", rule_id: 0, head: { rel: "R", key: ["l3"] }, premises: [2] },
+    "4": { type: "RuleDerivation", rule_id: 0, head: { rel: "R", key: ["l4"] }, premises: [3] },
+    "5": { type: "LatticeJoin", rel: "Top", key: ["k"], value: 1, inputs: [0, 4] },
+  };
+  const mixedCfs = proofDagToCodeFlows(
+    { version: 1, root: 5, nodes: mixedNodes },
+    { maxHops: 3, maxFlows: 1, fallbackLocation: { uri: "p.dl", startLine: 1 } },
+  );
+  assert.equal(mixedCfs[0].threadFlows.length, 1);
+  assert.equal(mixedCfs[0].threadFlows[0].locations.length, 2);
+  assert.equal(mixedCfs[0].properties?.truncatedHops, undefined);
+  assert.equal(mixedCfs[0].properties?.truncatedFlows, true);
+});
+

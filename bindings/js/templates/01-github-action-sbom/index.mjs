@@ -6,7 +6,7 @@ import {
   shredStep,
 } from "../../dist/index.js";
 import { formatProofTree, summarizeProofDag } from "../../dist/proof.js";
-import { buildSarifReport, normalizeArtifactUri } from "../../dist/sarif.js";
+import { buildSarifReport } from "../../dist/sarif.js";
 
 /**
  * Production SBOM Policy Gate DSL.
@@ -615,7 +615,10 @@ export function buildSbomSarifReport(
     includeRawProofDag = false,
   } = {},
 ) {
-  const fallbackUri = normalizeArtifactUri(manifestUri, "package-lock.json");
+  const fallbackUri =
+    typeof manifestUri === "string" && manifestUri.trim().length > 0
+      ? manifestUri
+      : "package-lock.json";
 
   const lookupPkg = (pkgId) => {
     const loc = pkgLocations.get(pkgId);

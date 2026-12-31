@@ -419,6 +419,25 @@ export function computePartialFingerprint(
 // RFC 3986 Artifact URI & SARIF Object Helpers
 // ---------------------------------------------------------------------------
 
+function normalizePathSegmentsToUri(input: string): string {
+  const cleaned = input
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^[A-Za-z]:/, "")
+    .replace(/^\/+/, "");
+  if (cleaned.length === 0) return "";
+  const stack: string[] = [];
+  for (const seg of cleaned.split("/")) {
+    if (seg.length === 0 || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+      continue;
+    }
+    stack.push(encodeURIComponent(seg));
+  }
+  return stack.join("/");
+}
+
 /**
  * Normalizes a file path into a strictly RFC 3986 valid relative URI reference
  * (required by SARIF 2.1.0 `artifactLocation.uri` format: `uri-reference`).
@@ -427,33 +446,34 @@ export function normalizeArtifactUri(
   raw: string | null | undefined,
   fallback = "artifact.dl",
 ): string {
-  const cleaned = String(raw ?? "")
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^[A-Za-z]:/, "")
-    .replace(/^\/+/, "");
-  const segs = cleaned
-    .split("/")
-    .map((seg) => seg.trim())
-    .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
-    .map((seg) => encodeURIComponent(seg));
-  if (segs.length > 0) return segs.join("/");
-  const fbClean = String(fallback || "artifact.dl")
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^[A-Za-z]:/, "")
-    .replace(/^\/+/, "");
-  const fbSegs = fbClean
-    .split("/")
-    .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..")
-    .map((seg) => encodeURIComponent(seg));
-  return fbSegs.length > 0 ? fbSegs.join("/") : "artifact.dl";
+  const resolved = normalizePathSegmentsToUri(String(raw ?? ""));
+  if (resolved.length > 0) return resolved;
+  const fb = normalizePathSegmentsToUri(String(fallback || "artifact.dl"));
+  return fb.length > 0 ? fb : "artifact.dl";
 }
 
 function clampPositiveInt(value: number | undefined, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   const n = Math.floor(value);
   return n >= 1 ? n : 1;
+}
+
+const VALID_URI_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/;
+
+function normalizeUriField(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return VALID_URI_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function normalizeImportance(
+  raw: unknown,
+  fallback: SarifImportance,
+): SarifImportance {
+  if (raw === "essential" || raw === "important" || raw === "unimportant") {
+    return raw;
+  }
+  return fallback;
 }
 
 function sanitizeKinds(
@@ -487,6 +507,8 @@ function defaultKindsForProofNode(
       return ["value"];
     case "NegatedAbsence":
       return ["branch", "false"];
+    default:
+      return undefined;
   }
 }
 
@@ -497,6 +519,10 @@ function sanitizeRegion(input: SarifLocationInput): SarifRegion | undefined {
     input.startLine >= 1
       ? input.startLine
       : undefined;
+  // OASIS SARIF 2.1.0 `region.anyOf` requires `startLine`, `charOffset`, or `byteOffset`.
+  if (startLine === undefined) {
+    return undefined;
+  }
   const startColumn =
     typeof input.startColumn === "number" &&
     Number.isInteger(input.startColumn) &&
@@ -506,7 +532,7 @@ function sanitizeRegion(input: SarifLocationInput): SarifRegion | undefined {
   const endLine =
     typeof input.endLine === "number" &&
     Number.isInteger(input.endLine) &&
-    input.endLine >= (startLine ?? 1)
+    input.endLine >= startLine
       ? input.endLine
       : undefined;
   let endColumn =
@@ -515,6 +541,10 @@ function sanitizeRegion(input: SarifLocationInput): SarifRegion | undefined {
     input.endColumn >= 1
       ? input.endColumn
       : undefined;
+  // If an explicit endLine was invalid (< startLine) and dropped, do not carry its stale endColumn onto startLine.
+  if (input.endLine !== undefined && endLine === undefined) {
+    endColumn = undefined;
+  }
   if (
     endColumn !== undefined &&
     startColumn !== undefined &&
@@ -523,16 +553,8 @@ function sanitizeRegion(input: SarifLocationInput): SarifRegion | undefined {
   ) {
     endColumn = undefined;
   }
-  if (
-    startLine === undefined &&
-    startColumn === undefined &&
-    endLine === undefined &&
-    endColumn === undefined
-  ) {
-    return undefined;
-  }
   return {
-    ...(startLine !== undefined ? { startLine } : {}),
+    startLine,
     ...(startColumn !== undefined ? { startColumn } : {}),
     ...(endLine !== undefined ? { endLine } : {}),
     ...(endColumn !== undefined ? { endColumn } : {}),
@@ -556,12 +578,35 @@ function buildSarifLocation(
       }
     : undefined;
 
-  const logicals = input.logicalLocations?.filter(
-    (l) =>
-      (typeof l.name === "string" && l.name.length > 0) ||
-      (typeof l.fullyQualifiedName === "string" &&
-        l.fullyQualifiedName.length > 0),
-  );
+  let logicals: SarifLogicalLocation[] | undefined;
+  if (Array.isArray(input.logicalLocations) && input.logicalLocations.length > 0) {
+    const deduped: SarifLogicalLocation[] = [];
+    const seenLogical = new Set<string>();
+    for (const l of input.logicalLocations) {
+      if (!l || typeof l !== "object") continue;
+      const hasName = typeof l.name === "string" && l.name.length > 0;
+      const hasFqn =
+        typeof l.fullyQualifiedName === "string" &&
+        l.fullyQualifiedName.length > 0;
+      if (!hasName && !hasFqn) continue;
+      const norm: SarifLogicalLocation = {
+        ...(hasName ? { name: l.name } : {}),
+        ...(hasFqn ? { fullyQualifiedName: l.fullyQualifiedName } : {}),
+        ...(typeof l.decoratedName === "string" && l.decoratedName.length > 0
+          ? { decoratedName: l.decoratedName }
+          : {}),
+        ...(typeof l.kind === "string" && l.kind.length > 0
+          ? { kind: l.kind }
+          : {}),
+      };
+      const key = JSON.stringify(norm);
+      if (!seenLogical.has(key)) {
+        seenLogical.add(key);
+        deduped.push(norm);
+      }
+    }
+    if (deduped.length > 0) logicals = deduped;
+  }
 
   const msgText =
     typeof input.message === "string" && input.message.length > 0
@@ -582,13 +627,40 @@ function buildSarifLocation(
 // Bounded Proof DAG -> SARIF 2.1.0 `codeFlows` Linearizer
 // ---------------------------------------------------------------------------
 
+interface ChainStep {
+  readonly id: number;
+  readonly leafDeps: readonly number[];
+  readonly prev: ChainStep | null;
+}
+
 interface ChainBundle {
   readonly chains: number[][];
   readonly truncated: boolean;
 }
 
+interface StepBundle {
+  readonly tails: ChainStep[];
+  readonly truncated: boolean;
+}
+
+function materializeChain(tail: ChainStep): number[] {
+  const steps: ChainStep[] = [];
+  let cur: ChainStep | null = tail;
+  while (cur !== null) {
+    steps.push(cur);
+    cur = cur.prev;
+  }
+  const out: number[] = [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i]!;
+    for (const leaf of step.leafDeps) out.push(leaf);
+    out.push(step.id);
+  }
+  return out;
+}
+
 function isLeafProofNode(node: ProofNode | undefined): boolean {
-  if (!node) return true;
+  if (!node || typeof node !== "object") return true;
   return node.type === "EdbFact" || node.type === "NegatedAbsence";
 }
 
@@ -596,94 +668,162 @@ function isLeafProofNode(node: ProofNode | undefined): boolean {
  * Extracts bounded causal derivation chains from a `ProofDag` in bottom-up
  * source -> intermediate -> root order.
  *
- * Uses memoized, flow-bounded traversal (`O(|V| * maxFlows * depth)`) so deep
- * diamond DAGs never blow up exponentially, and attaches sibling leaf witnesses
- * (`EdbFact` / `NegatedAbsence`) directly before the `RuleDerivation` they fire.
+ * Uses an explicit iterative post-order DFS stack with O(1) persistent
+ * cons-cells (`O(|V| * maxFlows)` time and space) so deep chains never overflow
+ * the call stack or suffer quadratic copying, and diamond DAGs stay strictly bounded.
  */
 function extractCausalChains(dag: ProofDag, maxFlows: number): ChainBundle {
-  const memo = new Map<number, ChainBundle>();
-  const visiting = new Set<number>();
+  if (
+    !dag ||
+    typeof dag !== "object" ||
+    typeof dag.root !== "number" ||
+    !Number.isInteger(dag.root) ||
+    !dag.nodes ||
+    typeof dag.nodes !== "object"
+  ) {
+    return { chains: [], truncated: false };
+  }
 
-  function visit(nodeId: number): ChainBundle {
-    const cached = memo.get(nodeId);
-    if (cached) return cached;
-    if (visiting.has(nodeId)) {
-      return { chains: [[nodeId]], truncated: false };
-    }
-    const node = dag.nodes[String(nodeId)];
-    if (!node) {
-      return { chains: [[nodeId]], truncated: false };
-    }
-    const deps = getProofNodeDeps(node);
-    if (deps.length === 0) {
-      const res: ChainBundle = { chains: [[nodeId]], truncated: false };
-      memo.set(nodeId, res);
-      return res;
-    }
+  const EMPTY_LEAVES: readonly number[] = [];
+  const memo = new Map<number, StepBundle>();
+  const inStack = new Set<number>();
 
-    visiting.add(nodeId);
-    const out: number[][] = [];
-    let truncated = false;
+  interface Frame {
+    readonly id: number;
+    readonly expanded: boolean;
+    readonly childDeps: number[];
+    readonly leafDeps: readonly number[];
+  }
 
-    if (node.type === "RuleDerivation") {
-      const derivedDeps: number[] = [];
-      const leafDeps: number[] = [];
-      for (const depId of deps) {
-        if (isLeafProofNode(dag.nodes[String(depId)])) {
-          leafDeps.push(depId);
-        } else {
-          derivedDeps.push(depId);
-        }
+  const stack: Frame[] = [
+    { id: dag.root, expanded: false, childDeps: [], leafDeps: EMPTY_LEAVES },
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    const nodeId = frame.id;
+
+    if (!frame.expanded) {
+      if (memo.has(nodeId) || inStack.has(nodeId)) continue;
+      const node = dag.nodes[String(nodeId)];
+      if (!node || typeof node !== "object") {
+        memo.set(nodeId, {
+          tails: [{ id: nodeId, leafDeps: EMPTY_LEAVES, prev: null }],
+          truncated: false,
+        });
+        continue;
+      }
+      const deps = getProofNodeDeps(node);
+      if (deps.length === 0) {
+        memo.set(nodeId, {
+          tails: [{ id: nodeId, leafDeps: EMPTY_LEAVES, prev: null }],
+          truncated: false,
+        });
+        continue;
       }
 
-      if (derivedDeps.length === 0) {
-        out.push([...leafDeps, nodeId]);
-      } else {
-        for (const dId of derivedDeps) {
-          if (out.length >= maxFlows) {
-            truncated = true;
-            break;
+      if (node.type === "RuleDerivation") {
+        const derivedDeps: number[] = [];
+        const leafDeps: number[] = [];
+        for (const depId of deps) {
+          if (isLeafProofNode(dag.nodes[String(depId)])) {
+            leafDeps.push(depId);
+          } else {
+            derivedDeps.push(depId);
           }
-          const sub = visit(dId);
-          if (sub.truncated) truncated = true;
-          for (const chain of sub.chains) {
-            if (out.length >= maxFlows) {
-              truncated = true;
-              break;
-            }
-            out.push([...chain, ...leafDeps, nodeId]);
+        }
+        if (derivedDeps.length === 0) {
+          memo.set(nodeId, {
+            tails: [{ id: nodeId, leafDeps, prev: null }],
+            truncated: false,
+          });
+          continue;
+        }
+        inStack.add(nodeId);
+        stack.push({
+          id: nodeId,
+          expanded: true,
+          childDeps: derivedDeps,
+          leafDeps,
+        });
+        const pushed = new Set<number>();
+        for (let i = derivedDeps.length - 1; i >= 0; i -= 1) {
+          const dId = derivedDeps[i]!;
+          if (!memo.has(dId) && !inStack.has(dId) && !pushed.has(dId)) {
+            pushed.add(dId);
+            stack.push({
+              id: dId,
+              expanded: false,
+              childDeps: [],
+              leafDeps: EMPTY_LEAVES,
+            });
+          }
+        }
+      } else {
+        inStack.add(nodeId);
+        stack.push({
+          id: nodeId,
+          expanded: true,
+          childDeps: deps,
+          leafDeps: EMPTY_LEAVES,
+        });
+        const pushed = new Set<number>();
+        for (let i = deps.length - 1; i >= 0; i -= 1) {
+          const dId = deps[i]!;
+          if (!memo.has(dId) && !inStack.has(dId) && !pushed.has(dId)) {
+            pushed.add(dId);
+            stack.push({
+              id: dId,
+              expanded: false,
+              childDeps: [],
+              leafDeps: EMPTY_LEAVES,
+            });
           }
         }
       }
     } else {
-      // LatticeJoin / Widened / Narrowed: each input is an independent derivation branch.
-      for (const depId of deps) {
+      inStack.delete(nodeId);
+      if (memo.has(nodeId)) continue;
+      const out: ChainStep[] = [];
+      let truncated = false;
+
+      for (const dId of frame.childDeps) {
         if (out.length >= maxFlows) {
           truncated = true;
           break;
         }
-        const sub = visit(depId);
+        const sub = memo.get(dId) ?? {
+          tails: [{ id: dId, leafDeps: EMPTY_LEAVES, prev: null }],
+          truncated: false,
+        };
         if (sub.truncated) truncated = true;
-        for (const chain of sub.chains) {
+        for (const tail of sub.tails) {
           if (out.length >= maxFlows) {
             truncated = true;
             break;
           }
-          out.push([...chain, nodeId]);
+          out.push({ id: nodeId, leafDeps: frame.leafDeps, prev: tail });
         }
       }
-    }
 
-    visiting.delete(nodeId);
-    const bundle: ChainBundle = {
-      chains: out.length > 0 ? out : [[nodeId]],
-      truncated,
-    };
-    memo.set(nodeId, bundle);
-    return bundle;
+      memo.set(nodeId, {
+        tails:
+          out.length > 0
+            ? out
+            : [{ id: nodeId, leafDeps: frame.leafDeps, prev: null }],
+        truncated,
+      });
+    }
   }
 
-  return visit(dag.root);
+  const rootBundle = memo.get(dag.root);
+  if (!rootBundle) {
+    return { chains: [[dag.root]], truncated: false };
+  }
+  return {
+    chains: rootBundle.tails.map(materializeChain),
+    truncated: rootBundle.truncated,
+  };
 }
 
 interface ResolvedHop {
@@ -733,7 +873,15 @@ export function proofDagToCodeFlows(
   dag: ProofDag,
   options: ProofCodeFlowOptions = {},
 ): SarifCodeFlow[] {
-  if (!dag || !dag.nodes || !dag.nodes[String(dag.root)]) {
+  if (
+    !dag ||
+    typeof dag !== "object" ||
+    typeof dag.root !== "number" ||
+    !Number.isInteger(dag.root) ||
+    !dag.nodes ||
+    typeof dag.nodes !== "object" ||
+    !dag.nodes[String(dag.root)]
+  ) {
     return [];
   }
   const maxHops = clampPositiveInt(options.maxHops, 32);
@@ -756,7 +904,7 @@ export function proofDagToCodeFlows(
       if (seenNodeInChain.has(nodeId)) continue;
       seenNodeInChain.add(nodeId);
       const node = dag.nodes[String(nodeId)];
-      if (!node) continue;
+      if (!node || typeof node !== "object") continue;
 
       const ctx: SarifNodeResolveContext = {
         nodeId,
@@ -800,7 +948,6 @@ export function proofDagToCodeFlows(
       resolvedHops,
       maxHops,
     );
-    if (truncated) anyHopTruncated = true;
 
     const tfLocations: SarifThreadFlowLocation[] = emitted.map((hop, idx) => {
       const defaultImportance: SarifImportance =
@@ -809,7 +956,7 @@ export function proofDagToCodeFlows(
         location: hop.location,
         ...(hop.kinds ? { kinds: hop.kinds } : {}),
         executionOrder: idx + 1,
-        importance: hop.importance ?? defaultImportance,
+        importance: normalizeImportance(hop.importance, defaultImportance),
       };
     });
 
@@ -821,6 +968,8 @@ export function proofDagToCodeFlows(
       truncatedFlows = true;
       break;
     }
+
+    if (truncated) anyHopTruncated = true;
 
     const tfProps: Record<string, unknown> | undefined = truncated
       ? {
@@ -905,10 +1054,25 @@ export function buildSarifReport(options: SarifReportOptions): SarifLog {
     const defaultLevel = normalizeLevel(spec.defaultLevel, "warning");
     ruleDefaultLevel.set(spec.id, defaultLevel);
 
+    let dedupTags: string[] | undefined;
+    if (Array.isArray(spec.tags) && spec.tags.length > 0) {
+      const seenTags = new Set<string>();
+      const tagsOut: string[] = [];
+      for (const t of spec.tags) {
+        if (typeof t === "string" && t.length > 0 && !seenTags.has(t)) {
+          seenTags.add(t);
+          tagsOut.push(t);
+        }
+      }
+      if (tagsOut.length > 0) dedupTags = tagsOut;
+    }
+
     const props: Record<string, unknown> = {
       ...(spec.properties ?? {}),
-      ...(spec.tags && spec.tags.length > 0 ? { tags: [...spec.tags] } : {}),
+      ...(dedupTags ? { tags: dedupTags } : {}),
     };
+
+    const helpUri = normalizeUriField(spec.helpUri);
 
     rules.push({
       id: spec.id,
@@ -919,7 +1083,7 @@ export function buildSarifReport(options: SarifReportOptions): SarifLog {
       ...(spec.fullDescription
         ? { fullDescription: { text: spec.fullDescription } }
         : {}),
-      ...(spec.helpUri ? { helpUri: spec.helpUri } : {}),
+      ...(helpUri ? { helpUri } : {}),
       defaultConfiguration: { level: defaultLevel },
       ...(Object.keys(props).length > 0 ? { properties: props } : {}),
     });
@@ -1026,19 +1190,25 @@ export function buildSarifReport(options: SarifReportOptions): SarifLog {
   const fallbackVer =
     toolSpec.version ?? (!validSemver && rawSemver ? rawSemver : undefined);
 
+  const infoUri =
+    toolSpec.informationUri === undefined
+      ? "https://wehhew.github.io/latticelog/"
+      : normalizeUriField(toolSpec.informationUri);
+
   const driver: SarifToolDriver = {
     name: toolSpec.name || "latticelog",
     ...(toolSpec.fullName ? { fullName: toolSpec.fullName } : {}),
     ...(toolSpec.organization ? { organization: toolSpec.organization } : {}),
     ...(fallbackVer ? { version: fallbackVer } : {}),
     ...(validSemver ? { semanticVersion: validSemver } : {}),
-    informationUri:
-      toolSpec.informationUri ?? "https://wehhew.github.io/latticelog/",
+    ...(infoUri ? { informationUri: infoUri } : {}),
     rules,
   };
 
+  const schemaUri = normalizeUriField(options.schemaUri) ?? SARIF_SCHEMA_URL;
+
   return {
-    $schema: options.schemaUri ?? SARIF_SCHEMA_URL,
+    $schema: schemaUri,
     version: "2.1.0",
     runs: [
       {

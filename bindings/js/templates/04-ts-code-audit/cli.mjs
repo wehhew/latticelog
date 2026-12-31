@@ -30,6 +30,7 @@ import {
 function parseArgs(argv) {
   const opts = {
     dir: null,
+    root: null,
     tsconfig: null,
     mode: "all",
     sarif: null,
@@ -38,6 +39,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--dir" && argv[i + 1]) opts.dir = argv[++i];
+    else if (a === "--root" && argv[i + 1]) opts.root = argv[++i];
     else if (a === "--tsconfig" && argv[i + 1]) opts.tsconfig = argv[++i];
     else if (a === "--mode" && argv[i + 1]) opts.mode = argv[++i];
     else if (a === "--sarif" && argv[i + 1]) opts.sarif = argv[++i];
@@ -55,9 +57,28 @@ function parseArgs(argv) {
   return opts;
 }
 
-function collectTsFiles(rootDir) {
+function isInsideOrEqual(parentDir, childDir) {
+  const rel = path.relative(parentDir, childDir);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveBaseRoot(absDir, opts) {
+  if (opts.root) return path.resolve(opts.root);
+  if (opts.tsconfig) {
+    const tsDir = path.dirname(path.resolve(opts.tsconfig));
+    if (isInsideOrEqual(tsDir, absDir)) return tsDir;
+  }
+  const cwd = path.resolve(process.cwd());
+  if (absDir !== cwd && isInsideOrEqual(cwd, absDir)) {
+    return cwd;
+  }
+  return absDir;
+}
+
+function collectTsFiles(scanDir, baseRoot) {
   const files = {};
-  const absRoot = path.resolve(rootDir);
+  const absScan = path.resolve(scanDir);
+  const absBase = path.resolve(baseRoot);
   function walk(cur) {
     for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
       if (ent.name === "node_modules" || ent.name === "dist" || ent.name.startsWith(".")) {
@@ -67,18 +88,20 @@ function collectTsFiles(rootDir) {
       if (ent.isDirectory()) {
         walk(full);
       } else if (/\.(?:ts|tsx|mts|js|mjs|jsx)$/.test(ent.name)) {
-        const rel = path.relative(absRoot, full).replace(/\\/g, "/");
+        const rel = path.relative(absBase, full).replace(/\\/g, "/");
         files[rel] = fs.readFileSync(full, "utf8");
       }
     }
   }
-  walk(absRoot);
+  walk(absScan);
   return files;
 }
 
 export function runTsAuditCli(argv) {
   const opts = parseArgs(argv);
-  const files = collectTsFiles(opts.dir);
+  const absDir = path.resolve(opts.dir);
+  const baseRoot = resolveBaseRoot(absDir, opts);
+  const files = collectTsFiles(absDir, baseRoot);
   const tsconfigText = opts.tsconfig ? fs.readFileSync(opts.tsconfig, "utf8") : "{}";
 
   const archReport =
