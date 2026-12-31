@@ -192,7 +192,7 @@ pub fn DatalogError::float_non_finite(message : String) -> DatalogError {
 }
 
 ///|
-/// Constructs a resource-limit error when one of the 6 Wasm32 budgets trips.
+/// Constructs a resource-limit error when one of the Wasm32 budgets trips.
 pub fn DatalogError::resource_limit(
   budget_name : String,
   limit : Int32,
@@ -201,6 +201,19 @@ pub fn DatalogError::resource_limit(
     ResourceLimitExceeded,
     "Resource budget `\{budget_name}` exceeded (limit=\{limit})",
     hint="Raise `EngineConfig::\{budget_name}` or check rules for non-terminating arithmetic recursion.",
+  )
+}
+
+///|
+/// Constructs a resource-limit error for 64-bit budgets (e.g. `max_join_steps`).
+pub fn DatalogError::resource_limit_i64(
+  budget_name : String,
+  limit : Int64,
+) -> DatalogError {
+  DatalogError::make(
+    ResourceLimitExceeded,
+    "Resource budget `\{budget_name}` exceeded (limit=\{limit})",
+    hint="Raise `EngineConfig::\{budget_name}` via `with_max_join_steps` or tighten join predicates.",
   )
 }
 

@@ -1,4 +1,7 @@
 ///|
+const DEFAULT_MAX_JOIN_STEPS : Int64 = 50_000_000L
+
+///|
 /// Configuration and hard resource budgets for a `latticelog` `Engine`.
 ///
 /// All fields are private to keep the `.mbti` ABI forward-compatible across stages.
@@ -9,6 +12,7 @@ struct EngineConfig {
   max_index_entries : Int32
   max_string_bytes : Int32
   max_proof_nodes : Int32
+  max_join_steps : Int64
   widen_delay : Int32
   narrow_iterations : Int32
   widen_thresholds : FixedArray[Int64]
@@ -45,6 +49,7 @@ pub fn EngineConfig::default() -> EngineConfig {
     max_index_entries: 4_000_000,
     max_string_bytes: 32_000_000,
     max_proof_nodes: 1_000_000,
+    max_join_steps: DEFAULT_MAX_JOIN_STEPS,
     widen_delay: 3,
     narrow_iterations: 0,
     widen_thresholds: [],
@@ -75,6 +80,7 @@ pub fn EngineConfig::new(
     max_index_entries: clamp(max_index_entries),
     max_string_bytes: clamp(max_string_bytes),
     max_proof_nodes: clamp(max_proof_nodes),
+    max_join_steps: DEFAULT_MAX_JOIN_STEPS,
     widen_delay: clamp(widen_delay),
     narrow_iterations: clamp(narrow_iterations),
     widen_thresholds: normalize_widen_thresholds(widen_thresholds),
@@ -119,6 +125,21 @@ pub fn EngineConfig::max_proof_nodes(self : EngineConfig) -> Int32 {
 }
 
 ///|
+/// Maximum inner join/probe/scan/negation/aggregation steps allowed in a single `run()` call (`0L` = unlimited).
+pub fn EngineConfig::max_join_steps(self : EngineConfig) -> Int64 {
+  self.max_join_steps
+}
+
+///|
+/// Returns a copy of `self` with `max_join_steps` set (`<= 0L` disables the cap).
+pub fn EngineConfig::with_max_join_steps(
+  self : EngineConfig,
+  limit : Int64,
+) -> EngineConfig {
+  { ..self, max_join_steps: if limit <= 0L { 0L } else { limit } }
+}
+
+///|
 /// Number of per-key lattice upgrades allowed before applying `widen` inside recursive strata.
 pub fn EngineConfig::widen_delay(self : EngineConfig) -> Int32 {
   self.widen_delay
@@ -143,6 +164,37 @@ pub fn EngineConfig::enable_provenance(self : EngineConfig) -> Bool {
 }
 
 ///|
+/// Internal per-run join step counter and CPU DoS guard (`limit == 0L` = unlimited).
+priv struct JoinBudget {
+  mut steps : Int64
+  limit : Int64
+  eff_limit : Int64
+}
+
+///|
+fn new_join_budget(limit : Int64) -> JoinBudget {
+  let eff_limit = if limit > 0L { limit } else { 9_223_372_036_854_775_807L }
+  { steps: 0L, limit, eff_limit }
+}
+
+///|
+fn JoinBudget::fail(self : JoinBudget) -> Unit raise DatalogError {
+  raise DatalogError::resource_limit_i64("max_join_steps", self.limit)
+}
+
+///|
+fn JoinBudget::charge(self : JoinBudget, n : Int64) -> Unit raise DatalogError {
+  if n <= 0L {
+    return
+  }
+  let next = self.steps + n
+  self.steps = if next < self.steps { 9_223_372_036_854_775_807L } else { next }
+  if self.steps > self.eff_limit {
+    self.fail()
+  }
+}
+
+///|
 /// Execution telemetry and live resource usage snapshot returned by `run()` and `stats()`.
 struct RunStats {
   iterations : Int32
@@ -154,6 +206,7 @@ struct RunStats {
   arena_cells : Int32
   string_bytes : Int32
   proof_nodes : Int32
+  join_steps : Int64
 }
 
 ///|
@@ -208,6 +261,12 @@ pub fn RunStats::string_bytes(self : RunStats) -> Int32 {
 /// Current live provenance proof nodes stored in `ProofArena` (`0` when disabled).
 pub fn RunStats::proof_nodes(self : RunStats) -> Int32 {
   self.proof_nodes
+}
+
+///|
+/// Total inner join/probe/scan/negation/aggregation steps executed in the most recent `run()` call.
+pub fn RunStats::join_steps(self : RunStats) -> Int64 {
+  self.join_steps
 }
 
 ///|

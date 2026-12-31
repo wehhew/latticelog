@@ -8,8 +8,8 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 | :--- | :---: | :--- |
 | `datalog/json_codec.mbt` | 3 | `JsonIntEncoding`, `ShredStep`, `ShredExpr`, `ShredRule`, `ShredSpec`, `parse_json_strict`, `parse_rfc8259_exact_i64`, `safe_json_string`, canonical JSON encoders & row/key decoders. |
 | `datalog/provenance.mbt` | 7 | `ProofNode` (6 variants), `NegReason`, `AggProofSummary`, `ProofArena`, `compact_proof_arena` (Mark-and-Compact GC), iterative `export_proof_dag_json`. |
-| `datalog/engine.mbt` | 8 | `StratumState`, `StagedTable`, `EvalCtx`, `Engine` container, `Engine::new`, `fork()`, `register_lattice`, `register_fn`, `clear_derived()`, `reset()`, `query*`, `explain()`, `ensure_proof_capacity`. |
-| `datalog/ingest.mbt` | 9 | Atomic `Engine::load_program`, `add_fact`, `FactBatchStager` / `commit_fact_batch`, `retract`, `retract_key`. |
+| `datalog/engine.mbt` | 8 | `StratumState`, `StagedTable`, `EvalCtx`, `Engine` container, `Engine::new`, `fork()`, `register_lattice`, `register_fn`, `compact_values()`, `ensure_epoch_headroom()`, `renormalize_epochs()`, `clear_derived()`, `reset()`, `query*`, `explain()`, `ensure_proof_capacity`. |
+| `datalog/ingest.mbt` | 9 | Atomic `Engine::load_program`, `add_fact`, `FactBatchStager::commit`, `retract`, `retract_key`. |
 | `datalog/narrow.mbt` | 9 | Isolated full-$T_P$ descending narrowing helpers: `Engine::seed_narrow_rhs`, `Engine::commit_narrow_step`. |
 | `datalog/exec.mbt` | 9 | `emit_head`, `stage_merge`, `exec_ops`, `commit_staged_round`, `run_stratum`, `Engine::run`. |
 | `datalog/json_shred.mbt` | 10 | `ShredEvalResult` (`Found \| BranchMiss \| SkipRule`), iterative `validate_shred_spec`, iterative stack `Engine::load_json_shred` & `load_json_str_shred`. |
@@ -52,11 +52,11 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
 
 | State | Permitted Entrypoints | Blocked With `EngineAborted` (`E018`) |
 | :--- | :--- | :--- |
-| `aborted == true` | `is_aborted`, `stats`, `explain_plan`, `retract`, `retract_key`, `retract_key_json`, `retract_key_json_str`, `clear_derived`, `reset` | `run`, `query`, `query_rows`, `query_typed_rows`, `query_json`, `query_typed`, `explain`, `explain_json*`, `fork`, `load_program`, `add_fact`, `load_json_*`, `register_*` |
+| `aborted == true` | `is_aborted`, `stats`, `explain_plan`, `retract`, `retract_key`, `retract_key_json`, `retract_key_json_str`, `clear_derived`, `reset` | `run`, `query`, `query_rows`, `query_typed_rows`, `query_json`, `query_typed`, `explain`, `explain_json*`, `fork`, `compact_values`, `load_program`, `add_fact`, `load_json_*`, `register_*` |
 
 `ValTable::rollback_to` is invoked in two strictly scoped patterns:
 1. **Transactional load `errdefer` rollback** (0 rows/schemas mutated; `aborted` stays `false`): `load_program` (`ingest.mbt`), `add_fact` (`ingest.mbt`), `load_json_rows` (`json_rows.mbt`), `load_json_doc` (`json_rows.mbt`), `load_json_shred` (`json_shred.mbt`).
-2. **Aborted-run recovery**: `Engine::clear_derived()` (`engine.mbt`) calls `compact_proofs(None)` FIRST (discarding derived proofs), then calls `self.vt.rollback_to(self.pre_run_snap)` ONLY when `self.aborted == true`. Normal `clear_derived()` keeps `ValTable` monotonic so escaped `RowView` snapshots stay valid.
+2. **Aborted-run recovery**: `Engine::clear_derived()` (`engine.mbt`) calls `compact_proofs(None)` FIRST (discarding derived proofs), then calls `self.vt.rollback_to(self.pre_run_snap)` ONLY when `self.aborted == true`. Normal `clear_derived()` keeps `ValTable` monotonic so escaped `RowView` snapshots stay valid; callers reclaim monotonic `ValTable` pools explicitly via `Engine::compact_values()`.
 
 ### `ProofArena`, `Engine::fork()`, JSON & ABI Invariants
 
@@ -66,7 +66,7 @@ Covers `Engine` state and transactions, semi-naive `EpochWindow` execution, boun
   - `compact_proof_arena` uses a single `remap` array, skips the untouched live prefix `[0 ..< first_dead)` (`dst <= old` and `child < parent` guarantee identity), remaps live `Table.proofs` and `extra_staged`, resets `dead_hint = 0`, and sets `next_gc_at = max(PROOF_GC_MIN_THRESHOLD, 2 * live_count)` (`PROOF_GC_MIN_THRESHOLD = 65_536`).
   - In `narrow.mbt`, all four non-update branches call `mark_staged_dead_proof` so dead `rhs` subgraphs never pin roots.
 - **`Engine::fork()` deep-clone scope (`engine.mbt`)**:
-  - Raises `EngineAborted` if `self.aborted`. Deep-clones `vt`, `idx_budget`, `custom_lattices`, `custom_fns`, `schemas` (and each `key_cols`), `name_to_id`, `rules_with_sources`, every `Table` (all `PagedU32`/`PagedI32` pages, `zone_maps`, `pk_slots`, `delta_tids`, `edb`, `indexes`), `strata` (including `proof_alloc_bound` and `agg_caches`), `stratum_has_widen`, and `proofs` (including `total_allocated`); shares immutable `config` and `compiled`, value-copies the 7 scalar counters (`global_epoch`, `total_facts`, `next_json_node_id`, `last_iterations`, `last_widening`, `last_narrowing`, `last_strata_evaluated`), sets `aborted = false`, and captures a fresh `pre_run_snap = vt.snapshot()`.
+  - Raises `EngineAborted` if `self.aborted`. Deep-clones `vt`, `idx_budget`, `custom_lattices`, `custom_fns`, `schemas` (and each `key_cols`), `name_to_id`, `rules`, `rule_sources`, every `Table` (all `PagedU32`/`PagedI32` pages, `zone_maps`, `pk_slots`, `delta_tids`, `edb`, `indexes`), `strata` (including `proof_alloc_bound` and `agg_caches`), `stratum_has_widen`, and `proofs` (including `total_allocated`); shares immutable `config` and `compiled` (which `compact_values()` deep-clones before remapping so sibling forks never alias), copies `join_budget` and the 7 scalar counters (`global_epoch`, `total_facts`, `next_json_node_id`, `last_iterations`, `last_widening`, `last_narrowing`, `last_strata_evaluated`), sets `aborted = false`, and captures a fresh `pre_run_snap = vt.snapshot()`.
 - **Strict RFC 8259 JSON, lone surrogates & `ShredExpr::Coalesce` (`json_codec.mbt`, `json_shred.mbt`)**:
   - String loaders (`load_json_str_*`, `explain_json_str`, `retract_key_json_str`) parse via `parse_json_strict` (`@json.parse(..., preserve_number_repr=true)`). `parse_rfc8259_exact_i64` decodes exact 64-bit integers beyond `±(2^53 - 1)`; pre-parsed `Number(d, repr=None)` outside `±(2^53 - 1)` raises `JsonPrecisionError` (`E014`).
   - `safe_json_string` / `sanitize_json_str` replaces unpaired UTF-16 surrogates with `U+FFFD` on export (zero-alloc fast path when clean).

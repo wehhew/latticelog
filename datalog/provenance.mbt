@@ -300,6 +300,246 @@ fn remap_proof_node(node : ProofNode, remap : FixedArray[Int32]) -> ProofNode {
 }
 
 ///|
+fn for_each_proof_valids(node : ProofNode, f : (ValId) -> Unit) -> Unit {
+  match node {
+    EdbFact(key~, val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      if val is Some(v) {
+        f(v)
+      }
+    }
+    RuleDerivation(head_key~, head_val~, aggregates~, ..) => {
+      for i = 0; i < head_key.length(); i = i + 1 {
+        f(head_key.unsafe_get(i))
+      }
+      if head_val is Some(v) {
+        f(v)
+      }
+      for i = 0; i < aggregates.length(); i = i + 1 {
+        let a = aggregates.unsafe_get(i)
+        for j = 0; j < a.group_key.length(); j = j + 1 {
+          f(a.group_key.unsafe_get(j))
+        }
+        f(a.result)
+      }
+    }
+    LatticeJoin(key~, val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      f(val)
+    }
+    Widened(key~, prev_val~, trigger_val~, joined_val~, widened_val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      f(prev_val)
+      f(trigger_val)
+      f(joined_val)
+      f(widened_val)
+    }
+    Narrowed(key~, prior_val~, rhs_val~, narrowed_val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      f(prior_val)
+      f(rhs_val)
+      f(narrowed_val)
+    }
+    NegatedAbsence(key_pattern~, val_pattern~, reason~, ..) => {
+      for i = 0; i < key_pattern.length(); i = i + 1 {
+        f(key_pattern.unsafe_get(i))
+      }
+      if val_pattern is Some(v) {
+        f(v)
+      }
+      match reason {
+        ValueMismatch(expected~, actual~) => {
+          f(expected)
+          f(actual)
+        }
+        AbsentInStratum | BottomValue => ()
+      }
+    }
+  }
+}
+
+///|
+fn remap_vid_arr(
+  src : FixedArray[ValId],
+  remap : (ValId) -> ValId,
+) -> FixedArray[ValId] {
+  let n = src.length()
+  if n == 0 {
+    return src
+  }
+  FixedArray::makei(n, i => remap(src.unsafe_get(i)))
+}
+
+///|
+fn remap_vid_opt(v : ValId?, remap : (ValId) -> ValId) -> ValId? {
+  match v {
+    Some(x) => Some(remap(x))
+    None => None
+  }
+}
+
+///|
+/// Rebuilds a `ProofNode` with fresh remapped `FixedArray[ValId]` payloads
+/// (zero in-place mutation so sibling `Engine::fork()` proofs never alias).
+fn remap_proof_node_valids(
+  node : ProofNode,
+  remap : (ValId) -> ValId,
+) -> ProofNode {
+  match node {
+    EdbFact(rel_id~, key~, val~, epoch~) =>
+      EdbFact(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        val=remap_vid_opt(val, remap),
+        epoch~,
+      )
+    RuleDerivation(
+      rule_id~,
+      head_rel_id~,
+      head_key~,
+      head_val~,
+      premises~,
+      negations~,
+      aggregates~,
+    ) => {
+      let new_aggs = if aggregates.length() == 0 {
+        aggregates
+      } else {
+        FixedArray::makei(aggregates.length(), i => {
+          let a = aggregates.unsafe_get(i)
+          {
+            op: a.op,
+            rel_id: a.rel_id,
+            group_key: remap_vid_arr(a.group_key, remap),
+            matched_count: a.matched_count,
+            result: remap(a.result),
+          }
+        })
+      }
+      RuleDerivation(
+        rule_id~,
+        head_rel_id~,
+        head_key=remap_vid_arr(head_key, remap),
+        head_val=remap_vid_opt(head_val, remap),
+        premises~,
+        negations~,
+        aggregates=new_aggs,
+      )
+    }
+    LatticeJoin(rel_id~, key~, val~, prev_id~, contrib_id~) =>
+      LatticeJoin(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        val=remap(val),
+        prev_id~,
+        contrib_id~,
+      )
+    Widened(
+      rel_id~,
+      key~,
+      prev_id~,
+      trigger_id~,
+      prev_val~,
+      trigger_val~,
+      joined_val~,
+      widened_val~,
+      upgrades_count~,
+      threshold_k~,
+    ) =>
+      Widened(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        prev_id~,
+        trigger_id~,
+        prev_val=remap(prev_val),
+        trigger_val=remap(trigger_val),
+        joined_val=remap(joined_val),
+        widened_val=remap(widened_val),
+        upgrades_count~,
+        threshold_k~,
+      )
+    Narrowed(
+      rel_id~,
+      key~,
+      prior_id~,
+      rhs_id~,
+      prior_val~,
+      rhs_val~,
+      narrowed_val~,
+      step~,
+    ) =>
+      Narrowed(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        prior_id~,
+        rhs_id~,
+        prior_val=remap(prior_val),
+        rhs_val=remap(rhs_val),
+        narrowed_val=remap(narrowed_val),
+        step~,
+      )
+    NegatedAbsence(
+      rel_id~,
+      key_pattern~,
+      val_pattern~,
+      stratum~,
+      epoch~,
+      reason~,
+    ) => {
+      let new_reason = match reason {
+        ValueMismatch(expected~, actual~) =>
+          ValueMismatch(expected=remap(expected), actual=remap(actual))
+        AbsentInStratum | BottomValue => reason
+      }
+      NegatedAbsence(
+        rel_id~,
+        key_pattern=remap_vid_arr(key_pattern, remap),
+        val_pattern=remap_vid_opt(val_pattern, remap),
+        stratum~,
+        epoch~,
+        reason=new_reason,
+      )
+    }
+  }
+}
+
+///|
+fn remap_proof_node_epochs(
+  node : ProofNode,
+  map_ep : (Int32) -> Int32,
+) -> ProofNode {
+  match node {
+    EdbFact(rel_id~, key~, val~, epoch~) =>
+      EdbFact(rel_id~, key~, val~, epoch=map_ep(epoch))
+    NegatedAbsence(
+      rel_id~,
+      key_pattern~,
+      val_pattern~,
+      stratum~,
+      epoch~,
+      reason~,
+    ) =>
+      NegatedAbsence(
+        rel_id~,
+        key_pattern~,
+        val_pattern~,
+        stratum~,
+        epoch=map_ep(epoch),
+        reason~,
+      )
+    other => other
+  }
+}
+
+///|
 /// Read-only live-node counter excluding tables slated to be cleared (used by `load_program` Phase 3).
 fn count_surviving_proofs(
   arena : ProofArena,

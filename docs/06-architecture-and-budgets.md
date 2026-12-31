@@ -83,13 +83,14 @@ Secondary indexes are built lazily on demand using a **flat array layout** (`buc
 
 ---
 
-## 3. The 6 Hard Wasm32 Budgets & How to Tune Them
+## 3. Hard Wasm32 Budgets & How to Tune Them
 
-Because untrusted rules or data can easily blow up memory in a browser or edge worker, `latticelog` enforces **6 hard resource budgets** via `EngineConfig::new(...)` (negative values clamp to `0`). Tripping any limit stops cleanly with `ErrorKind::ResourceLimitExceeded` (`E017`) naming the exact budget that ran out:
+Because untrusted rules or data can easily blow up memory or CPU in a browser or edge worker, `latticelog` enforces **7 hard resource budgets** via `EngineConfig::new(...)` and `EngineConfig::with_max_join_steps(...)` (negative values clamp to `0`, where `max_join_steps = 0L` disables the join-step cap). Tripping any limit stops cleanly with `ErrorKind::ResourceLimitExceeded` (`E017`) naming the exact budget that ran out:
 
-| `EngineConfig` Field | Default | What It Caps | Est. Wasm32 Memory at Default | `RunStats` Metric |
+| `EngineConfig` Field / Builder | Default | What It Caps | Est. Wasm32 Memory / CPU at Default | `RunStats` Metric |
 | :--- | ---: | :--- | :--- | :--- |
 | `max_iterations` | `10_000` | Total fixpoint rounds across all stages in a single `run()` call | CPU / latency cap | `stats.iterations()` |
+| `max_join_steps` (`with_max_join_steps`) | `50_000_000L` | Inner join/probe/scan/negation/aggregation steps per `run()` (`0L` = unlimited) | CPU DoS cap | `stats.join_steps()` |
 | `max_facts` | `1_000_000` | Live distinct primary keys across all `rel` and `lat` tables | Scales with `arena_cells` | `stats.total_facts()` |
 | `max_arena_cells` | `4_000_000` | Shared cap over `ValTable` pools, SoA `Table` pages, and `EdbStore` | ~16–32 MB (4–8 B/cell) | `stats.arena_cells()` |
 | `max_index_entries` | `4_000_000` | Combined `pk_slots` + secondary `FlatHashIndex` `buckets` & `next_tid` slots | ~16 MB (4 B/slot) | `stats.index_entries()` |
@@ -101,16 +102,18 @@ Other `EngineConfig` & `RunStats` knobs:
 - `widen_thresholds` (default **`[]`**) & `narrow_iterations` (default **`0`**): optional sorted threshold landmarks for `Interval` widening and bounded post-widening narrowing passes (count visible via `stats.narrowing_applied()`).
 - `enable_provenance` (default **`false`**): turns `ProofArena` explanation tracking on or off.
 - `stats.strata_evaluated()`: number of stages actually evaluated (not O(1)-skipped) during the last `run()`.
+- **Epoch overflow protection**: internal `Int32` epochs automatically rank-compress live epochs onto `1..K` at quiescent boundaries before approaching `Int32::max_value()` (and raise `E017` `max_epoch` if exhausted inside a run).
 
 ### Symptom → Root Cause → Fix
 
 | Tripped Budget (`E017`) | Usual Culprit | Recommended Fix |
 | :--- | :--- | :--- |
 | `max_iterations` | Negative-weight cycle in `Min<Int>`, unbounded counter (`x + 1`), or a very long chain (`> 10_000` hops) | Use `Interval` widening or add an upper bound; raise `max_iterations` only for legitimate deep chains |
+| `max_join_steps` | High-fanout intermediate join probes filtered or deduplicated before producing output rows | Tighten join keys/filters, inspect `explain_plan().indexes`, or raise via `with_max_join_steps(...)` (`0L` = unlimited) |
 | `max_facts` | Accidental cross-join (missing shared variable) or unbounded generated keys | Inspect `explain_plan().indexes`; add missing join keys or filter earlier |
-| `max_arena_cells` | Wide rows, huge `SetUnion` sets, or many `EdbStore` copies | Project fewer columns with `ShredSpec`, deduplicate early, or raise `max_arena_cells` |
+| `max_arena_cells` | Wide rows, huge `SetUnion` sets, or uncompacted long-lived `ValTable` churn | Call `eng.compact_values()` between churn cycles, project fewer columns with `ShredSpec`, or raise `max_arena_cells` |
 | `max_index_entries` | Many distinct join patterns creating extra secondary `FlatHashIndex`es on large tables | Check `explain_plan().indexes`; align join key order or raise `max_index_entries` |
-| `max_string_bytes` | Recursive `str_concat` growing strings without bound, or loading huge raw JSON blobs | Avoid unbounded string growth inside recursive rules; shred only needed fields |
+| `max_string_bytes` | Recursive `str_concat` growing strings without bound, or long-lived string churn | Call `eng.compact_values()` after retracting stale facts, avoid unbounded recursion, or shred only needed fields |
 | `max_proof_nodes` | High-fanout `SetUnion` or deep multi-hop derivations with `enable_provenance=true` | Keep `enable_provenance=false` on hot/batch paths, or raise `max_proof_nodes` for audit runs |
 
 ```moonbit
@@ -124,7 +127,7 @@ let cfg = @latticelog.EngineConfig::new(
   max_proof_nodes=100_000,
   widen_delay=3,
   enable_provenance=false,
-)
+).with_max_join_steps(5_000_000L)
 let eng = @latticelog.Engine::new(config=cfg)
 // Inspect live telemetry after `run()` or at any point via `eng.stats()`:
 let st = eng.stats()
@@ -135,6 +138,7 @@ let _ = (
   st.string_bytes(),
   st.proof_nodes(),
   st.iterations(),
+  st.join_steps(),
   st.strata_evaluated(),
   st.widening_applied(),
   st.narrowing_applied(),
@@ -157,7 +161,7 @@ When `run()` starts, the engine saves a `pre_run_snap` checkpoint and flips on a
 
 | Allowed While `is_aborted() == true` | Blocked With `EngineAborted` (`E018`) |
 | :--- | :--- |
-| `is_aborted()`, `stats()`, `explain_plan()`, `retract()`, `retract_key()`, `retract_key_json[_str]()`, `clear_derived()`, `reset()` | `run()`, `query*()`, `explain()`, `explain_json[_str]()`, `fork()`, `load_program()`, `add_fact()`, `load_json_*()`, `register_lattice()`, `register_fn()` |
+| `is_aborted()`, `stats()`, `explain_plan()`, `retract()`, `retract_key()`, `retract_key_json[_str]()`, `clear_derived()`, `reset()` | `run()`, `query*()`, `explain()`, `explain_json[_str]()`, `fork()`, `compact_values()`, `load_program()`, `add_fact()`, `load_json_*()`, `register_lattice()`, `register_fn()` |
 
 **4-step recovery workflow** (verified in `T15`):
 
@@ -181,9 +185,9 @@ if eng.is_aborted() {
 // while preserving `EngineConfig`, custom lattices, and custom functions.
 ```
 
-> **Memory Lifecycle Best Practice (`fork()` vs `clear_derived()` vs `reset()`)**:
+> **Memory Lifecycle Best Practice (`fork()` vs `compact_values()` vs `clear_derived()` vs `reset()`)**:
 > - For **transient What-If queries** (e.g. simulating a CVE exemption or link failure without mutating the primary engine), call **`Engine::fork()`** — it performs an isolated full deep copy of all mutable pages and pools in sub-millisecond time (~0.5 ms on 52k rows) and is cleanly reclaimed when dropped.
-> - For **long-lived streaming services** that continuously ingest unique strings, sets, or large ints across many `clear_derived()` cycles, call **`Engine::reset()`** periodically (e.g. when `stats.arena_cells()` or `stats.string_bytes()` crosses a watermark) to reclaim monotonic `ValTable` pools. Normal non-aborted `clear_derived()` intentionally keeps `ValTable` monotonic so escaped `RowView` handles remain valid.
+> - For **long-lived streaming services** that continuously ingest and retract unique strings, `SetUnion` sets, or `Custom(Bytes)` blobs across many rounds, call **`Engine::compact_values()`** periodically (e.g. when `stats.arena_cells()` or `stats.string_bytes()` crosses a watermark) to reclaim unreferenced `ValTable` entries in place without losing live tables, EDB facts, rules, or `explain()` DAGs. `compact_values()` is **fork-safe** (deep-clones `CompiledProgram` and `ProofNode` payloads before remapping) and swaps in a fresh `ValTable` rather than mutating pools in place, so `RowView` instances should still be consumed inside `query_rows` callbacks (any escaped `RowView` retains the prior `ValTable` until dropped). Use **`Engine::reset()`** only when discarding all schemas and facts.
 
 ### Incremental Updates, Widenable Loops & `retract` Equivalence
 

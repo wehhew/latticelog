@@ -672,3 +672,147 @@ test "v0.3.0 prep: 50-round add/retract stability with provenance off" {
 test "v0.3.0 prep: 50-round add/retract stability with provenance on" {
   v030_run_stability(true)
 }
+
+///|
+test "v0.3.0 prep (#96): 1000-round flat-memory soak with compact_values (S1 strings, S2b SetUnion, S3 Custom)" {
+  let cfg = @latticelog.EngineConfig::new(
+    max_arena_cells=25_000,
+    max_string_bytes=64_000,
+    enable_provenance=true,
+  )
+  let eng = @latticelog.Engine::new(config=cfg)
+  eng.register_lattice(
+    "LastBlob",
+    @latticelog.LatticeOps::new(join=(a, b) => {
+      match (a, b) {
+        (Custom(tag=t1, ..), Custom(tag=t2, ..)) => if t2 >= t1 { b } else { a }
+        _ => b
+      }
+    }),
+  )
+  eng.load_program(
+    (
+      #|rel S1(k: Str, v: Str).
+      #|rel S1Out(k: Str, msg: Str).
+      #|lat S2(k: Int; s: SetUnion).
+      #|lat S3(k: Int; b: LastBlob).
+      #|S1Out(k, str_concat(v, "!")) :- S1(k, v).
+    ),
+  )
+  let mut baseline_cells = 0
+  let mut baseline_bytes = 0
+  for r = 0; r < 1000; r = r + 1 {
+    let k = "k_\{r}"
+    let v = "payload_string_round_\{r}_0123456789abcdef"
+    assert_true(eng.add_fact("S1", [Str(k), Str(v)]))
+    assert_true(
+      eng.add_fact("S2", [
+        Int(1L),
+        Set([Str("tag_\{r}"), Int(r.to_int64())]),
+      ]),
+    )
+    assert_true(
+      eng.add_fact("S3", [
+        Int(1L),
+        Custom(tag=r, payload=Bytes::make(48, (r % 251).to_byte())),
+      ]),
+    )
+    ignore(eng.run())
+    assert_eq(eng.query("S1Out"), [[Str(k), Str("\{v}!")]])
+    assert_true(eng.retract("S1", [Str(k), Str(v)]))
+    assert_true(eng.retract_key("S2", [Int(1L)]))
+    assert_true(eng.retract_key("S3", [Int(1L)]))
+    ignore(eng.run())
+    if r % 20 == 19 {
+      eng.compact_values()
+      let st = eng.stats()
+      if r == 19 {
+        baseline_cells = st.arena_cells()
+        baseline_bytes = st.string_bytes()
+      } else {
+        assert_eq(st.arena_cells(), baseline_cells)
+        assert_eq(st.string_bytes(), baseline_bytes)
+      }
+    }
+  }
+  assert_eq(eng.query("S1Out").length(), 0)
+  assert_eq(eng.query("S2").length(), 0)
+  assert_eq(eng.query("S3").length(), 0)
+}
+
+///|
+test "v0.3.0 prep (#96): public max_join_steps, join_steps telemetry, resource_limit_i64 & fork-safe compact_values" {
+  let cfg = @latticelog.EngineConfig::new(enable_provenance=true).with_max_join_steps(
+    200L,
+  )
+  assert_eq(cfg.max_join_steps(), 200L)
+  let eng = @latticelog.Engine::new(config=cfg)
+  eng.load_program(
+    (
+      #|rel A(x: Int).
+      #|rel B(y: Int).
+      #|rel Hit(x: Int, y: Int).
+      #|Hit(x, y) :- A(x), B(y), x + y == -999.
+    ),
+  )
+  for i = 0; i < 30; i = i + 1 {
+    ignore(eng.add_fact("A", [Int(i.to_int64())]))
+    ignore(eng.add_fact("B", [Int(i.to_int64())]))
+  }
+  let tripped = try {
+    ignore(eng.run())
+    false
+  } catch {
+    err => {
+      assert_eq(err.kind(), ResourceLimitExceeded)
+      assert_eq(err.code(), "E017")
+      true
+    }
+  }
+  assert_true(tripped)
+  assert_true(eng.is_aborted())
+  assert_true(eng.stats().join_steps() > 200L)
+  eng.clear_derived()
+  assert_false(eng.is_aborted())
+
+  let e64 = @latticelog.DatalogError::resource_limit_i64(
+    "max_join_steps", 123_456_789_012L,
+  )
+  assert_eq(e64.code(), "E017")
+  assert_true(e64.message().contains("123456789012"))
+
+  // Fork + escaped RowView + compact_values public contract
+  let live = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  live.load_program(
+    (
+      #|rel Msg(k: Str, s: Str).
+      #|rel Tagged(k: Str, out: Str).
+      #|Tagged(k, str_concat(s, "_v1")) :- Msg(k, s), s != "skip_me".
+    ),
+  )
+  for i = 0; i < 30; i = i + 1 {
+    ignore(live.add_fact("Msg", [Str("tmp_\{i}"), Str("dead_str_\{i}")]))
+  }
+  ignore(live.add_fact("Msg", [Str("ok"), Str("hello")]))
+  ignore(live.run())
+  for i = 0; i < 30; i = i + 1 {
+    ignore(live.retract("Msg", [Str("tmp_\{i}"), Str("dead_str_\{i}")]))
+  }
+  ignore(live.run())
+  let before_exp = live.explain("Tagged", [Str("ok"), Str("hello_v1")])
+  let forked = live.fork()
+  let saved : Array[@latticelog.RowView] = []
+  live.query_rows("Tagged", rv => saved.push(rv))
+  let before_bytes = live.stats().string_bytes()
+  live.compact_values()
+  assert_true(live.stats().string_bytes() < before_bytes)
+  assert_eq(live.explain("Tagged", [Str("ok"), Str("hello_v1")]), before_exp)
+  assert_eq(saved[0].get_str(1), "hello_v1")
+  assert_eq(forked.explain("Tagged", [Str("ok"), Str("hello_v1")]), before_exp)
+  assert_true(forked.add_fact("Msg", [Str("ok2"), Str("world")]))
+  ignore(forked.run())
+  assert_true(forked.query("Tagged").contains([Str("ok2"), Str("world_v1")]))
+  assert_false(live.query("Tagged").contains([Str("ok2"), Str("world_v1")]))
+}

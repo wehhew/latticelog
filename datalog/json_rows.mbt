@@ -544,6 +544,9 @@ pub fn Engine::load_json_doc(
   if pre_proofs > 0 {
     self.ensure_proof_capacity(pre_proofs, None)
   }
+  if tagged_tags.length() > 0 {
+    self.ensure_epoch_headroom(1)
+  }
 
   // Infallible commit: auto-declare missing tables, map tags -> rel_ids, commit batch
   if missing_count > 0 {

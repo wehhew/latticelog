@@ -353,6 +353,7 @@ struct Engine {
   mut last_widening : Int32
   mut last_narrowing : Int32
   mut last_strata_evaluated : Int32
+  mut join_budget : JoinBudget
 }
 
 ///|
@@ -387,6 +388,7 @@ pub fn Engine::new(config~ : EngineConfig = EngineConfig::default()) -> Engine {
     last_widening: 0,
     last_narrowing: 0,
     last_strata_evaluated: 0,
+    join_budget: new_join_budget(config.max_join_steps),
   }
 }
 
@@ -473,6 +475,11 @@ pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
     last_widening: self.last_widening,
     last_narrowing: self.last_narrowing,
     last_strata_evaluated: self.last_strata_evaluated,
+    join_budget: {
+      steps: self.join_budget.steps,
+      limit: self.config.max_join_steps,
+      eff_limit: self.join_budget.eff_limit,
+    },
   }
 }
 
@@ -501,9 +508,356 @@ fn Engine::resolve_rel_id(
 }
 
 ///|
-fn Engine::next_epoch(self : Engine) -> Int32 {
+const MAX_EPOCH : Int32 = 2_147_483_647
+
+///|
+fn Engine::next_epoch(self : Engine) -> Int32 raise DatalogError {
+  if self.global_epoch >= MAX_EPOCH {
+    raise DatalogError::resource_limit("max_epoch", MAX_EPOCH)
+  }
   self.global_epoch = self.global_epoch + 1
   self.global_epoch
+}
+
+///|
+/// Quiescent rank-compression of all live positive epochs onto `1 ..= K`,
+/// preserving `0 -> 0` and strict `<`/`<=`/`==` order across `global_epoch`,
+/// `StratumState.last_seen_epoch`, `Table.{epochs,max_epoch,delta_epoch,delta_tids}`,
+/// and `ProofNode` epochs (`EdbFact.epoch` / `NegatedAbsence.epoch`).
+fn Engine::renormalize_epochs(self : Engine) -> Unit {
+  let eps : Array[Int32] = []
+  if self.global_epoch > 0 {
+    eps.push(self.global_epoch)
+  }
+  for st in self.strata {
+    if st.last_seen_epoch > 0 {
+      eps.push(st.last_seen_epoch)
+    }
+  }
+  for tbl in self.tables {
+    for tid = 0; tid < tbl.len; tid = tid + 1 {
+      let e = tbl.epochs.get(tid)
+      if e > 0 {
+        eps.push(e)
+      }
+    }
+  }
+  for node in self.proofs.nodes {
+    match node {
+      EdbFact(epoch~, ..) | NegatedAbsence(epoch~, ..) =>
+        if epoch > 0 {
+          eps.push(epoch)
+        }
+      _ => ()
+    }
+  }
+  eps.sort_by((a, b) => a.compare(b))
+  let mut uniq_len = 0
+  for i = 0; i < eps.length(); i = i + 1 {
+    let v = eps[i]
+    if uniq_len == 0 || v != eps[uniq_len - 1] {
+      eps[uniq_len] = v
+      uniq_len += 1
+    }
+  }
+  while eps.length() > uniq_len {
+    ignore(eps.pop())
+  }
+  let map_ep = fn(e : Int32) -> Int32 {
+    if e <= 0 {
+      return 0
+    }
+    let mut lo = 0
+    let mut hi = eps.length() - 1
+    while lo <= hi {
+      let mid = lo + ((hi - lo) >> 1)
+      let v = eps[mid]
+      if v == e {
+        return mid + 1
+      } else if v < e {
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    0
+  }
+  self.global_epoch = map_ep(self.global_epoch)
+  for st in self.strata {
+    st.last_seen_epoch = map_ep(st.last_seen_epoch)
+  }
+  for tbl in self.tables {
+    let mut mx = 0
+    for tid = 0; tid < tbl.len; tid = tid + 1 {
+      let ne = map_ep(tbl.epochs.get(tid))
+      tbl.epochs.set(tid, ne)
+      if ne > mx {
+        mx = ne
+      }
+    }
+    tbl.max_epoch = mx
+    tbl.delta_tids.clear()
+    tbl.delta_epoch = -1
+  }
+  for i = 0; i < self.proofs.nodes.length(); i = i + 1 {
+    self.proofs.nodes[i] = remap_proof_node_epochs(self.proofs.nodes[i], map_ep)
+  }
+}
+
+///|
+/// Guarantees at least `need` epochs of headroom before an infallible commit,
+/// compacting live epochs at quiescent boundaries before raising `E017`.
+fn Engine::ensure_epoch_headroom(
+  self : Engine,
+  need : Int32,
+) -> Unit raise DatalogError {
+  if need <= 0 {
+    return
+  }
+  if self.global_epoch <= MAX_EPOCH - need {
+    return
+  }
+  self.renormalize_epochs()
+  if self.global_epoch > MAX_EPOCH - need {
+    raise DatalogError::resource_limit("max_epoch", MAX_EPOCH)
+  }
+}
+
+///|
+/// Reclaims unreferenced strings, `BigInt`s, `Float`s, `SetUnion` sets,
+/// `Interval`s, and `Custom(Bytes)` blobs from `ValTable` while preserving all
+/// live tables, `EdbStore` facts, compiled constants, and why-provenance DAGs.
+///
+/// - Raises `EngineAborted` (`E018`) if `self.is_aborted()` is true.
+/// - Fork-safe: deep-clones `CompiledProgram` and `ProofNode` payloads before
+///   remapping so sibling `Engine::fork()` instances suffer zero aliasing.
+/// - Escaped `RowView` safe: swaps in a fresh `ValTable` instead of mutating
+///   the old pools in place.
+pub fn Engine::compact_values(self : Engine) -> Unit raise DatalogError {
+  self.ensure_not_aborted()
+  // Pre-compact ProofArena BEFORE marking ValId roots so dead proofs cannot pin garbage
+  if self.config.enable_provenance {
+    self.compact_proofs(None)
+  }
+  let old_vt = self.vt
+  let n_str = old_vt.strings.length()
+  let n_i64 = old_vt.int64s.length()
+  let n_f64 = old_vt.floats.length()
+  let n_set = old_vt.set_offsets.length() - 1
+  let n_iv = old_vt.iv_flags.length()
+  let n_ext = old_vt.exts.length()
+
+  let live_str = FixedArray::make(n_str, false)
+  let live_i64 = FixedArray::make(n_i64, false)
+  let live_f64 = FixedArray::make(n_f64, false)
+  let live_set = FixedArray::make(n_set, false)
+  let live_iv = FixedArray::make(n_iv, false)
+  let live_ext = FixedArray::make(n_ext, false)
+  if n_set > 0 {
+    live_set.unsafe_set(0, true) // pinned slot 0: val_empty_set
+  }
+  if n_iv > 0 {
+    live_iv.unsafe_set(0, true) // pinned slot 0: val_interval_top
+  }
+
+  let set_work : Array[Int32] = []
+  let mark_one = fn(v : ValId) -> Unit {
+    let t = v.tag()
+    if t == TAG_INLINE_INT || t == TAG_SPECIAL {
+      return
+    }
+    let idx = v.payload()
+    if t == TAG_STR {
+      live_str.unsafe_set(idx, true)
+    } else if t == TAG_BIG_INT {
+      live_i64.unsafe_set(idx, true)
+    } else if t == TAG_FLOAT {
+      live_f64.unsafe_set(idx, true)
+    } else if t == TAG_SET {
+      if idx > 0 && !live_set.unsafe_get(idx) {
+        live_set.unsafe_set(idx, true)
+        set_work.push(idx)
+      }
+    } else if t == TAG_INTERVAL {
+      if idx > 0 {
+        live_iv.unsafe_set(idx, true)
+      }
+    } else if t == TAG_EXT {
+      live_ext.unsafe_set(idx, true)
+    }
+  }
+
+  // Mark exhaustive ValId roots: CompiledProgram, Tables, EdbStores, ProofArena
+  if self.compiled is Some(cp) {
+    cp.for_each_const(mark_one)
+  }
+  for tbl in self.tables {
+    for c = 0; c < tbl.cols.length(); c = c + 1 {
+      let col = tbl.cols.unsafe_get(c)
+      for tid = 0; tid < tbl.len; tid = tid + 1 {
+        mark_one(col.get(tid))
+      }
+    }
+    if tbl.edb is Some(edb) {
+      for row in edb.entries {
+        for c = 0; c < edb.row_width; c = c + 1 {
+          mark_one(row.unsafe_get(c))
+        }
+      }
+    }
+  }
+  for node in self.proofs.nodes {
+    for_each_proof_valids(node, mark_one)
+  }
+
+  // Iteratively mark transitive elements of nested TAG_SETs
+  while set_work.length() > 0 {
+    let sid = set_work.pop().unwrap()
+    let start = old_vt.set_offsets[sid]
+    let end = old_vt.set_offsets[sid + 1]
+    for i = start; i < end; i = i + 1 {
+      mark_one(old_vt.set_elems[i])
+    }
+  }
+
+  // Build fresh ValTable carrying ext_arena_cells accurately
+  let new_vt = new_val_table(
+    max_arena_cells=old_vt.max_arena_cells,
+    max_string_bytes=old_vt.max_string_bytes,
+  )
+  new_vt.ext_arena_cells = old_vt.ext_arena_cells
+
+  let map_str = FixedArray::make(n_str, val_bottom)
+  let map_i64 = FixedArray::make(n_i64, val_bottom)
+  let map_f64 = FixedArray::make(n_f64, val_bottom)
+  let map_set = FixedArray::make(n_set, val_bottom)
+  let map_iv = FixedArray::make(n_iv, val_bottom)
+  let map_ext = FixedArray::make(n_ext, val_bottom)
+  if n_set > 0 {
+    map_set.unsafe_set(0, val_empty_set)
+  }
+  if n_iv > 0 {
+    map_iv.unsafe_set(0, val_interval_top)
+  }
+
+  for i = 0; i < n_str; i = i + 1 {
+    if live_str.unsafe_get(i) {
+      map_str.unsafe_set(i, new_vt.intern_str(old_vt.strings[i]))
+    }
+  }
+  for i = 0; i < n_i64; i = i + 1 {
+    if live_i64.unsafe_get(i) {
+      map_i64.unsafe_set(i, new_vt.intern_int(old_vt.int64s[i]))
+    }
+  }
+  for i = 0; i < n_f64; i = i + 1 {
+    if live_f64.unsafe_get(i) {
+      map_f64.unsafe_set(i, new_vt.intern_float(old_vt.floats[i]))
+    }
+  }
+  for i = 1; i < n_iv; i = i + 1 {
+    if live_iv.unsafe_get(i) {
+      map_iv.unsafe_set(
+        i,
+        new_vt.intern_interval_raw(
+          old_vt.iv_flags[i],
+          old_vt.iv_lo[i],
+          old_vt.iv_hi[i],
+        ),
+      )
+    }
+  }
+  for i = 0; i < n_ext; i = i + 1 {
+    if live_ext.unsafe_get(i) {
+      let e = old_vt.exts[i]
+      map_ext.unsafe_set(i, new_vt.intern_custom(e.tag, e.payload))
+    }
+  }
+
+  let remap_vid = fn(v : ValId) -> ValId {
+    let t = v.tag()
+    if t == TAG_INLINE_INT || t == TAG_SPECIAL {
+      v
+    } else if t == TAG_STR {
+      map_str.unsafe_get(v.payload())
+    } else if t == TAG_BIG_INT {
+      map_i64.unsafe_get(v.payload())
+    } else if t == TAG_FLOAT {
+      map_f64.unsafe_get(v.payload())
+    } else if t == TAG_SET {
+      map_set.unsafe_get(v.payload())
+    } else if t == TAG_INTERVAL {
+      map_iv.unsafe_get(v.payload())
+    } else {
+      map_ext.unsafe_get(v.payload())
+    }
+  }
+
+  // Bottom-up TAG_SET re-interning by depth (1..MAX_SET_DEPTH) via `new_vt.intern_set`,
+  // preserving strictly ascending unsigned `ValId.0` (`UInt32`) order and CSR metadata
+  let by_depth : Array[Array[Int32]] = Array::makei(MAX_SET_DEPTH + 1, _ => [])
+  for sid = 1; sid < n_set; sid = sid + 1 {
+    if live_set.unsafe_get(sid) {
+      let d = old_vt.set_depths[sid]
+      by_depth[d].push(sid)
+    }
+  }
+  let elem_buf : Array[ValId] = []
+  for d = 1; d <= MAX_SET_DEPTH; d = d + 1 {
+    for sid in by_depth[d] {
+      elem_buf.clear()
+      let start = old_vt.set_offsets[sid]
+      let end = old_vt.set_offsets[sid + 1]
+      for i = start; i < end; i = i + 1 {
+        elem_buf.push(remap_vid(old_vt.set_elems[i]))
+      }
+      map_set.unsafe_set(sid, new_vt.intern_set(elem_buf))
+    }
+  }
+
+  // Construct deep-cloned remapped CompiledProgram & ProofNodes BEFORE atomic swap
+  let new_compiled : CompiledProgram? = match self.compiled {
+    Some(cp) => Some(cp.remap_valids(remap_vid))
+    None => None
+  }
+  let new_proofs : Array[ProofNode] = Array::makei(self.proofs.nodes.length(), i => {
+    remap_proof_node_valids(self.proofs.nodes[i], remap_vid)
+  })
+
+  // Atomic infallible commit (old_vt stays intact for any escaped RowView)
+  self.vt = new_vt
+  self.pre_run_snap = new_vt.snapshot()
+  self.compiled = new_compiled
+  for i = 0; i < new_proofs.length(); i = i + 1 {
+    self.proofs.nodes[i] = new_proofs[i]
+  }
+  for st in self.strata {
+    for c in st.agg_caches {
+      c.clear()
+    }
+  }
+  for tbl in self.tables {
+    for c = 0; c < tbl.cols.length(); c = c + 1 {
+      let col = tbl.cols.unsafe_get(c)
+      for tid = 0; tid < tbl.len; tid = tid + 1 {
+        col.set(tid, remap_vid(col.get(tid)))
+      }
+    }
+    tbl.rehash_pk_slots_in_place()
+    tbl.zone_invalidate_all()
+    for idx in tbl.indexes {
+      idx.clear_release(self.idx_budget)
+    }
+    tbl.val_version += 1
+    if tbl.edb is Some(edb) {
+      for row in edb.entries {
+        for c = 0; c < edb.row_width; c = c + 1 {
+          row.unsafe_set(c, remap_vid(row.unsafe_get(c)))
+        }
+      }
+      edb.fit_slots()
+    }
+  }
 }
 
 ///|
@@ -1033,6 +1387,7 @@ pub fn Engine::stats(self : Engine) -> RunStats {
     arena_cells: self.vt.total_arena_cells(),
     string_bytes: self.vt.string_bytes,
     proof_nodes: self.proofs.len(),
+    join_steps: self.join_budget.steps,
   }
 }
 
@@ -1176,6 +1531,7 @@ pub fn Engine::clear_derived(self : Engine) -> Unit {
   self.last_widening = 0
   self.last_narrowing = 0
   self.last_strata_evaluated = 0
+  self.join_budget = new_join_budget(self.config.max_join_steps)
 }
 
 ///|
@@ -1208,6 +1564,7 @@ pub fn Engine::reset(self : Engine) -> Unit {
   self.last_widening = 0
   self.last_narrowing = 0
   self.last_strata_evaluated = 0
+  self.join_budget = new_join_budget(self.config.max_join_steps)
 }
 
 ///|
