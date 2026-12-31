@@ -255,12 +255,8 @@ jobs:
             lattice_diff_report.json
           if-no-files-found: ignore
 
-  # Manual-only until upstream MoonBit RC1 `moonc-prove` fixes `unbound type symbol 'array'`
-  # when exporting `ValSet[T]` (`Array[T]?`) into WhyML.
-  prove-pilot:
-    if: github.event_name == 'workflow_dispatch'
+  prove:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -273,7 +269,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y z3
 
-      - name: Run non-blocking moon prove pilot on datalog/lattice
+      - name: Run blocking moon prove formal verification on datalog/lattice
         run: moon -C datalog prove lattice
 
   js-sdk:

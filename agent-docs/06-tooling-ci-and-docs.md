@@ -80,7 +80,7 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
   - `standalone-tools-and-size`: `tools/analysis_kit` + `tools/codegen` strict checks & `wasm-gc` tests + `scripts/verify_codegen.py` live `moon check --deny-warn` compilation gate + `measure_wasm_size.py` budget gate (`<= 550 KB` raw / `<= 200 KB` gz).
   - `windows-js-smoke`: Windows Node 24 `build_playground.mjs --smoke --require-wasm` + `build_npm_core.mjs --test --require-wasm`.
   - `pr-governance`: PR-only (`fetch-depth: 0`) SOP v2.2 Risk Tier classifier & contract docs-drift gate (`scripts/check_pr_governance.py`).
-  - `prove-pilot`: `workflow_dispatch`-only (`continue-on-error: true`) pilot for `datalog/lattice/laws.mbtp`.
+  - `prove`: blocking Linux + Z3 formal verification (`moon -C datalog prove lattice`) over `datalog/lattice/laws.mbtp`.
 - **Other workflows**:
   - `.github/workflows/docs-pages.yml`: runs MoonBit + Node 24 + pinned `esbuild@0.28.2` (`moon -C playground check --deny-warn`, `node scripts/build_playground.mjs --smoke --require-wasm`), builds MkDocs (`mkdocs build --strict`), then copies `playground/web/` into `_build/site/playground/` before uploading the Pages artifact (PRs use `pages-pr-<number>` concurrency so PR builds never block `main` deploys).
   - `verify-mutations.yml` (`workflow_dispatch` mutation report), `cursor-agent-grok.yml` + `.github/scripts/cursor_grok_runner.py` (allowlisted automation).

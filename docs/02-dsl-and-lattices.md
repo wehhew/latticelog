@@ -184,6 +184,8 @@ test "verify custom join and lattice laws" {
 
 If a check fails, `LawViolation` pinpoints the exact sample indices and reason (`NotIdempotent`, `NotCommutative`, `NotAssociative`, `BottomNotIdentity`, `LeqInconsistent`, `TopNotAbsorbing`, `WidenNotExtensive`), while Stage 9 verifiers (`check_narrowing_laws` / `check_narrow_fn_laws`, `check_meet_laws`, `check_threshold_widening_laws`) return dedicated `NarrowLawViolation`, `MeetLawViolation`, and `ThresholdWidenViolation` diagnostics.
 
+In addition to these runtime law checkers, the built-in `MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, and `Flat[Int64]` lattices are formally verified by Z3 SMT (`moon -C datalog prove lattice`, 41 lemmas / `47 goals proved` on Linux CI `z3 4.13.3` in `datalog/lattice/laws.mbtp`) as a blocking Linux CI gate. `MinFloat`, `MaxFloat`, `ValSet[T]`, and `Interval` remain verified by property and differential testing (`Interval` SMT lemmas await an upstream `moonc-prove` fix for labelled enum constructors `Range(lo~, hi~)`).
+
 ---
 
 ## Aggregations (`agg`) & Quiet Row-Skipping (`Skip`)
