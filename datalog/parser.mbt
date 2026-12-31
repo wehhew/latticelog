@@ -1031,6 +1031,77 @@ fn Parser::parse_stmt(self : Parser) -> Stmt raise DatalogError {
 }
 
 ///|
+fn is_body_continuation_tok(k : TokenKind) -> Bool {
+  match k {
+    Comma
+    | ColonDash
+    | KwNot
+    | KwOver
+    | Eq
+    | LParen
+    | LBracket
+    | Plus
+    | Minus
+    | Star
+    | Slash
+    | Percent
+    | AmpAmp
+    | PipePipe
+    | EqEq
+    | BangEq
+    | Lt
+    | Le
+    | Gt
+    | Ge
+    | Bang
+    | KwIn => true
+    _ => false
+  }
+}
+
+///|
+fn Parser::looks_like_stmt_start(self : Parser) -> Bool {
+  let tok = self.peek()
+  match tok.kind {
+    KwRel | KwLat | At => true
+    Ident(_) if self.peek_at(1).kind == LParen => {
+      // Scan balanced `(...)` (bounded to avoid quadratic DoS on pathological inputs)
+      let mut i = self.pos + 2
+      let mut depth = 1
+      let mut steps = 0
+      let n = self.tokens.length()
+      while i < n && depth > 0 && steps < 256 {
+        match self.tokens[i].kind {
+          LParen | LBracket => depth += 1
+          RParen | RBracket => depth -= 1
+          Eof => return false
+          _ => ()
+        }
+        i += 1
+        steps += 1
+      }
+      if depth != 0 || i >= n {
+        return false
+      }
+      let after = self.tokens[i].kind
+      if after == ColonDash {
+        // `Ident(...) :-` is unambiguously a top-level rule head
+        return true
+      }
+      if after == Dot && self.pos > 0 {
+        let prev = self.tokens[self.pos - 1]
+        if !is_body_continuation_tok(prev.kind) &&
+          (tok.span.line > prev.span.line || prev.kind == RParen) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
 fn Parser::sync_to_next_stmt(self : Parser, start_pos : Int32) -> Unit {
   if self.pos == start_pos && self.peek().kind != Eof {
     if self.bump().kind == Dot {
@@ -1038,14 +1109,14 @@ fn Parser::sync_to_next_stmt(self : Parser, start_pos : Int32) -> Unit {
     }
   }
   while self.peek().kind != Eof {
-    match self.peek().kind {
-      KwRel | KwLat | At => break
-      Dot => {
-        ignore(self.bump())
-        break
-      }
-      _ => ignore(self.bump())
+    if self.looks_like_stmt_start() {
+      break
     }
+    if self.peek().kind == Dot {
+      ignore(self.bump())
+      break
+    }
+    ignore(self.bump())
   }
 }
 

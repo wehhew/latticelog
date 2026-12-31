@@ -155,11 +155,11 @@ fn compare_diagnostics(a : DatalogError, b : DatalogError) -> Int32 {
   if c1 != 0 {
     return c1
   }
-  let c2 = a.code().compare(b.code())
+  let c2 = a.code().lexical_compare(b.code())
   if c2 != 0 {
     return c2
   }
-  a.message().compare(b.message())
+  a.message().lexical_compare(b.message())
 }
 
 ///|

@@ -1463,5 +1463,47 @@ test "Issue #102: recovering lexer and parser never swallow following statements
   assert_eq(r_dd.decl_spans.length(), 2)
   assert_eq(r_dd.decl_spans[0].name, "A")
   assert_eq(r_dd.decl_spans[1].name, "L")
+
+  // Missing `.` before Ident-starting rule must NOT swallow the following rule's E003
+  let miss_dot_rule =
+    #|rel A(x: Int).
+    #|A(x) :- A(x)
+    #|A(x) :- A(x), not A(x).
+  let r_mdr = @latticelog.validate_program_diagnostics(miss_dot_rule)
+  assert_eq(r_mdr.plan, None)
+  let mdr_codes = r_mdr.diagnostics.map(d => d.code())
+  assert_true(mdr_codes.contains("E001"))
+  assert_true(mdr_codes.contains("E003"))
+
+  // Missing `.` before Ident-starting ground fact must NOT swallow the following fact's E004
+  let miss_dot_fact =
+    #|rel A(x: Int).
+    #|A(1)
+    #|A("wrong").
+  let r_mdf = @latticelog.validate_program_diagnostics(miss_dot_fact)
+  assert_eq(r_mdf.plan, None)
+  let mdf_codes = r_mdf.diagnostics.map(d => d.code())
+  assert_true(mdf_codes.contains("E001"))
+  assert_true(mdf_codes.contains("E004"))
+
+  // Negative check: `, A(x).` inside a broken rule body must NOT be misparsed as a separate ground fact
+  let mid_body_err =
+    #|rel A(x: Int).
+    #|A(x) :- A(x + ), A(x).
+  let r_mb = @latticelog.validate_program_diagnostics(mid_body_err)
+  assert_eq(r_mb.plan, None)
+  assert_eq(r_mb.diagnostics.length(), 1)
+  assert_eq(r_mb.diagnostics[0].code(), "E001")
+
+  // Tie-break ordering on equal (span=None, code=E004) MUST use lexical_compare, NOT shortlex:
+  // "function `aa`..." (longer) must come BEFORE "function `z`..." (shorter).
+  let r_lex = @latticelog.validate_program_diagnostics(
+    "rel Ok(x: Int).",
+    custom_fns=[("z", -1, false), ("aa", -1, false)],
+  )
+  assert_eq(r_lex.plan, None)
+  assert_eq(r_lex.diagnostics.length(), 2)
+  assert_true(r_lex.diagnostics[0].message().contains("`aa`"))
+  assert_true(r_lex.diagnostics[1].message().contains("`z`"))
 }
 
