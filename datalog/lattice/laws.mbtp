@@ -7,9 +7,11 @@
 // - `BoolAnd` (bounded semilattice + `leq`/`join` consistency)
 // - `Flat[Int64]` (bounded semilattice + partial-order axioms + `leq`/`join` consistency + join monotonicity)
 //
-// Note: `Interval` SMT lemmas are blocked by an upstream `moonc-prove` rc3
-// Error [4207] on labelled enum constructor `Range(lo~, hi~)` and remain
-// thoroughly property-tested in `test/lattice_test.mbt` and `scripts/lattice_diff.py`.
+// Note: `Interval` SMT lemmas are deferred due to upstream `moonc-prove` rc3
+// limitations on labelled enum constructor `Range(lo~, hi~)` (`Error [4207]`
+// in `#proof_pure` bodies and `Error [3002]` in `.mbtp` pattern matches);
+// `Interval` remains property- & differential-tested in `test/lattice_test.mbt`
+// and `scripts/lattice_diff.py`.
 
 ///|
 lemma min_int_idempotent(x : MinInt) where {

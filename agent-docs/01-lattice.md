@@ -60,8 +60,8 @@ Package `wehhew/latticelog/lattice` is a zero-dependency, standalone algebraic l
 - **Float canonicalization & read-only constructors**:
   - `MinFloat` and `MaxFloat` remain read-only `pub enum`s so external callers cannot forge `Val(NaN)`, `Val(Inf)`, or `Val(-0.0)`.
 - **Blocking formal proofs (`laws.mbtp`)**:
-  - `datalog/lattice/moon.pkg` sets `proof_enabled = true`; `laws.mbtp` proves 41 lemmas (49 Z3 goals) across `MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, and `Flat[Int64]` via the blocking `prove` job in `.github/workflows/ci.yml`.
-  - Keep `ValSet[T].elems` as `FixedArray[T]?` (not `Array[T]?`, which triggers `moonc-prove` `unbound type symbol 'array'`), keep `BoolOr`/`BoolAnd` `#proof_pure` equality using `if a { b } else { !b }`, and keep `Interval` SMT lemmas deferred until upstream `moonc-prove` fixes `Error [4207]` on labelled enum constructor `Range(lo~, hi~)`.
+  - `datalog/lattice/moon.pkg` sets `proof_enabled = true`; `laws.mbtp` proves 41 lemmas (`47 goals proved` on Linux CI `z3 4.13.3`; Why3 subgoal splitting varies slightly with Z3 version) across `MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, and `Flat[Int64]` via the blocking `prove` job in `.github/workflows/ci.yml`.
+  - Keep `ValSet[T].elems` as `FixedArray[T]?` (not `Array[T]?`, which triggers `moonc-prove` `unbound type symbol 'array'`), keep `BoolOr`/`BoolAnd` `#proof_pure` equality using `if a { b } else { !b }`, and keep `Interval` SMT lemmas deferred until upstream `moonc-prove` fixes `Error [4207]` (`#proof_pure` body) and `Error [3002]` (`.mbtp` pattern match) on labelled enum constructor `Range(lo~, hi~)`.
 
 ## 4. Cross-Module Coupling
 
