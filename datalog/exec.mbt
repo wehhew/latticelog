@@ -178,9 +178,15 @@ fn Engine::exec_intersect_dir(
   let win_in = ctx.windows.for_role(inner.role)
   let fidx_out = tbl_out.indexes[outer.idx_id]
   let jb = self.join_budget
+  let eff_limit = jb.eff_limit
+  let mut s = jb.steps
   let mut tid_out = outer_head
   while tid_out != -1 {
-    jb.charge(1L)
+    s += 1L
+    if s > eff_limit {
+      jb.steps = s
+      jb.fail()
+    }
     if win_out.matches(tbl_out.epochs.get(tid_out)) &&
       check_row_predicates(
         tbl_out,
@@ -201,13 +207,16 @@ fn Engine::exec_intersect_dir(
           inner.eq_inner,
           inner.intra_inner,
         ) {
+        jb.steps = s
         ctx.matched_tids.unsafe_set(inner.pos_idx, tid_in)
         bind_row_cols(tbl_in, tid_in, regs, inner.binds_inner)
         self.exec_ops(ops, next_idx, regs, ctx)
+        s = jb.steps
       }
     }
     tid_out = fidx_out.next_tid.get(tid_out)
   }
+  jb.steps = s
 }
 
 ///|
@@ -279,17 +288,26 @@ fn Engine::exec_scan_page_fast1(
   let c0_pg = col0.pages.unsafe_get(page)
   let track_prov = ctx.enable_provenance
   let jb = self.join_budget
+  let eff_limit = jb.eff_limit
+  let mut s = jb.steps
   for off = 0; off < page_len; off = off + 1 {
-    jb.charge(1L)
+    s += 1L
+    if s > eff_limit {
+      jb.steps = s
+      jb.fail()
+    }
     let ep = ep_pg.unsafe_get(off)
     if ep > lo_excl && ep <= hi_incl {
+      jb.steps = s
       if track_prov {
         ctx.matched_tids.unsafe_set(pos_idx, page_start + off)
       }
       regs.unsafe_set(br0, c0_pg.unsafe_get(off))
       self.exec_ops(ops, next_idx, regs, ctx)
+      s = jb.steps
     }
   }
+  jb.steps = s
 }
 
 ///|
@@ -302,7 +320,6 @@ fn Engine::exec_ops(
   regs : FixedArray[ValId],
   ctx : EvalCtx,
 ) -> Unit raise DatalogError {
-  let jb = self.join_budget
   let mut idx = start_idx
   while idx < ops.length() {
     match ops.unsafe_get(idx) {
@@ -317,10 +334,13 @@ fn Engine::exec_ops(
       ) => {
         let tbl = self.tables[rel_id]
         let win = ctx.windows.for_role(role)
+        let jb = self.join_budget
+        let eff_limit = jb.eff_limit
         if win.use_delta_tids {
           if tbl.delta_epoch != win.hi_incl {
             return
           }
+          let mut s = jb.steps
           if eq_checks.length() == 0 &&
             intra_eq.length() == 0 &&
             binds.length() == 4 {
@@ -331,22 +351,35 @@ fn Engine::exec_ops(
             let col0 = tbl.cols.unsafe_get(c0)
             let col1 = tbl.cols.unsafe_get(c1)
             for tid in tbl.delta_tids {
-              jb.charge(1L)
+              s += 1L
+              if s > eff_limit {
+                jb.steps = s
+                jb.fail()
+              }
+              jb.steps = s
               ctx.matched_tids.unsafe_set(pos_idx, tid)
               regs.unsafe_set(r0, col0.get(tid))
               regs.unsafe_set(r1, col1.get(tid))
               self.exec_ops(ops, idx + 1, regs, ctx)
+              s = jb.steps
             }
           } else {
             for tid in tbl.delta_tids {
-              jb.charge(1L)
+              s += 1L
+              if s > eff_limit {
+                jb.steps = s
+                jb.fail()
+              }
               if check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                jb.steps = s
                 ctx.matched_tids.unsafe_set(pos_idx, tid)
                 bind_row_cols(tbl, tid, regs, binds)
                 self.exec_ops(ops, idx + 1, regs, ctx)
+                s = jb.steps
               }
             }
           }
+          jb.steps = s
         } else if zone_preds.length() == 0 {
           if eq_checks.length() == 0 &&
             intra_eq.length() == 0 &&
@@ -371,15 +404,23 @@ fn Engine::exec_ops(
               )
             }
           } else {
+            let mut s = jb.steps
             for tid = 0; tid < tbl.len; tid = tid + 1 {
-              jb.charge(1L)
+              s += 1L
+              if s > eff_limit {
+                jb.steps = s
+                jb.fail()
+              }
               if win.matches(tbl.epochs.get(tid)) &&
                 check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                jb.steps = s
                 ctx.matched_tids.unsafe_set(pos_idx, tid)
                 bind_row_cols(tbl, tid, regs, binds)
                 self.exec_ops(ops, idx + 1, regs, ctx)
+                s = jb.steps
               }
             }
+            jb.steps = s
           }
         } else {
           let fast1 = eq_checks.length() == 0 &&
@@ -412,15 +453,30 @@ fn Engine::exec_ops(
                   ctx,
                 )
               } else {
+                let mut s = jb.steps
                 for tid = page_start; tid < page_end; tid = tid + 1 {
-                  jb.charge(1L)
+                  s += 1L
+                  if s > eff_limit {
+                    jb.steps = s
+                    jb.fail()
+                  }
                   if win.matches(tbl.epochs.get(tid)) &&
                     check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+                    jb.steps = s
                     ctx.matched_tids.unsafe_set(pos_idx, tid)
                     bind_row_cols(tbl, tid, regs, binds)
                     self.exec_ops(ops, idx + 1, regs, ctx)
+                    s = jb.steps
                   }
                 }
+                jb.steps = s
+              }
+            } else {
+              // Charge 1 step per ZoneMap-excluded page to prevent O(outer * pages) CPU DoS bypass.
+              let s = jb.steps + 1L
+              jb.steps = s
+              if s > eff_limit {
+                jb.fail()
               }
             }
             page = page + 1
@@ -438,7 +494,12 @@ fn Engine::exec_ops(
         intra_eq~,
         binds~,
       ) => {
-        jb.charge(1L)
+        let jb = self.join_budget
+        let s = jb.steps + 1L
+        jb.steps = s
+        if s > jb.eff_limit {
+          jb.fail()
+        }
         let tbl = self.tables[rel_id]
         let win = ctx.windows.for_role(role)
         let tid = tbl.pk_lookup_regs(regs, key_regs)
@@ -470,6 +531,8 @@ fn Engine::exec_ops(
         if !fidx.is_fresh_for(tbl) {
           fidx.ensure_ready(tbl, self.idx_budget)
         }
+        let jb = self.join_budget
+        let eff_limit = jb.eff_limit
         let lo_excl = win.lo_excl
         let hi_incl = win.hi_incl
         if idx + 1 < ops.length() {
@@ -514,15 +577,21 @@ fn Engine::exec_ops(
                     let track_prov = ctx.enable_provenance
                     let eq_hash = finalize_hash(mix_u32(HASH_SEED, eq_val.0))
                     let pc_slot = (eq_hash & 1023U).reinterpret_as_int()
+                    let mut s = jb.steps
                     if dset.pc_gens.length() > 0 &&
                       dset.pc_gens.unsafe_get(pc_slot) == dset.gen &&
                       dset.pc_keys.unsafe_get(pc_slot) == eq_val {
                       let st = dset.pc_starts.unsafe_get(pc_slot)
                       let en = st + dset.pc_lens.unsafe_get(pc_slot)
                       for k = st; k < en; k = k + 1 {
-                        jb.charge(1L)
+                        s += 1L
+                        if s > eff_limit {
+                          jb.steps = s
+                          jb.fail()
+                        }
                         regs.unsafe_set(br0, dset.pc_vals.unsafe_get(k))
                         if !dset.seen_or_insert(regs, live_regs) {
+                          jb.steps = s
                           if track_prov {
                             ctx.matched_tids.unsafe_set(
                               pos_idx,
@@ -530,6 +599,7 @@ fn Engine::exec_ops(
                             )
                           }
                           self.exec_ops(ops, next_i, regs, ctx)
+                          s = jb.steps
                         }
                       }
                     } else {
@@ -543,7 +613,11 @@ fn Engine::exec_ops(
                       let pc_start = dset.pc_vals.length()
                       let pcol = ptbl.cols.unsafe_get(pfidx.cols.unsafe_get(0))
                       while tid != -1 {
-                        jb.charge(1L)
+                        s += 1L
+                        if s > eff_limit {
+                          jb.steps = s
+                          jb.fail()
+                        }
                         let ep = tbl.epochs.get(tid)
                         if ep > lo_excl &&
                           ep <= hi_incl &&
@@ -556,7 +630,11 @@ fn Engine::exec_ops(
                           let mut ph = pfidx.probe_head_1(bv)
                           let mut found = false
                           while ph != -1 {
-                            jb.charge(1L)
+                            s += 1L
+                            if s > eff_limit {
+                              jb.steps = s
+                              jb.fail()
+                            }
                             if pcol.get(ph) == bv {
                               found = true
                               break
@@ -576,10 +654,12 @@ fn Engine::exec_ops(
                             }
                             regs.unsafe_set(br0, bv)
                             if !dset.seen_or_insert(regs, live_regs) {
+                              jb.steps = s
                               if track_prov {
                                 ctx.matched_tids.unsafe_set(pos_idx, tid)
                               }
                               self.exec_ops(ops, next_i, regs, ctx)
+                              s = jb.steps
                             }
                           }
                         }
@@ -604,10 +684,16 @@ fn Engine::exec_ops(
                         }
                       }
                     }
+                    jb.steps = s
                   } else {
+                    let mut s = jb.steps
                     let mut tid = fidx.probe_head(regs, probe_regs)
                     while tid != -1 {
-                      jb.charge(1L)
+                      s += 1L
+                      if s > eff_limit {
+                        jb.steps = s
+                        jb.fail()
+                      }
                       let ep = tbl.epochs.get(tid)
                       if ep > lo_excl &&
                         ep <= hi_incl &&
@@ -624,16 +710,24 @@ fn Engine::exec_ops(
                           pfidx.probe_head(regs, precheck_regs)
                         }
                         if ph != -1 && !dset.seen_or_insert(regs, live_regs) {
+                          jb.steps = s
                           self.exec_ops(ops, next_i, regs, ctx)
+                          s = jb.steps
                         }
                       }
                       tid = fidx.next_tid.get(tid)
                     }
+                    jb.steps = s
                   }
                 } else {
+                  let mut s = jb.steps
                   let mut tid = fidx.probe_head(regs, probe_regs)
                   while tid != -1 {
-                    jb.charge(1L)
+                    s += 1L
+                    if s > eff_limit {
+                      jb.steps = s
+                      jb.fail()
+                    }
                     let ep = tbl.epochs.get(tid)
                     if ep > lo_excl &&
                       ep <= hi_incl &&
@@ -650,15 +744,19 @@ fn Engine::exec_ops(
                         pfidx.probe_head(regs, precheck_regs)
                       }
                       if ph != -1 && !dset.seen_or_insert(regs, live_regs) {
+                        jb.steps = s
                         self.exec_ops(ops, next_i, regs, ctx)
+                        s = jb.steps
                       }
                     }
                     tid = fidx.next_tid.get(tid)
                   }
+                  jb.steps = s
                 }
               } else if eq_checks.length() == 2 &&
                 intra_eq.length() == 0 &&
                 binds.length() == 2 {
+                let mut s = jb.steps
                 let mut tid = fidx.probe_head(regs, probe_regs)
                 let ec0 = eq_checks.unsafe_get(0)
                 let er0 = eq_checks.unsafe_get(1)
@@ -668,21 +766,33 @@ fn Engine::exec_ops(
                 let br0 = binds.unsafe_get(1)
                 let bind_col = tbl.cols.unsafe_get(bc0)
                 while tid != -1 {
-                  jb.charge(1L)
+                  s += 1L
+                  if s > eff_limit {
+                    jb.steps = s
+                    jb.fail()
+                  }
                   let ep = tbl.epochs.get(tid)
                   if ep > lo_excl && ep <= hi_incl && eq_col.get(tid) == eq_val {
                     ctx.matched_tids.unsafe_set(pos_idx, tid)
                     regs.unsafe_set(br0, bind_col.get(tid))
                     if !dset.seen_or_insert(regs, live_regs) {
+                      jb.steps = s
                       self.exec_ops(ops, next_i, regs, ctx)
+                      s = jb.steps
                     }
                   }
                   tid = fidx.next_tid.get(tid)
                 }
+                jb.steps = s
               } else {
+                let mut s = jb.steps
                 let mut tid = fidx.probe_head(regs, probe_regs)
                 while tid != -1 {
-                  jb.charge(1L)
+                  s += 1L
+                  if s > eff_limit {
+                    jb.steps = s
+                    jb.fail()
+                  }
                   let ep = tbl.epochs.get(tid)
                   if ep > lo_excl &&
                     ep <= hi_incl &&
@@ -690,11 +800,14 @@ fn Engine::exec_ops(
                     ctx.matched_tids.unsafe_set(pos_idx, tid)
                     bind_row_cols(tbl, tid, regs, binds)
                     if !dset.seen_or_insert(regs, live_regs) {
+                      jb.steps = s
                       self.exec_ops(ops, next_i, regs, ctx)
+                      s = jb.steps
                     }
                   }
                   tid = fidx.next_tid.get(tid)
                 }
+                jb.steps = s
               }
               return
             }
@@ -705,6 +818,7 @@ fn Engine::exec_ops(
         if tid == -1 {
           return
         }
+        let mut s = jb.steps
         if eq_checks.length() == 2 &&
           intra_eq.length() == 0 &&
           binds.length() == 2 {
@@ -716,29 +830,42 @@ fn Engine::exec_ops(
           let br0 = binds.unsafe_get(1)
           let bind_col = tbl.cols.unsafe_get(bc0)
           while tid != -1 {
-            jb.charge(1L)
+            s += 1L
+            if s > eff_limit {
+              jb.steps = s
+              jb.fail()
+            }
             let ep = tbl.epochs.get(tid)
             if ep > lo_excl && ep <= hi_incl && eq_col.get(tid) == eq_val {
+              jb.steps = s
               ctx.matched_tids.unsafe_set(pos_idx, tid)
               regs.unsafe_set(br0, bind_col.get(tid))
               self.exec_ops(ops, idx + 1, regs, ctx)
+              s = jb.steps
             }
             tid = fidx.next_tid.get(tid)
           }
         } else {
           while tid != -1 {
-            jb.charge(1L)
+            s += 1L
+            if s > eff_limit {
+              jb.steps = s
+              jb.fail()
+            }
             let ep = tbl.epochs.get(tid)
             if ep > lo_excl &&
               ep <= hi_incl &&
               check_row_predicates(tbl, tid, regs, eq_checks, intra_eq) {
+              jb.steps = s
               ctx.matched_tids.unsafe_set(pos_idx, tid)
               bind_row_cols(tbl, tid, regs, binds)
               self.exec_ops(ops, idx + 1, regs, ctx)
+              s = jb.steps
             }
             tid = fidx.next_tid.get(tid)
           }
         }
+        jb.steps = s
         return
       }
       ProbeIntersectMin(side_a~, side_b~) => {
@@ -818,9 +945,15 @@ fn Engine::exec_ops(
         let tbl = self.tables[rel_id]
         let empty_intra : FixedArray[Int32] = []
         let mut matched = false
+        let jb = self.join_budget
+        let eff_limit = jb.eff_limit
         match mode {
           NegPk(key_regs) => {
-            jb.charge(1L)
+            let s = jb.steps + 1L
+            jb.steps = s
+            if s > eff_limit {
+              jb.fail()
+            }
             let tid = tbl.pk_lookup_regs(regs, key_regs)
             if tid >= 0 &&
               check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
@@ -833,24 +966,37 @@ fn Engine::exec_ops(
               if !fidx.is_fresh_for(tbl) {
                 fidx.ensure_ready(tbl, self.idx_budget)
               }
+              let mut s = jb.steps
               let mut tid = fidx.probe_head(regs, probe_regs)
               while tid != -1 {
-                jb.charge(1L)
+                s += 1L
+                if s > eff_limit {
+                  jb.steps = s
+                  jb.fail()
+                }
                 if check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
                   matched = true
                   break
                 }
                 tid = fidx.next_tid.get(tid)
               }
+              jb.steps = s
             }
-          NegScan =>
+          NegScan => {
+            let mut s = jb.steps
             for tid = 0; tid < tbl.len; tid = tid + 1 {
-              jb.charge(1L)
+              s += 1L
+              if s > eff_limit {
+                jb.steps = s
+                jb.fail()
+              }
               if check_row_predicates(tbl, tid, regs, eq_checks, empty_intra) {
                 matched = true
                 break
               }
             }
+            jb.steps = s
+          }
         }
         if matched {
           return
@@ -935,7 +1081,7 @@ fn Engine::exec_ops(
           self.idx_budget.max_entries,
           ctx.agg_counts,
           agg_idx,
-          jb,
+          self.join_budget,
         )
         if v == val_skip {
           return
@@ -1503,8 +1649,9 @@ pub fn Engine::run(self : Engine) -> RunStats raise DatalogError {
       let need_raw = cp.checked.strata_rels.length().to_int64() +
         self.config.max_iterations.to_int64() +
         1L
-      let headroom = if need_raw > 1_000_000L {
-        1_000_000
+      let max_headroom = (MAX_EPOCH / 2).to_int64()
+      let headroom = if need_raw > max_headroom {
+        MAX_EPOCH / 2
       } else {
         need_raw.to_int()
       }

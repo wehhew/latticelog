@@ -168,11 +168,18 @@ pub fn EngineConfig::enable_provenance(self : EngineConfig) -> Bool {
 priv struct JoinBudget {
   mut steps : Int64
   limit : Int64
+  eff_limit : Int64
 }
 
 ///|
 fn new_join_budget(limit : Int64) -> JoinBudget {
-  { steps: 0L, limit, }
+  let eff_limit = if limit > 0L { limit } else { 9_223_372_036_854_775_807L }
+  { steps: 0L, limit, eff_limit }
+}
+
+///|
+fn JoinBudget::fail(self : JoinBudget) -> Unit raise DatalogError {
+  raise DatalogError::resource_limit_i64("max_join_steps", self.limit)
 }
 
 ///|
@@ -182,8 +189,8 @@ fn JoinBudget::charge(self : JoinBudget, n : Int64) -> Unit raise DatalogError {
   }
   let next = self.steps + n
   self.steps = if next < self.steps { 9_223_372_036_854_775_807L } else { next }
-  if self.limit > 0L && self.steps > self.limit {
-    raise DatalogError::resource_limit_i64("max_join_steps", self.limit)
+  if self.steps > self.eff_limit {
+    self.fail()
   }
 }
 

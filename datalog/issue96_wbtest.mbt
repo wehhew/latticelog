@@ -106,7 +106,19 @@ test "issue96: max_join_steps trips E017 on S4 adversarial workload and recovers
 }
 
 ///|
-test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, DedupCut, Intersect, NegCheck, Agg)" {
+fn assert_join_steps_e017(res : Result[RunStats, DatalogError]) -> Unit raise {
+  match res {
+    Err(err) => {
+      assert_eq(err.kind(), ResourceLimitExceeded)
+      assert_eq(err.code(), "E017")
+      assert_true(err.message().contains("max_join_steps"))
+    }
+    Ok(_) => fail("expected E017 max_join_steps abort")
+  }
+}
+
+///|
+test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, DedupCut, Intersect, NegCheck, Agg, ZoneMap)" {
   // 1. Recursive delta_tids + ProbeIndex (unfused via lat head)
   let e1 = Engine::new(config=EngineConfig::default().with_max_join_steps(80L))
   e1.load_program(
@@ -123,7 +135,7 @@ test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, D
   let r1 : Result[RunStats, DatalogError] = try Ok(e1.run()) catch {
     e => Err(e)
   }
-  assert_true(r1 is Err(_))
+  assert_join_steps_e017(r1)
   assert_true(e1.is_aborted())
   e1.reset()
   assert_false(e1.is_aborted())
@@ -149,7 +161,7 @@ test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, D
   let r2 : Result[RunStats, DatalogError] = try Ok(e2.run()) catch {
     e => Err(e)
   }
-  assert_true(r2 is Err(_))
+  assert_join_steps_e017(r2)
   assert_true(e2.is_aborted())
 
   // 3. ProbeIntersectMin (triangle join)
@@ -171,7 +183,7 @@ test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, D
   let r3 : Result[RunStats, DatalogError] = try Ok(e3.run()) catch {
     e => Err(e)
   }
-  assert_true(r3 is Err(_))
+  assert_join_steps_e017(r3)
   assert_true(e3.is_aborted())
 
   // 4a. NegCheck (NegIndex): 50 outer A rows + 50 NegIndex hits = 100 > 60
@@ -191,7 +203,7 @@ test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, D
   let r4 : Result[RunStats, DatalogError] = try Ok(e4.run()) catch {
     e => Err(e)
   }
-  assert_true(r4 is Err(_))
+  assert_join_steps_e017(r4)
   assert_true(e4.is_aborted())
 
   // 4b. NegCheck (NegScan): 50 outer A rows + 50 NegScan checks = 100 > 60
@@ -211,7 +223,7 @@ test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, D
   let r4b : Result[RunStats, DatalogError] = try Ok(e4b.run()) catch {
     e => Err(e)
   }
-  assert_true(r4b is Err(_))
+  assert_join_steps_e017(r4b)
   assert_true(e4b.is_aborted())
 
   // 5. Agg (eval_agg_step)
@@ -229,8 +241,33 @@ test "issue96: max_join_steps guards every loop class (delta_tids, ProbeIndex, D
   let r5 : Result[RunStats, DatalogError] = try Ok(e5.run()) catch {
     e => Err(e)
   }
-  assert_true(r5 is Err(_))
+  assert_join_steps_e017(r5)
   assert_true(e5.is_aborted())
+
+  // 6. ScanFull ZoneMap-excluded page loop (closes O(outer * pages) CPU DoS bypass)
+  let e6 = Engine::new(config=EngineConfig::default().with_max_join_steps(500L))
+  e6.load_program(
+    (
+      #|rel A(x: Int).
+      #|rel B(y: Int).
+      #|rel C(z: Int).
+      #|rel Out(x: Int, y: Int, z: Int).
+      #|Out(x, y, z) :- A(x), B(y), C(z), z < x.
+    ),
+  )
+  for i = 0; i < 20; i = i + 1 {
+    ignore(e6.add_fact("A", [Int(i.to_int64())]))
+    ignore(e6.add_fact("B", [Int(i.to_int64())]))
+  }
+  // 5 pages of C (5 * 1024 = 5120 rows), all >= 1000 so every page is ZoneMap-excluded for z < x
+  for i = 0; i < 5120; i = i + 1 {
+    ignore(e6.add_fact("C", [Int((1000 + i).to_int64())]))
+  }
+  let r6 : Result[RunStats, DatalogError] = try Ok(e6.run()) catch {
+    e => Err(e)
+  }
+  assert_join_steps_e017(r6)
+  assert_true(e6.is_aborted())
 }
 
 ///|
@@ -593,4 +630,134 @@ test "issue96: compact_values satisfies all 14 invariants (nested Sets, Custom, 
   )
   ignore(eng.run())
   assert_false(eng.query("Out").contains([Str("keep"), Str("live_val_ok")]))
+}
+
+///|
+fn collect_compiled_const_vids(cp : CompiledProgram) -> Array[UInt] {
+  let out : Array[UInt] = []
+  cp.for_each_const(v => out.push(v.0))
+  out
+}
+
+///|
+test "issue96: non-vacuous CompiledProgram constant ValId shift, fork isolation & Engine::run epoch headroom" {
+  // Step 1: Load ONLY base schemas first so garbage facts advance pool indices BEFORE rules compile
+  let eng = Engine::new(config=EngineConfig::new(enable_provenance=true))
+  eng.load_program(
+    (
+      #|rel Item(k: Str, s: Str, big: Int, f: Float).
+      #|rel Matched(k: Str, tag: Str).
+      #|rel HighBig(k: Str, big: Int).
+      #|rel HighFloat(k: Str).
+    ),
+  )
+
+  // Step 2: Insert & retract 64 garbage rows so str_pool, big_int_pool, and float_pool reach index >= 64
+  for i = 0; i < 64; i = i + 1 {
+    let row : Array[Value] = [
+      Str("dead_k_\{i}"),
+      Str("dead_s_\{i}"),
+      Int(4_000_000_000L + i.to_int64()),
+      Float(10.5 + i.to_double()),
+    ]
+    ignore(eng.add_fact("Item", row))
+    assert_true(eng.retract("Item", row))
+  }
+
+  // Step 3: Incrementally load rules whose constants land at pool slots >= 64
+  // (body pattern literal -> CompiledRule.const_vals; BigInt/Float/Str exprs -> CompiledExpr::Const + ZonePred)
+  eng.load_program(
+    (
+      #|Matched(k, tag) :-
+      #|  Item(k, "live_pat", _, _),
+      #|  let tag = str_concat(k, "_suf").
+      #|HighBig(k, b) :-
+      #|  Item(k, _, b, _),
+      #|  b > 9000000000.
+      #|HighFloat(k) :-
+      #|  Item(k, _, _, f),
+      #|  f > 999.25.
+    ),
+  )
+  assert_true(
+    eng.add_fact("Item", [
+      Str("row1"),
+      Str("live_pat"),
+      Int(9_500_000_000L),
+      Float(1000.5),
+    ]),
+  )
+  ignore(eng.run())
+  assert_eq(eng.query("Matched"), [[Str("row1"), Str("row1_suf")]])
+  assert_eq(eng.query("HighBig"), [[Str("row1"), Int(9_500_000_000L)]])
+  assert_eq(eng.query("HighFloat"), [[Str("row1")]])
+
+  // Step 4: Snapshot compiled ValIds BEFORE compact_values & fork child
+  let old_vids = collect_compiled_const_vids(eng.compiled.unwrap())
+  assert_true(old_vids.length() >= 4)
+  let child = eng.fork()
+
+  // Step 5: Compact parent -> MUST numerically shift compiled ValIds while child keeps old ValIds intact!
+  eng.compact_values()
+  let new_vids = collect_compiled_const_vids(eng.compiled.unwrap())
+  let child_vids = collect_compiled_const_vids(child.compiled.unwrap())
+  assert_eq(new_vids.length(), old_vids.length())
+  assert_eq(child_vids, old_vids)
+  let mut shifted_count = 0
+  for i = 0; i < old_vids.length(); i = i + 1 {
+    if new_vids[i] != old_vids[i] {
+      shifted_count += 1
+    }
+  }
+  // Strictly non-vacuous proof that const_vals & CompiledExpr::Const were remapped (not identity!)
+  assert_true(shifted_count >= 4)
+
+  // Step 6: Both compacted parent AND uncompacted forked child evaluate new facts identically
+  let new_match : Array[Value] = [
+    Str("row2"),
+    Str("live_pat"),
+    Int(9_800_000_000L),
+    Float(1200.5),
+  ]
+  let new_miss : Array[Value] = [
+    Str("row3"),
+    Str("other_pat"),
+    Int(8_000_000_000L),
+    Float(500.5),
+  ]
+  assert_true(eng.add_fact("Item", new_match))
+  assert_true(eng.add_fact("Item", new_miss))
+  assert_true(child.add_fact("Item", new_match))
+  assert_true(child.add_fact("Item", new_miss))
+  ignore(eng.run())
+  ignore(child.run())
+  assert_eq(eng.query("Matched"), child.query("Matched"))
+  assert_eq(eng.query("HighBig"), child.query("HighBig"))
+  assert_eq(eng.query("HighFloat"), child.query("HighFloat"))
+  assert_eq(eng.query("Matched").length(), 2)
+  assert_eq(eng.query("HighBig").length(), 2)
+  assert_eq(eng.query("HighFloat").length(), 2)
+
+  // Step 7: Exercise Engine::run() pre-run epoch headroom renormalization directly
+  let shift = 2_147_483_642 - eng.global_epoch
+  eng.global_epoch = 2_147_483_642
+  for st in eng.strata {
+    if st.last_seen_epoch > 0 {
+      st.last_seen_epoch = st.last_seen_epoch + shift
+    }
+  }
+  for tbl in eng.tables {
+    let mut mx = 0
+    for tid = 0; tid < tbl.len; tid = tid + 1 {
+      let ne = tbl.epochs.get(tid) + shift
+      tbl.epochs.set(tid, ne)
+      if ne > mx {
+        mx = ne
+      }
+    }
+    tbl.max_epoch = mx
+  }
+  ignore(eng.run())
+  assert_true(eng.global_epoch > 0 && eng.global_epoch < 100)
+  assert_eq(eng.query("Matched").length(), 2)
 }

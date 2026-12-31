@@ -478,6 +478,7 @@ pub fn Engine::fork(self : Engine) -> Engine raise DatalogError {
     join_budget: {
       steps: self.join_budget.steps,
       limit: self.config.max_join_steps,
+      eff_limit: self.join_budget.eff_limit,
     },
   }
 }
