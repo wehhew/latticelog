@@ -198,7 +198,7 @@ export class Engine {
     );
   }
 
-  /** Active execution backend (`"js"` or `"wasm-gc"`). */
+  /** Active execution backend (`"js"`, `"wasm-gc"`, or `"wasm-linear"`). */
   get backend(): BridgeBackendKind {
     return this.#bridge.backend;
   }

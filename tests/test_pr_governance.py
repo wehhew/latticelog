@@ -118,6 +118,68 @@ class PrGovernanceTests(unittest.TestCase):
         md = check_pr_governance.render_summary_markdown(res)
         self.assertIn("Docs Sync Reminder", md)
 
+    def test_wasm_universal_abi_and_wit_governance_coverage(self) -> None:
+        # Modifying bindings/wasm-universal/abi.mbt + .mbti removal without docs -> Tier 2 + hard block
+        blocked_breaking = check_pr_governance.evaluate_governance(
+            [
+                "bindings/wasm-universal/abi.mbt",
+                "bindings/wasm-universal/pkg.generated.mbti",
+            ],
+            mbti_diffs={
+                "bindings/wasm-universal/pkg.generated.mbti": (
+                    "@@ -1 +1 @@\n-pub fn ll_exec(Int32, Int32, Int32, Int32) -> Int64\n"
+                    "+pub fn ll_exec(Int32, Int32, Int32) -> Int64\n"
+                )
+            },
+            total_loc_churn=20,
+            strict_contract_docs=True,
+        )
+        self.assertEqual(blocked_breaking.risk_tier, 2)
+        self.assertTrue(blocked_breaking.hard_block)
+        self.assertIn(
+            "bindings/wasm-universal/pkg.generated.mbti",
+            blocked_breaking.contract_triggers,
+        )
+        self.assertIn("bindings/wasm-universal/abi.mbt", blocked_breaking.contract_triggers)
+
+        # Opcode/frame edit in abi.mbt alone (no .mbti change) without docs -> Tier 1 + hard block
+        blocked_abi = check_pr_governance.evaluate_governance(
+            ["bindings/wasm-universal/abi.mbt"],
+            total_loc_churn=10,
+            strict_contract_docs=True,
+        )
+        self.assertEqual(blocked_abi.risk_tier, 1)
+        self.assertTrue(blocked_abi.hard_block)
+        self.assertIn("bindings/wasm-universal/abi.mbt", blocked_abi.contract_triggers)
+
+        # Non-ABI implementation edit in bindings/wasm-universal/ -> Tier 1 + soft reminder
+        impl_only = check_pr_governance.evaluate_governance(
+            ["bindings/wasm-universal/bridge.mbt"],
+            total_loc_churn=15,
+            strict_contract_docs=True,
+        )
+        self.assertEqual(impl_only.risk_tier, 1)
+        self.assertFalse(impl_only.hard_block)
+        self.assertTrue(impl_only.soft_reminder)
+
+        # WIT change without docs -> Tier 1 + hard block; with docs -> unblocked
+        wit_blocked = check_pr_governance.evaluate_governance(
+            ["wit/latticelog.wit"],
+            total_loc_churn=8,
+            strict_contract_docs=True,
+        )
+        self.assertEqual(wit_blocked.risk_tier, 1)
+        self.assertTrue(wit_blocked.hard_block)
+        self.assertIn("wit/latticelog.wit", wit_blocked.contract_triggers)
+
+        wit_documented = check_pr_governance.evaluate_governance(
+            ["wit/latticelog.wit", "bindings/js/README.md"],
+            total_loc_churn=12,
+            strict_contract_docs=True,
+        )
+        self.assertEqual(wit_documented.risk_tier, 1)
+        self.assertFalse(wit_documented.hard_block)
+
 
 if __name__ == "__main__":
     unittest.main()

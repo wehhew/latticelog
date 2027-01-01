@@ -85,6 +85,7 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
   - `prove`: blocking Linux + Z3 formal verification (`moon -C datalog prove lattice`) over `datalog/lattice/laws.mbtp`.
 - **Other workflows**:
   - `.github/workflows/docs-pages.yml`: runs MoonBit + Node 24 + pinned `esbuild@0.28.2` (`moon -C playground check --deny-warn`, `node scripts/build_playground.mjs --smoke --require-wasm`), builds MkDocs (`mkdocs build --strict`), then copies `playground/web/` into `_build/site/playground/` before uploading the Pages artifact (PRs use `pages-pr-<number>` concurrency so PR builds never block `main` deploys).
+  - `.github/workflows/release.yml`: tag-triggered (`v*`) and `workflow_dispatch` release builder validating `datalog/moon.mod` version parity, running `node scripts/build_wasm_universal.mjs --test --max-gz-kb 235`, verifying SHA-256, and attaching `latticelog-universal.wasm` + `latticelog-universal.wasm.sha256` to GitHub Releases.
   - `verify-mutations.yml` (`workflow_dispatch` mutation report), `cursor-agent-grok.yml` + `.github/scripts/cursor_grok_runner.py` (allowlisted automation).
 
 ## 3. Hard Invariants & Subtle Pitfalls

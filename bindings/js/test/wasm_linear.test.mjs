@@ -322,6 +322,39 @@ test("wasm-linear transfers 124 KB JSON payload in a single boundary crossing (<
     `124 KB bulk linear-memory FFI median overhead too high: ${medianMs.toFixed(3)} ms (>= 0.5 ms)`,
   );
 
+  // Also measure full `ll_exec(OP_ENGINE_LOAD_PROGRAM=5, invalidHandle=999, >=124KB)` ABI round-trip
+  // including framing, linear-memory copy, guest UTF-8 decode, and response unpinning.
+  const totalFrameLen = 4 + encoded.length;
+  const runExecRoundTrip = () => {
+    const p = ll_alloc(totalFrameLen) >>> 0;
+    new DataView(memory.buffer, p, totalFrameLen).setInt32(0, encoded.length, true);
+    new Uint8Array(memory.buffer, p + 4, encoded.length).set(encoded);
+    const packed = BigInt.asUintN(64, inst.exports.ll_exec(5, 999, p, totalFrameLen));
+    ll_free(p, totalFrameLen);
+    const outPtr = Number(packed >> 32n);
+    const outLen = Number(packed & 0xffffffffn);
+    const respText = new TextDecoder().decode(new Uint8Array(memory.buffer, outPtr, outLen));
+    ll_free(outPtr, outLen);
+    return respText;
+  };
+  for (let i = 0; i < 5; i += 1) {
+    const r = JSON.parse(runExecRoundTrip());
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "E_DISPOSED");
+  }
+  const execSamples = [];
+  for (let i = 0; i < 20; i += 1) {
+    const t0 = performance.now();
+    runExecRoundTrip();
+    execSamples.push(performance.now() - t0);
+  }
+  execSamples.sort((a, b) => a - b);
+  const execMedianMs = execSamples[Math.floor(execSamples.length / 2)];
+  assert.ok(
+    execMedianMs < 0.5,
+    `124 KB full ll_exec round-trip median overhead too high: ${execMedianMs.toFixed(3)} ms (>= 0.5 ms)`,
+  );
+
   // Also verify full E2E ingestion of the >= 124 KB JSON payload through loadJsonRows
   const rt = await wasmLinear.loadWasmLinearRuntime();
   const eng = rt.createEngine();
@@ -429,7 +462,6 @@ test("wasm-linear adversarial: structural WasmResponseLike, non-wasm MIME, body 
   const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
   const { memory, ll_alloc, ll_free, ll_exec } = inst.exports;
   const runRawStr = (rawBytes) => {
-    const eng = (new TextEncoder()).encode("");
     const total = 4 + rawBytes.length;
     const p = ll_alloc(total) >>> 0;
     const dv = new DataView(memory.buffer, p, total);
@@ -441,7 +473,6 @@ test("wasm-linear adversarial: structural WasmResponseLike, non-wasm MIME, body 
     const outLen = Number(packed & 0xffffffffn);
     const out = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, outPtr, outLen)));
     ll_free(outPtr, outLen);
-    void eng;
     return out;
   };
   for (const seq of [

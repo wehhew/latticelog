@@ -152,11 +152,14 @@ pub fn ll_free(ptr : Int, _len : Int) -> Unit {
 /// (replacing unpaired UTF-16 surrogates with `U+FFFD`).
 fn encode_utf8_bytes(s : String) -> Bytes {
   let n = s.length()
-  // Pass 1: compute exact UTF-8 byte length.
+  if n == 0 {
+    return b""
+  }
+  // Pass 1: compute exact UTF-8 byte length (fast ASCII detection: byte_len == n).
   let mut byte_len = 0
   let mut i = 0
   while i < n {
-    let cu = s.code_unit_at(i).to_int()
+    let cu = s.unsafe_get(i).to_int()
     if cu < 0x80 {
       byte_len = byte_len + 1
       i = i + 1
@@ -165,7 +168,7 @@ fn encode_utf8_bytes(s : String) -> Bytes {
       i = i + 1
     } else if cu >= 0xD800 && cu <= 0xDBFF {
       if i + 1 < n {
-        let lo = s.code_unit_at(i + 1).to_int()
+        let lo = s.unsafe_get(i + 1).to_int()
         if lo >= 0xDC00 && lo <= 0xDFFF {
           byte_len = byte_len + 4
           i = i + 2
@@ -181,88 +184,107 @@ fn encode_utf8_bytes(s : String) -> Bytes {
     }
   }
   let out = FixedArray::make(byte_len, b'\x00')
+  if byte_len == n {
+    // Pure ASCII fast path
+    for j = 0; j < n; j = j + 1 {
+      out.unsafe_set(j, s.unsafe_get(j).to_byte())
+    }
+    return out.unsafe_reinterpret_as_bytes()
+  }
   let mut w = 0
   i = 0
   while i < n {
-    let cu = s.code_unit_at(i).to_int()
+    let cu = s.unsafe_get(i).to_int()
     if cu < 0x80 {
-      out[w] = cu.to_byte()
+      out.unsafe_set(w, cu.to_byte())
       w = w + 1
       i = i + 1
     } else if cu < 0x800 {
-      out[w] = (0xC0 | (cu >> 6)).to_byte()
-      out[w + 1] = (0x80 | (cu & 0x3F)).to_byte()
+      out.unsafe_set(w, (0xC0 | (cu >> 6)).to_byte())
+      out.unsafe_set(w + 1, (0x80 | (cu & 0x3F)).to_byte())
       w = w + 2
       i = i + 1
     } else if cu >= 0xD800 && cu <= 0xDBFF {
       if i + 1 < n {
-        let lo = s.code_unit_at(i + 1).to_int()
+        let lo = s.unsafe_get(i + 1).to_int()
         if lo >= 0xDC00 && lo <= 0xDFFF {
           let cp = 0x10000 + (((cu - 0xD800) << 10) | (lo - 0xDC00))
-          out[w] = (0xF0 | (cp >> 18)).to_byte()
-          out[w + 1] = (0x80 | ((cp >> 12) & 0x3F)).to_byte()
-          out[w + 2] = (0x80 | ((cp >> 6) & 0x3F)).to_byte()
-          out[w + 3] = (0x80 | (cp & 0x3F)).to_byte()
+          out.unsafe_set(w, (0xF0 | (cp >> 18)).to_byte())
+          out.unsafe_set(w + 1, (0x80 | ((cp >> 12) & 0x3F)).to_byte())
+          out.unsafe_set(w + 2, (0x80 | ((cp >> 6) & 0x3F)).to_byte())
+          out.unsafe_set(w + 3, (0x80 | (cp & 0x3F)).to_byte())
           w = w + 4
           i = i + 2
           continue
         }
       }
       // Unpaired high surrogate -> U+FFFD (EF BF BD)
-      out[w] = b'\xEF'
-      out[w + 1] = b'\xBF'
-      out[w + 2] = b'\xBD'
+      out.unsafe_set(w, b'\xEF')
+      out.unsafe_set(w + 1, b'\xBF')
+      out.unsafe_set(w + 2, b'\xBD')
       w = w + 3
       i = i + 1
     } else if cu >= 0xDC00 && cu <= 0xDFFF {
       // Unpaired low surrogate -> U+FFFD (EF BF BD)
-      out[w] = b'\xEF'
-      out[w + 1] = b'\xBF'
-      out[w + 2] = b'\xBD'
+      out.unsafe_set(w, b'\xEF')
+      out.unsafe_set(w + 1, b'\xBF')
+      out.unsafe_set(w + 2, b'\xBD')
       w = w + 3
       i = i + 1
     } else {
-      out[w] = (0xE0 | (cu >> 12)).to_byte()
-      out[w + 1] = (0x80 | ((cu >> 6) & 0x3F)).to_byte()
-      out[w + 2] = (0x80 | (cu & 0x3F)).to_byte()
+      out.unsafe_set(w, (0xE0 | (cu >> 12)).to_byte())
+      out.unsafe_set(w + 1, (0x80 | ((cu >> 6) & 0x3F)).to_byte())
+      out.unsafe_set(w + 2, (0x80 | (cu & 0x3F)).to_byte())
       w = w + 3
       i = i + 1
     }
   }
-  Bytes::from_array(out)
+  out.unsafe_reinterpret_as_bytes()
 }
 
 ///|
-/// Decodes UTF-8 bytes from `buf[start .. start + len)` into a MoonBit `String`,
-/// replacing each ill-formed maximal subpart with a single `U+FFFD` per WHATWG/Unicode rules.
+/// Decodes UTF-8 bytes from `buf[start .. start + len)` into a MoonBit UTF-16LE
+/// `String` directly via a single pre-sized byte buffer (`UTF-16 bytes <= 2 * len`),
+/// replacing each ill-formed maximal subpart with a single `U+FFFD` per WHATWG rules.
 fn decode_utf8_slice(
   buf : FixedArray[Byte],
   start : Int,
   len : Int,
 ) -> String {
-  let sb = StringBuilder(capacity=len)
+  if len <= 0 {
+    return ""
+  }
+  let out_cap = len * 2
+  let out = FixedArray::make(out_cap, b'\x00')
   let end = start + len
   let mut i = start
+  let mut w = 0
   while i < end {
-    let b0 = buf[i].to_int()
+    let b0 = buf.unsafe_get(i).to_int()
     if b0 < 0x80 {
-      sb.write_char(b0.unsafe_to_char())
+      // High byte of UTF-16LE code unit is already 0x00 from FixedArray::make.
+      out.unsafe_set(w, b0.to_byte())
+      w = w + 2
       i = i + 1
     } else if b0 >= 0xC2 && b0 <= 0xDF {
       if i + 1 < end {
-        let b1 = buf[i + 1].to_int()
+        let b1 = buf.unsafe_get(i + 1).to_int()
         if (b1 & 0xC0) == 0x80 {
           let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
-          sb.write_char(cp.unsafe_to_char())
+          out.unsafe_set(w, (cp & 0xFF).to_byte())
+          out.unsafe_set(w + 1, (cp >> 8).to_byte())
+          w = w + 2
           i = i + 2
           continue
         }
       }
-      sb.write_char('\u{FFFD}')
+      out.unsafe_set(w, b'\xFD')
+      out.unsafe_set(w + 1, b'\xFF')
+      w = w + 2
       i = i + 1
     } else if b0 >= 0xE0 && b0 <= 0xEF {
       if i + 1 < end {
-        let b1 = buf[i + 1].to_int()
+        let b1 = buf.unsafe_get(i + 1).to_int()
         let valid_b1 = if b0 == 0xE0 {
           b1 >= 0xA0 && b1 <= 0xBF
         } else if b0 == 0xED {
@@ -272,25 +294,31 @@ fn decode_utf8_slice(
         }
         if valid_b1 {
           if i + 2 < end {
-            let b2 = buf[i + 2].to_int()
+            let b2 = buf.unsafe_get(i + 2).to_int()
             if (b2 & 0xC0) == 0x80 {
               let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-              sb.write_char(cp.unsafe_to_char())
+              out.unsafe_set(w, (cp & 0xFF).to_byte())
+              out.unsafe_set(w + 1, (cp >> 8).to_byte())
+              w = w + 2
               i = i + 3
               continue
             }
           }
           // Maximal valid 2-byte prefix of an incomplete/broken 3-byte sequence
-          sb.write_char('\u{FFFD}')
+          out.unsafe_set(w, b'\xFD')
+          out.unsafe_set(w + 1, b'\xFF')
+          w = w + 2
           i = i + 2
           continue
         }
       }
-      sb.write_char('\u{FFFD}')
+      out.unsafe_set(w, b'\xFD')
+      out.unsafe_set(w + 1, b'\xFF')
+      w = w + 2
       i = i + 1
     } else if b0 >= 0xF0 && b0 <= 0xF4 {
       if i + 1 < end {
-        let b1 = buf[i + 1].to_int()
+        let b1 = buf.unsafe_get(i + 1).to_int()
         let valid_b1 = if b0 == 0xF0 {
           b1 >= 0x90 && b1 <= 0xBF
         } else if b0 == 0xF4 {
@@ -300,40 +328,55 @@ fn decode_utf8_slice(
         }
         if valid_b1 {
           if i + 2 < end {
-            let b2 = buf[i + 2].to_int()
+            let b2 = buf.unsafe_get(i + 2).to_int()
             if (b2 & 0xC0) == 0x80 {
               if i + 3 < end {
-                let b3 = buf[i + 3].to_int()
+                let b3 = buf.unsafe_get(i + 3).to_int()
                 if (b3 & 0xC0) == 0x80 {
                   let cp = ((b0 & 0x07) << 18) |
                     ((b1 & 0x3F) << 12) |
                     ((b2 & 0x3F) << 6) |
                     (b3 & 0x3F)
-                  sb.write_char(cp.unsafe_to_char())
+                  let adj = cp - 0x10000
+                  let hi = 0xD800 + (adj >> 10)
+                  let lo = 0xDC00 + (adj & 0x3FF)
+                  out.unsafe_set(w, (hi & 0xFF).to_byte())
+                  out.unsafe_set(w + 1, (hi >> 8).to_byte())
+                  out.unsafe_set(w + 2, (lo & 0xFF).to_byte())
+                  out.unsafe_set(w + 3, (lo >> 8).to_byte())
+                  w = w + 4
                   i = i + 4
                   continue
                 }
               }
               // Maximal valid 3-byte prefix of an incomplete/broken 4-byte sequence
-              sb.write_char('\u{FFFD}')
+              out.unsafe_set(w, b'\xFD')
+              out.unsafe_set(w + 1, b'\xFF')
+              w = w + 2
               i = i + 3
               continue
             }
           }
           // Maximal valid 2-byte prefix of an incomplete/broken 4-byte sequence
-          sb.write_char('\u{FFFD}')
+          out.unsafe_set(w, b'\xFD')
+          out.unsafe_set(w + 1, b'\xFF')
+          w = w + 2
           i = i + 2
           continue
         }
       }
-      sb.write_char('\u{FFFD}')
+      out.unsafe_set(w, b'\xFD')
+      out.unsafe_set(w + 1, b'\xFF')
+      w = w + 2
       i = i + 1
     } else {
-      sb.write_char('\u{FFFD}')
+      out.unsafe_set(w, b'\xFD')
+      out.unsafe_set(w + 1, b'\xFF')
+      w = w + 2
       i = i + 1
     }
   }
-  sb.to_string()
+  out.unsafe_reinterpret_as_bytes().to_unchecked_string(offset=0, len=w)
 }
 
 ///|
