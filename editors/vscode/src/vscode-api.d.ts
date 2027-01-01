@@ -64,7 +64,7 @@ declare module "vscode" {
     range: Range;
     message: string;
     severity: DiagnosticSeverity;
-    code?: string | number;
+    code?: string | number | { readonly value: string | number; readonly target: Uri };
     source?: string;
     constructor(range: Range, message: string, severity?: DiagnosticSeverity);
   }
@@ -115,6 +115,7 @@ declare module "vscode" {
   export class CodeActionKind {
     static readonly QuickFix: CodeActionKind;
     readonly value: string;
+    contains?(other: CodeActionKind): boolean;
   }
 
   export class WorkspaceEdit {
@@ -139,10 +140,16 @@ declare module "vscode" {
 
   export interface TextDocumentChangeEvent {
     readonly document: TextDocument;
+    readonly contentChanges?: ReadonlyArray<unknown>;
   }
 
   export interface CodeActionContext {
     readonly diagnostics: ReadonlyArray<Diagnostic>;
+    readonly only?: CodeActionKind;
+  }
+
+  export interface ConfigurationChangeEvent {
+    affectsConfiguration(section: string): boolean;
   }
 
   export interface WorkspaceConfiguration {
@@ -152,6 +159,9 @@ declare module "vscode" {
   export namespace workspace {
     export const textDocuments: ReadonlyArray<TextDocument>;
     export function getConfiguration(section?: string): WorkspaceConfiguration;
+    export function onDidChangeConfiguration(
+      listener: (ev: ConfigurationChangeEvent) => unknown,
+    ): Disposable;
     export function onDidOpenTextDocument(listener: (doc: TextDocument) => unknown): Disposable;
     export function onDidChangeTextDocument(listener: (ev: TextDocumentChangeEvent) => unknown): Disposable;
     export function onDidSaveTextDocument(listener: (doc: TextDocument) => unknown): Disposable;

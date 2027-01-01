@@ -1,5 +1,5 @@
 ///|
-/// Internal 22-operation handle-table bridge backing the universal linear Wasm ABI
+/// Internal 23-operation handle-table bridge backing the universal linear Wasm ABI
 /// (`wehhew/latticelog_wasm_universal`), matching `wehhew/latticelog_js_bridge` byte-for-byte.
 
 ///|

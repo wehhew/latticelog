@@ -7,8 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 import unittest
 
@@ -69,6 +67,11 @@ class LspAndVsCodeContractTests(unittest.TestCase):
         self.assertEqual(vs_pkg.get("main"), "./dist/extension.cjs")
         self.assertEqual(vs_pkg.get("dependencies", {}), {})
         self.assertIn("onLanguage:latticelog", vs_pkg.get("activationEvents", []))
+        self.assertLessEqual(
+            len(vs_pkg.get("keywords", [])),
+            5,
+            "VS Code Marketplace enforces at most 5 keywords in editors/vscode/package.json",
+        )
 
         # Hygiene & .gitignore must block dist/, node_modules/, and *.vsix artifacts
         gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
@@ -125,10 +128,13 @@ class LspAndVsCodeContractTests(unittest.TestCase):
         self.assertIn(".vsix", pub_run)
         self.assertIn("publish-vscode-marketplace", jobs)
         mkt_job = jobs["publish-vscode-marketplace"]
+        self.assertIn("publish-release", mkt_job["needs"])
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", str(mkt_job.get("if", "")))
         mkt_text = json.dumps(mkt_job)
         self.assertIn("VSCE_PAT", mkt_text)
         self.assertIn("OVSX_PAT", mkt_text)
+        self.assertNotIn('-p "$VSCE_PAT"', mkt_text)
+        self.assertNotIn('-p "$OVSX_PAT"', mkt_text)
 
 
 if __name__ == "__main__":

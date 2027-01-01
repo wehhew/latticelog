@@ -21,7 +21,6 @@
     "lattice",
     "latticelog",
     "lsp",
-    "moonbit",
     "static-analysis"
   ],
   "activationEvents": [

@@ -10,6 +10,7 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
@@ -21,11 +22,14 @@ const LSP_DIR = path.join(REPO_ROOT, "tools", "lsp");
 const VSCODE_DIR = path.join(REPO_ROOT, "editors", "vscode");
 
 function runCmd(bin, args, cwd, extraEnv = {}) {
+  const needsShell =
+    process.platform === "win32" &&
+    (/\.(cmd|bat)$/i.test(bin) || !path.isAbsolute(bin));
   const res = spawnSync(bin, args, {
     cwd,
     env: { ...process.env, ...extraEnv },
     stdio: "inherit",
-    shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(bin),
+    shell: needsShell,
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -33,10 +37,10 @@ function runCmd(bin, args, cwd, extraEnv = {}) {
   }
 }
 
-function findBin(name, envOverride) {
+function resolveTool(name, envOverride, npxPkg) {
   if (envOverride && process.env[envOverride]) {
     const p = process.env[envOverride].trim();
-    if (p && fs.existsSync(p)) return p;
+    if (p && fs.existsSync(p)) return { bin: p, prefixArgs: [] };
   }
   const ext = process.platform === "win32" ? ".cmd" : "";
   const candidates = [];
@@ -48,11 +52,23 @@ function findBin(name, envOverride) {
   candidates.push(
     path.join(REPO_ROOT, "bindings", "js", "node_modules", ".bin", `${name}${ext}`),
     path.join(VSCODE_DIR, "node_modules", ".bin", `${name}${ext}`),
+    path.join(os.tmpdir(), "latticelog-npm-tools", "node_modules", ".bin", `${name}${ext}`),
   );
   for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+    if (fs.existsSync(c)) return { bin: c, prefixArgs: [] };
   }
-  return name;
+  // Check PATH before falling back to npx --yes
+  const probe = spawnSync(`${name}${ext}`, ["--version"], {
+    stdio: "ignore",
+    shell: process.platform === "win32",
+  });
+  if (probe.status === 0) {
+    return { bin: `${name}${ext}`, prefixArgs: [] };
+  }
+  return {
+    bin: process.platform === "win32" ? "npx.cmd" : "npx",
+    prefixArgs: ["--yes", npxPkg],
+  };
 }
 
 function escapeXml(str) {
@@ -170,14 +186,19 @@ function buildContentTypesXml() {
     '  <Default Extension=".md" ContentType="text/markdown"/>\n' +
     '  <Default Extension=".vsixmanifest" ContentType="text/xml"/>\n' +
     '  <Default Extension=".txt" ContentType="text/plain"/>\n' +
-    '  <Override PartName="/extension/LICENSE" ContentType="text/plain"/>\n' +
     "</Types>\n"
   );
 }
 
 function buildVsixManifestXml(pkg) {
   const categories = (pkg.categories ?? []).join(",");
-  const tags = (pkg.keywords ?? []).join(",");
+  const keywords = pkg.keywords ?? [];
+  if (keywords.length > 5) {
+    throw new Error(
+      `VS Code Marketplace allows at most 5 keywords in package.json (found ${keywords.length})`,
+    );
+  }
+  const tags = keywords.join(",");
   const engine = pkg.engines?.vscode ?? "^1.80.0";
   const repoUrl = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url ?? "";
   return (
@@ -194,13 +215,12 @@ function buildVsixManifestXml(pkg) {
     `      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="${escapeXml(engine)}"/>\n` +
     '      <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value=""/>\n' +
     '      <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value=""/>\n' +
-    '      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace"/>\n' +
     (repoUrl
       ? `      <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="${escapeXml(repoUrl)}"/>\n` +
         `      <Property Id="Microsoft.VisualStudio.Services.Links.Repository" Value="${escapeXml(repoUrl)}"/>\n`
       : "") +
     "    </Properties>\n" +
-    '    <License>extension/LICENSE</License>\n' +
+    '    <License>extension/LICENSE.txt</License>\n' +
     "  </Metadata>\n" +
     "  <Installation>\n" +
     '    <InstallationTarget Id="Microsoft.VisualStudio.Code"/>\n' +
@@ -209,7 +229,7 @@ function buildVsixManifestXml(pkg) {
     "  <Assets>\n" +
     '    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>\n' +
     '    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>\n' +
-    '    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true"/>\n' +
+    '    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>\n' +
     "  </Assets>\n" +
     "</PackageManifest>\n"
   );
@@ -231,8 +251,8 @@ function main() {
     }
   }
 
-  const esbuildBin = findBin("esbuild", "ESBUILD_BIN");
-  const tscBin = findBin("tsc");
+  const esbuildTool = resolveTool("esbuild", "ESBUILD_BIN", "esbuild@0.28.2");
+  const tscTool = resolveTool("tsc", "TSC_BIN", "typescript@5.9.3");
 
   // 1. Ensure @latticelog/core dist/ is built
   if (
@@ -245,10 +265,10 @@ function main() {
 
   // 2. Strict ES2022 TypeScript typecheck on tools/lsp and editors/vscode
   console.log("=== 1. Strict TypeScript check (tools/lsp + editors/vscode) ===");
-  runCmd(tscBin, ["-p", path.join(LSP_DIR, "tsconfig.json")], REPO_ROOT);
-  runCmd(tscBin, ["-p", path.join(VSCODE_DIR, "tsconfig.json")], REPO_ROOT);
+  runCmd(tscTool.bin, [...tscTool.prefixArgs, "-p", path.join(LSP_DIR, "tsconfig.json")], REPO_ROOT);
+  runCmd(tscTool.bin, [...tscTool.prefixArgs, "-p", path.join(VSCODE_DIR, "tsconfig.json")], REPO_ROOT);
 
-  // 3. Bundle standalone stdio LSP server (ESM + CJS) and in-process VS Code extension (CJS)
+  // 3. Bundle standalone stdio LSP server (ESM) and in-process VS Code extension (CJS)
   console.log("\n=== 2. Bundle zero-dep LSP server & VS Code extension via esbuild ===");
   const lspDist = path.join(LSP_DIR, "dist");
   const vsDist = path.join(VSCODE_DIR, "dist");
@@ -261,44 +281,31 @@ function main() {
 
   const lspServerMjs = path.join(lspDist, "server.mjs");
   runCmd(
-    esbuildBin,
+    esbuildTool.bin,
     [
+      ...esbuildTool.prefixArgs,
       path.join(LSP_DIR, "src", "server.ts"),
       "--bundle",
       "--format=esm",
       "--platform=node",
       "--target=es2022",
       "--minify",
-      "--banner:js=#!/usr/bin/env node",
       aliasArg,
       `--outfile=${lspServerMjs}`,
     ],
     REPO_ROOT,
   );
+  const bundledSrv = fs.readFileSync(lspServerMjs, "utf8");
+  if (!bundledSrv.startsWith("#!")) {
+    fs.writeFileSync(lspServerMjs, `#!/usr/bin/env node\n${bundledSrv}`, "utf8");
+  }
   fs.chmodSync(lspServerMjs, 0o755);
-
-  const vsServerCjs = path.join(vsDist, "server.cjs");
-  runCmd(
-    esbuildBin,
-    [
-      path.join(LSP_DIR, "src", "server.ts"),
-      "--bundle",
-      "--format=cjs",
-      "--platform=node",
-      "--target=es2022",
-      "--minify",
-      "--banner:js=#!/usr/bin/env node",
-      aliasArg,
-      `--outfile=${vsServerCjs}`,
-    ],
-    REPO_ROOT,
-  );
-  fs.chmodSync(vsServerCjs, 0o755);
 
   const vsExtCjs = path.join(vsDist, "extension.cjs");
   runCmd(
-    esbuildBin,
+    esbuildTool.bin,
     [
+      ...esbuildTool.prefixArgs,
       path.join(VSCODE_DIR, "src", "extension.ts"),
       "--bundle",
       "--format=cjs",
@@ -312,7 +319,7 @@ function main() {
     REPO_ROOT,
   );
 
-  // 4. Package deterministic OPC `.vsix` + `.sha256`
+  // 4. Package deterministic OPC `.vsix` + `.sha256` (in-process extension only; zero duplicate server copy)
   console.log("\n=== 3. Package deterministic OPC .vsix + SHA-256 ===");
   const vsPkg = JSON.parse(fs.readFileSync(path.join(VSCODE_DIR, "package.json"), "utf8"));
   const vsixFilename = `${vsPkg.name}-${vsPkg.version}.vsix`;
@@ -323,7 +330,7 @@ function main() {
     { name: "extension.vsixmanifest", data: buildVsixManifestXml(vsPkg) },
     { name: "extension/package.json", data: fs.readFileSync(path.join(VSCODE_DIR, "package.json")) },
     { name: "extension/README.md", data: fs.readFileSync(path.join(VSCODE_DIR, "README.md")) },
-    { name: "extension/LICENSE", data: fs.readFileSync(path.join(REPO_ROOT, "LICENSE")) },
+    { name: "extension/LICENSE.txt", data: fs.readFileSync(path.join(REPO_ROOT, "LICENSE")) },
     {
       name: "extension/language-configuration.json",
       data: fs.readFileSync(path.join(VSCODE_DIR, "language-configuration.json")),
@@ -333,7 +340,6 @@ function main() {
       data: fs.readFileSync(path.join(VSCODE_DIR, "syntaxes", "latticelog.tmLanguage.json")),
     },
     { name: "extension/dist/extension.cjs", data: fs.readFileSync(vsExtCjs) },
-    { name: "extension/dist/server.cjs", data: fs.readFileSync(vsServerCjs) },
   ];
 
   const vsixBuf = buildDeterministicZip(entries);

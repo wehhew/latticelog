@@ -18,7 +18,7 @@ import type { LspRange } from "../../../tools/lsp/src/utf16.js";
 
 const LANGUAGE_ID = "latticelog";
 
-let activeCollection: vscode.DiagnosticCollection | null = null;
+let activeSession: vscode.Disposable | null = null;
 
 function toVsRange(r: LspRange): vscode.Range {
   return new vscode.Range(
@@ -32,6 +32,14 @@ function fromVsRange(r: vscode.Range): LspRange {
     start: { line: r.start.line, character: r.start.character },
     end: { line: r.end.line, character: r.end.character },
   };
+}
+
+function extractDiagCode(code: vscode.Diagnostic["code"]): string {
+  if (code === undefined) return "";
+  if (typeof code === "object" && code !== null && "value" in code) {
+    return String(code.value);
+  }
+  return String(code);
 }
 
 function toVsDiagnostic(d: LspDiagnostic): vscode.Diagnostic {
@@ -66,20 +74,20 @@ function mapCompletionKind(lspKind: number): vscode.CompletionItemKind {
   }
 }
 
-export function activate(context: vscode.ExtensionContext): void {
-  const cfg = vscode.workspace.getConfiguration("latticelog");
-  if (!cfg.get<boolean>("lsp.enable", true)) {
-    return;
-  }
-
+function startLspSession(): vscode.Disposable {
   const service = new LatticeLogLanguageService(validateProgramDiagnostics);
   const collection = vscode.languages.createDiagnosticCollection(LANGUAGE_ID);
-  activeCollection = collection;
-  context.subscriptions.push(collection);
+  const sessionDisposables: vscode.Disposable[] = [collection];
 
   const syncDocument = (doc: vscode.TextDocument): void => {
-    if (doc.languageId !== LANGUAGE_ID) return;
     const uri = doc.uri.toString();
+    if (doc.languageId !== LANGUAGE_ID) {
+      if (service.getDocumentText(uri) !== undefined) {
+        service.closeDocument(uri);
+        collection.delete(doc.uri);
+      }
+      return;
+    }
     const diags = service.openDocument(uri, doc.getText(), doc.version);
     collection.set(doc.uri, diags.map(toVsDiagnostic));
   };
@@ -88,12 +96,21 @@ export function activate(context: vscode.ExtensionContext): void {
     syncDocument(doc);
   }
 
-  context.subscriptions.push(
+  sessionDisposables.push(
     vscode.workspace.onDidOpenTextDocument((doc) => syncDocument(doc)),
     vscode.workspace.onDidChangeTextDocument((ev) => {
+      if (ev.contentChanges !== undefined && ev.contentChanges.length === 0) {
+        return;
+      }
       const doc = ev.document;
-      if (doc.languageId !== LANGUAGE_ID) return;
       const uri = doc.uri.toString();
+      if (doc.languageId !== LANGUAGE_ID) {
+        if (service.getDocumentText(uri) !== undefined) {
+          service.closeDocument(uri);
+          collection.delete(doc.uri);
+        }
+        return;
+      }
       const diags = service.changeDocument(
         uri,
         [{ text: doc.getText() }],
@@ -107,7 +124,7 @@ export function activate(context: vscode.ExtensionContext): void {
       collection.set(doc.uri, diags.map(toVsDiagnostic));
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (doc.languageId !== LANGUAGE_ID) return;
+      // Always clean up regardless of languageId (covers language-mode switches to plaintext)
       service.closeDocument(doc.uri.toString());
       collection.delete(doc.uri);
     }),
@@ -152,41 +169,55 @@ export function activate(context: vscode.ExtensionContext): void {
           });
         },
       },
-      ".",
       ":",
-      "<",
-      "@",
       "(",
     ),
     vscode.languages.registerDefinitionProvider(LANGUAGE_ID, {
       provideDefinition(doc, pos) {
-        if (service.getDocumentText(doc.uri.toString()) === undefined) {
+        const uriStr = doc.uri.toString();
+        if (service.getDocumentText(uriStr) === undefined) {
           syncDocument(doc);
         }
-        const loc = service.definition(doc.uri.toString(), {
+        const loc = service.definition(uriStr, {
           line: pos.line,
           character: pos.character,
         });
         if (!loc) return null;
-        return new vscode.Location(vscode.Uri.parse(loc.uri), toVsRange(loc.range));
+        const targetUri = loc.uri === uriStr ? doc.uri : vscode.Uri.parse(loc.uri);
+        return new vscode.Location(targetUri, toVsRange(loc.range));
       },
     }),
     vscode.languages.registerCodeActionsProvider(
       LANGUAGE_ID,
       {
         provideCodeActions(doc, range, ctx) {
-          if (service.getDocumentText(doc.uri.toString()) === undefined) {
+          if (ctx.only !== undefined) {
+            const onlyMatches =
+              typeof ctx.only.contains === "function"
+                ? ctx.only.contains(vscode.CodeActionKind.QuickFix)
+                : ctx.only.value === "" ||
+                  ctx.only.value === "quickfix" ||
+                  "quickfix".startsWith(`${ctx.only.value}.`);
+            if (!onlyMatches) return [];
+          }
+          const uriStr = doc.uri.toString();
+          if (service.getDocumentText(uriStr) === undefined) {
             syncDocument(doc);
           }
           const ctxDiags: LspDiagnostic[] = ctx.diagnostics.map((d) => ({
             range: fromVsRange(d.range),
             severity: 1,
-            code: d.code !== undefined ? String(d.code) : "",
+            code: extractDiagCode(d.code),
             source: "latticelog",
             message: d.message,
           }));
-          const uriStr = doc.uri.toString();
-          const actions = service.codeActions(uriStr, fromVsRange(range), ctxDiags);
+          const onlyFilter = ctx.only !== undefined ? [ctx.only.value] : undefined;
+          const actions = service.codeActions(
+            uriStr,
+            fromVsRange(range),
+            ctxDiags,
+            onlyFilter,
+          );
           return actions.map((act) => {
             const vsAct = new vscode.CodeAction(
               act.title,
@@ -207,9 +238,54 @@ export function activate(context: vscode.ExtensionContext): void {
       { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
     ),
   );
+
+  let disposed = false;
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      collection.clear();
+      for (const d of sessionDisposables) {
+        d.dispose();
+      }
+    },
+  };
+}
+
+function isLspEnabled(): boolean {
+  return vscode.workspace
+    .getConfiguration("latticelog")
+    .get<boolean>("lsp.enable", true);
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const reconcile = (): void => {
+    const enabled = isLspEnabled();
+    if (enabled && activeSession === null) {
+      activeSession = startLspSession();
+    } else if (!enabled && activeSession !== null) {
+      activeSession.dispose();
+      activeSession = null;
+    }
+  };
+
+  reconcile();
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((ev) => {
+      if (ev.affectsConfiguration("latticelog.lsp.enable")) {
+        reconcile();
+      }
+    }),
+    {
+      dispose() {
+        deactivate();
+      },
+    },
+  );
 }
 
 export function deactivate(): void {
-  activeCollection?.dispose();
-  activeCollection = null;
+  activeSession?.dispose();
+  activeSession = null;
 }

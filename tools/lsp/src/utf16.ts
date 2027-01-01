@@ -32,7 +32,13 @@ export class Utf16LineIndex {
     this.length = text.length;
     const starts: number[] = [0];
     for (let i = 0; i < text.length; i += 1) {
-      if (text.charCodeAt(i) === 0x0a /* \n */) {
+      const cu = text.charCodeAt(i);
+      if (cu === 0x0a /* \n */) {
+        starts.push(i + 1);
+      } else if (cu === 0x0d /* \r */) {
+        if (i + 1 < text.length && text.charCodeAt(i + 1) === 0x0a) {
+          i += 1; // CRLF counts as a single line break
+        }
         starts.push(i + 1);
       }
     }
@@ -62,9 +68,8 @@ export class Utf16LineIndex {
 
   /** Converts a 0-based LSP `{ line, character }` into a clamped UTF-16 code-unit offset. */
   positionToOffset(pos: LspPosition): number {
-    if (pos.line <= 0) {
-      const end = this.lineEndOffset(0);
-      return Math.max(0, Math.min(pos.character, end));
+    if (pos.line < 0) {
+      return 0;
     }
     if (pos.line >= this.lineStarts.length) {
       return this.length;
@@ -75,17 +80,18 @@ export class Utf16LineIndex {
     return Math.min(start + ch, end);
   }
 
-  /** Offset of the end of `line` (excluding trailing `\n` and optional `\r`). */
+  /** Offset of the end of `line` (excluding trailing `\r\n`, `\n`, or lone `\r`). */
   private lineEndOffset(line: number): number {
-    const nextStart =
-      line + 1 < this.lineStarts.length ? this.lineStarts[line + 1]! - 1 : this.length;
-    if (
-      nextStart > this.lineStarts[line]! &&
-      this.text.charCodeAt(nextStart - 1) === 0x0d /* \r */
-    ) {
-      return nextStart - 1;
+    const start = this.lineStarts[line]!;
+    let end =
+      line + 1 < this.lineStarts.length ? this.lineStarts[line + 1]! : this.length;
+    if (end > start && this.text.charCodeAt(end - 1) === 0x0a /* \n */) {
+      end -= 1;
     }
-    return nextStart;
+    if (end > start && this.text.charCodeAt(end - 1) === 0x0d /* \r */) {
+      end -= 1;
+    }
+    return end;
   }
 
   /** Converts a `Span` (UTF-16 `offset` + `length`) directly to an LSP `LspRange`. */

@@ -49,7 +49,7 @@ export function startStdioServer(): void {
     parser.feed(chunk);
   });
   proc.stdin.on("end", () => {
-    proc.exit(0);
+    proc.exit(dispatcher.isShutdownRequested ? 0 : 1);
   });
   proc.stdin.resume();
 }

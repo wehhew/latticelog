@@ -16,8 +16,8 @@ Measured on `@latticelog/core@0.2.4` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-
 
 | Entrypoint | Purpose | Measured Output Size | Tree-Shakes `bridge-js.js`? |
 | :--- | :--- | :--- | :---: |
-| `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, `validateProgramDiagnostics`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `~619 KB` raw / **`~158 KiB` gz9** | Uses JS bridge |
-| `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `~473–485 KB` raw / **`~184–188 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
+| `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, `validateProgramDiagnostics`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `~619 KiB` raw / **`~164 KiB` gz9** | Uses JS bridge |
+| `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `~475 KiB` raw / **`~189 KiB` gz9** + `~15–21 KiB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/wasm-linear` | Universal zero-import linear Wasm 1.0 MVP runtime (`supportsWasmLinearRuntime`, `loadWasmLinearRuntime`, `createWasmLinearEngine`) for Node 20/22/24, Cloudflare Workers, Safari, Bun, Deno | `dist/latticelog_universal.wasm` `<= 235 KB` gz9 (`imports: []`, 23 opcodes) | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.7–3.6 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
 | `@latticelog/core/sarif` | Zero-dep OASIS SARIF 2.1.0 exporter mapping bounded `ProofDag`s to multi-location `codeFlows` (strict §3.38.8 `kinds`, SHA-256 `partialFingerprints`, opt-in raw `proofDag`) | `~14.6–20.9 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
@@ -239,6 +239,7 @@ const spec = shredSpec([
 - **`query(rel, { intEncoding: "bigint" | "string" | "number", colEncodings })`**: per-column `Int64` decoding with safe-integer checks.
 - **`queryJsonRaw(rel, { intEncoding, colEncodings })`**: returns the raw RFC 8259 JSON array string directly from the bridge (defaulting to `'string'` integer encoding), skipping `JSON.parse()` and JS value hydration.
 - **`validateProgramWith(src, { customLattices, customFns })`**: statically validates programs referencing custom lattices or custom functions without needing runtime closures.
+- **`validateProgramDiagnostics(src, options?)`**: returns a multi-diagnostic `DiagnosticReport` (`diagnostics`, `decl_spans`, and optional `plan` when valid) for IDE/LSP and CI tooling across JS ESM, Wasm-GC, and Universal Linear Wasm.
 - **Web Worker / `structuredClone` helpers**: use `err.toJSON()` + `DatalogError.fromJSON(raw)` to transport structured `DatalogError` fields (`code`, `kind`, `span`, `hint`, `diagnostic`) across `postMessage()`, and `reviveDatalogValue(raw)` to recursively restore all 5 `DatalogValue` symbol brands and `ValSet[Symbol.iterator]` after `structuredClone()`.
 
 ---

@@ -27,7 +27,7 @@ import {
 import {
   type ScanToken,
   type ScannedDecl,
-  findWordTokenAtOffset,
+  findWordTokenWithIndex,
   inferCallArity,
   scanDeclarations,
   scanTokens,
@@ -107,7 +107,6 @@ interface DocumentState {
   currentDeclSpans: ReadonlyArray<RelDeclSpan>;
   /** Retained across mid-edit syntax/type errors so hover & completion stay live. */
   lastGoodPlan: PlanSummary | null;
-  lastGoodDeclSpans: ReadonlyArray<RelDeclSpan>;
 }
 
 const TYPE_TYPO_FIXES: ReadonlyMap<string, string> = new Map([
@@ -127,6 +126,31 @@ const TYPE_TYPO_FIXES: ReadonlyMap<string, string> = new Map([
   ["float", "Float"],
   ["f64", "Float"],
 ]);
+
+const GENERIC_LATTICE_DOCS: ReadonlyMap<string, { readonly name: string; readonly detail: string }> =
+  new Map([
+    [
+      "Min",
+      {
+        name: "Min<Int | Float>",
+        detail: "Minimum-value lattice constructor (`Min<Int>` or `Min<Float>`; lower is stronger).",
+      },
+    ],
+    [
+      "Max",
+      {
+        name: "Max<Int | Float>",
+        detail: "Maximum-value lattice constructor (`Max<Int>` or `Max<Float>`; higher is stronger).",
+      },
+    ],
+    [
+      "Flat",
+      {
+        name: "Flat<Int | Str | Bool | Float>",
+        detail: "Flat constant-propagation lattice constructor (`Bottom < c < Top`).",
+      },
+    ],
+  ]);
 
 function formatLatticeKind(kind: LatticeKind): string {
   if (typeof kind === "string") {
@@ -160,6 +184,53 @@ function formatRelSignature(sch: RelSchema): string {
   return `rel ${sch.name}(${keys}).`;
 }
 
+function isRelationContext(tokens: ReadonlyArray<ScanToken>, index: number): boolean {
+  const next = tokens[index + 1];
+  if (next && next.kind === "punct" && next.text === "(") {
+    return true;
+  }
+  const prev = index > 0 ? tokens[index - 1] : undefined;
+  if (prev && prev.kind === "ident" && (prev.text === "rel" || prev.text === "lat")) {
+    return true;
+  }
+  return false;
+}
+
+function findEnclosingDeclName(state: DocumentState, offset: number): string | null {
+  for (const ds of state.currentDeclSpans) {
+    const start = ds.span.offset;
+    const end = start + ds.span.length;
+    if (offset >= start && offset <= end) {
+      return ds.name;
+    }
+  }
+  for (const d of state.scannedDecls) {
+    const start = d.declOffset;
+    const end = start + d.declLength;
+    if (offset >= start && offset <= end) {
+      return d.name;
+    }
+  }
+  return null;
+}
+
+function formatDeclaredColumnType(tokens: ReadonlyArray<ScanToken>, colonIndex: number): string | null {
+  const first = tokens[colonIndex + 1];
+  if (!first || first.kind !== "ident") return null;
+  const lt = tokens[colonIndex + 2];
+  const inner = tokens[colonIndex + 3];
+  const gt = tokens[colonIndex + 4];
+  if (lt?.text === "<" && inner?.kind === "ident" && gt?.text === ">") {
+    return `${first.text}<${inner.text}>`;
+  }
+  return first.text;
+}
+
+function matchesQuickFixOnly(only?: ReadonlyArray<string>): boolean {
+  if (!only || only.length === 0) return true;
+  return only.some((k) => k === "" || k === "quickfix" || "quickfix".startsWith(`${k}.`));
+}
+
 export class LatticeLogLanguageService {
   private readonly docs = new Map<string, DocumentState>();
 
@@ -177,7 +248,6 @@ export class LatticeLogLanguageService {
       rawDiagnostics: [],
       currentDeclSpans: [],
       lastGoodPlan: null,
-      lastGoodDeclSpans: [],
     };
     this.docs.set(uri, state);
     return this.reanalyze(state);
@@ -232,16 +302,32 @@ export class LatticeLogLanguageService {
     state.tokens = scanTokens(state.text);
     state.scannedDecls = scanDeclarations(state.tokens);
 
-    const report = this.validateDiagnostics(state.text);
+    let report: DiagnosticReport;
+    try {
+      report = this.validateDiagnostics(state.text);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      state.rawDiagnostics = [];
+      state.currentDeclSpans = [];
+      state.diagnostics = [
+        {
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+          severity: 1,
+          code: "E015",
+          source: "latticelog",
+          message: `Internal validation error: ${msg}`,
+          data: { code: "E015", kind: "DecodeError" },
+        },
+      ];
+      return state.diagnostics;
+    }
+
     state.rawDiagnostics = report.diagnostics;
     state.currentDeclSpans = report.decl_spans;
 
     // Retain last-known-good PlanSummary across mid-edit syntax/type errors!
     if (report.plan !== undefined) {
       state.lastGoodPlan = report.plan;
-      state.lastGoodDeclSpans = report.decl_spans;
-    } else if (report.decl_spans.length > 0) {
-      state.lastGoodDeclSpans = report.decl_spans;
     }
 
     state.diagnostics = report.diagnostics.map((d) => {
@@ -267,15 +353,57 @@ export class LatticeLogLanguageService {
     const state = this.docs.get(uri);
     if (!state) return null;
     const offset = state.lineIndex.positionToOffset(position);
-    const tok = findWordTokenAtOffset(state.tokens, offset);
-    if (!tok) return null;
+    const hit = findWordTokenWithIndex(state.tokens, offset);
+    if (!hit) return null;
+    const { tok, index } = hit;
     const tokRange = state.lineIndex.offsetRangeToLspRange(
       tok.offset,
       tok.offset + tok.length,
     );
 
-    // 1. Relation / lattice schema from last-known-good PlanSummary
-    if (state.lastGoodPlan) {
+    // 1. Declared column hover (`col: Type` inside `rel`/`lat` declaration)
+    if (tok.kind === "ident" && state.tokens[index + 1]?.text === ":") {
+      const relName = findEnclosingDeclName(state, tok.offset);
+      if (relName !== null) {
+        const sch = state.lastGoodPlan?.relations.find((r) => r.name === relName);
+        if (sch) {
+          const keyMatch = sch.key_cols.find(([c]) => c === tok.text);
+          if (keyMatch) {
+            return {
+              range: tokRange,
+              contents: {
+                kind: "markdown",
+                value: `\`\`\`latticelog\n${relName}.${keyMatch[0]}: ${keyMatch[1]}\n\`\`\`\nKey column of \`${relName}\`.`,
+              },
+            };
+          }
+          if (sch.lattice !== undefined && sch.lattice[0] === tok.text) {
+            return {
+              range: tokRange,
+              contents: {
+                kind: "markdown",
+                value: `\`\`\`latticelog\n${relName}.${sch.lattice[0]}: ${formatLatticeKind(sch.lattice[1])}\n\`\`\`\nLattice column of \`${relName}\`.`,
+              },
+            };
+          }
+        }
+        const rawType = formatDeclaredColumnType(state.tokens, index + 1);
+        if (rawType !== null) {
+          return {
+            range: tokRange,
+            contents: {
+              kind: "markdown",
+              value: `\`\`\`latticelog\n${relName}.${tok.text}: ${rawType}\n\`\`\`\nColumn of \`${relName}\`.`,
+            },
+          };
+        }
+      }
+    }
+
+    const inRelContext = tok.kind === "ident" && isRelationContext(state.tokens, index);
+
+    // 2. Relation / lattice schema from last-known-good PlanSummary (only in relation position)
+    if (inRelContext && state.lastGoodPlan) {
       const sch = state.lastGoodPlan.relations.find((r) => r.name === tok.text);
       if (sch) {
         const sig = formatRelSignature(sch);
@@ -300,23 +428,25 @@ export class LatticeLogLanguageService {
       }
     }
 
-    // 2. Fallback declaration hover from comment-aware scanner
-    const scanned = state.scannedDecls.find((d) => d.name === tok.text);
-    if (scanned) {
-      const declSnippet = state.text.slice(
-        scanned.declOffset,
-        scanned.declOffset + scanned.declLength,
-      );
-      return {
-        range: tokRange,
-        contents: {
-          kind: "markdown",
-          value: `\`\`\`latticelog\n${declSnippet}\n\`\`\`\n${scanned.isLattice ? "Lattice relation" : "Relation"}`,
-        },
-      };
+    // 3. Fallback declaration hover from comment-aware scanner (only in relation position)
+    if (inRelContext) {
+      const scanned = state.scannedDecls.find((d) => d.name === tok.text);
+      if (scanned) {
+        const declSnippet = state.text.slice(
+          scanned.declOffset,
+          scanned.declOffset + scanned.declLength,
+        );
+        return {
+          range: tokRange,
+          contents: {
+            kind: "markdown",
+            value: `\`\`\`latticelog\n${declSnippet}\n\`\`\`\n${scanned.isLattice ? "Lattice relation" : "Relation"}`,
+          },
+        };
+      }
     }
 
-    // 3. All 51 built-in functions
+    // 4. All 51 built-in functions
     const builtin = BUILTIN_BY_NAME.get(tok.text);
     if (builtin) {
       return {
@@ -331,7 +461,7 @@ export class LatticeLogLanguageService {
       };
     }
 
-    // 4. @rule annotation
+    // 5. @rule annotation
     if (tok.text === "@rule") {
       return {
         range: tokRange,
@@ -343,16 +473,44 @@ export class LatticeLogLanguageService {
       };
     }
 
-    // 5. Lattice constructors, column types, aggregation operators, keywords
-    const latDoc = LATTICE_KIND_DOCS.find(
-      (l) => l.name === tok.text || l.name.startsWith(`${tok.text}<`),
-    );
-    if (latDoc) {
+    // 6. Lattice constructors (exact parameterized lookup for Min<T>/Max<T>/Flat<T>)
+    const next1 = state.tokens[index + 1];
+    const next2 = state.tokens[index + 2];
+    const next3 = state.tokens[index + 3];
+    if (next1?.text === "<" && next2?.kind === "ident" && next3?.text === ">") {
+      const fullName = `${tok.text}<${next2.text}>`;
+      const exactLat = LATTICE_KIND_DOCS.find((l) => l.name === fullName);
+      if (exactLat) {
+        const fullRange = state.lineIndex.offsetRangeToLspRange(
+          tok.offset,
+          next3.offset + next3.length,
+        );
+        return {
+          range: fullRange,
+          contents: {
+            kind: "markdown",
+            value: `\`\`\`latticelog\n${exactLat.name}\n\`\`\`\n${exactLat.detail}`,
+          },
+        };
+      }
+    }
+    const exactUnitLat = LATTICE_KIND_DOCS.find((l) => l.name === tok.text);
+    if (exactUnitLat) {
       return {
         range: tokRange,
         contents: {
           kind: "markdown",
-          value: `\`\`\`latticelog\n${latDoc.name}\n\`\`\`\n${latDoc.detail}`,
+          value: `\`\`\`latticelog\n${exactUnitLat.name}\n\`\`\`\n${exactUnitLat.detail}`,
+        },
+      };
+    }
+    const genericLat = GENERIC_LATTICE_DOCS.get(tok.text);
+    if (genericLat) {
+      return {
+        range: tokRange,
+        contents: {
+          kind: "markdown",
+          value: `\`\`\`latticelog\n${genericLat.name}\n\`\`\`\n${genericLat.detail}`,
         },
       };
     }
@@ -499,8 +657,10 @@ export class LatticeLogLanguageService {
     const state = this.docs.get(uri);
     if (!state) return null;
     const offset = state.lineIndex.positionToOffset(position);
-    const tok = findWordTokenAtOffset(state.tokens, offset);
-    if (!tok || tok.kind !== "ident") return null;
+    const hit = findWordTokenWithIndex(state.tokens, offset);
+    if (!hit || hit.tok.kind !== "ident") return null;
+    if (!isRelationContext(state.tokens, hit.index)) return null;
+    const { tok } = hit;
 
     // 1. Prefer live #102 compiler `decl_spans` for the current document
     const liveSpan = state.currentDeclSpans.find((ds) => ds.name === tok.text);
@@ -528,13 +688,16 @@ export class LatticeLogLanguageService {
 
   /**
    * Produces strictly range-filtered, token-safe `quickfix` code actions.
-   * Never mutates tokens outside the diagnostic's exact overlapping token span.
+   * Never mutates tokens outside the diagnostic's exact overlapping token span
+   * and respects LSP 3.17 `context.only` kind filtering.
    */
   codeActions(
     uri: string,
     requestedRange: LspRange,
     contextDiagnostics?: ReadonlyArray<LspDiagnostic>,
+    only?: ReadonlyArray<string>,
   ): LspCodeAction[] {
+    if (!matchesQuickFixOnly(only)) return [];
     const state = this.docs.get(uri);
     if (!state) return [];
 
@@ -567,39 +730,55 @@ export class LatticeLogLanguageService {
         state.lineIndex.positionToOffset(diag.range.end),
       );
 
-      // Find tokens overlapping this diagnostic's exact offset span
+      // Find tokens strictly overlapping non-empty diagnostic spans (preventing adjacent token leaks)
       const overlapping: Array<{ readonly tok: ScanToken; readonly index: number }> =
         [];
       for (let i = 0; i < state.tokens.length; i += 1) {
         const tok = state.tokens[i]!;
         const tokEnd = tok.offset + tok.length;
         if (tok.offset > diagEndOff) break;
-        if (tokEnd >= diagStartOff && tok.offset <= diagEndOff) {
+        const overlaps =
+          diagEndOff > diagStartOff
+            ? tokEnd > diagStartOff && tok.offset < diagEndOff
+            : tokEnd >= diagStartOff && tok.offset <= diagEndOff;
+        if (overlaps) {
           overlapping.push({ tok, index: i });
         }
       }
 
-      // Quick-fix 1: Type name typos (`String` -> `Str`, `Boolean` -> `Bool`, `Int64` -> `Int`, etc.)
-      for (const { tok } of overlapping) {
-        if (tok.kind !== "ident") continue;
-        const replacement = TYPE_TYPO_FIXES.get(tok.text);
-        if (replacement !== undefined) {
-          const tokRange = state.lineIndex.offsetRangeToLspRange(
-            tok.offset,
-            tok.offset + tok.length,
-          );
-          if (rangesOverlap(tokRange, requestedRange)) {
-            addAction(`typo:${tok.offset}:${replacement}`, {
-              title: `Replace \`${tok.text}\` with \`${replacement}\``,
-              kind: "quickfix",
-              diagnostics: [diag],
-              isPreferred: true,
-              edit: {
-                changes: {
-                  [uri]: [{ range: tokRange, newText: replacement }],
-                },
-              },
-            });
+      // Quick-fix 1: Type name typos ONLY for `E001` "unknown column type `<name>`"
+      if (diag.code === "E001" && diag.message.startsWith("unknown column type ")) {
+        const badTypeMatch = /^unknown column type `([^`]+)`/.exec(diag.message);
+        const badType = badTypeMatch?.[1];
+        if (badType !== undefined) {
+          const replacement = TYPE_TYPO_FIXES.get(badType);
+          if (replacement !== undefined) {
+            for (const { tok } of overlapping) {
+              if (
+                tok.kind !== "ident" ||
+                tok.text !== badType ||
+                tok.offset !== diagStartOff
+              ) {
+                continue;
+              }
+              const tokRange = state.lineIndex.offsetRangeToLspRange(
+                tok.offset,
+                tok.offset + tok.length,
+              );
+              if (rangesOverlap(tokRange, requestedRange)) {
+                addAction(`typo:${tok.offset}:${replacement}`, {
+                  title: `Replace \`${tok.text}\` with \`${replacement}\``,
+                  kind: "quickfix",
+                  diagnostics: [diag],
+                  isPreferred: true,
+                  edit: {
+                    changes: {
+                      [uri]: [{ range: tokRange, newText: replacement }],
+                    },
+                  },
+                });
+              }
+            }
           }
         }
       }

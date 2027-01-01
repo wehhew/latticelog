@@ -25,6 +25,7 @@ export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
 
 const MAX_CONTENT_LENGTH = 16 * 1024 * 1024; // 16 MiB
+const MAX_HEADER_BYTES = 16 * 1024; // 16 KiB
 
 export interface JsonRpcMessage {
   readonly jsonrpc?: string;
@@ -109,6 +110,17 @@ function parseContextDiagnostics(v: unknown): LspDiagnostic[] | undefined {
   return out;
 }
 
+function parseContextOnly(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: string[] = [];
+  for (const item of v) {
+    if (typeof item === "string") {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 export class LspProtocolDispatcher {
   private shutdownRequested = false;
 
@@ -116,6 +128,10 @@ export class LspProtocolDispatcher {
     private readonly service: LatticeLogLanguageService,
     private readonly opts: LspServerOptions,
   ) {}
+
+  get isShutdownRequested(): boolean {
+    return this.shutdownRequested;
+  }
 
   private sendResult(id: number | string | null, result: unknown): void {
     this.opts.sendMessage({ jsonrpc: "2.0", id, result });
@@ -151,10 +167,20 @@ export class LspProtocolDispatcher {
     }
     const hasId = Object.prototype.hasOwnProperty.call(raw, "id") && raw.id !== undefined;
     const id = hasId ? (raw.id as number | string | null) : undefined;
+    if (raw.jsonrpc !== "2.0") {
+      this.sendError(id ?? null, JSONRPC_INVALID_REQUEST, 'JSON-RPC message requires `"jsonrpc": "2.0"`');
+      return;
+    }
     if (typeof raw.method !== "string") {
-      if (hasId) {
-        this.sendError(id ?? null, JSONRPC_INVALID_REQUEST, "Missing string `method`");
+      // Silently ignore valid JSON-RPC responses from the client (`result` or `error` with `id`)
+      const isResponse =
+        hasId &&
+        (Object.prototype.hasOwnProperty.call(raw, "result") ||
+          Object.prototype.hasOwnProperty.call(raw, "error"));
+      if (isResponse) {
+        return;
       }
+      this.sendError(id ?? null, JSONRPC_INVALID_REQUEST, "Missing string `method`");
       return;
     }
     const method = raw.method;
@@ -165,8 +191,10 @@ export class LspProtocolDispatcher {
       return;
     }
 
-    if (this.shutdownRequested && hasId) {
-      this.sendError(id ?? null, JSONRPC_INVALID_REQUEST, "Server is shutting down");
+    if (this.shutdownRequested) {
+      if (hasId) {
+        this.sendError(id ?? null, JSONRPC_INVALID_REQUEST, "Server is shutting down");
+      }
       return;
     }
 
@@ -184,7 +212,7 @@ export class LspProtocolDispatcher {
                 },
                 hoverProvider: true,
                 completionProvider: {
-                  triggerCharacters: [".", ":", "<", "@", "("],
+                  triggerCharacters: [":", "("],
                 },
                 definitionProvider: true,
                 codeActionProvider: {
@@ -322,9 +350,12 @@ export class LspProtocolDispatcher {
           const ctxDiags = isObjectRecord(params.context)
             ? parseContextDiagnostics(params.context.diagnostics)
             : undefined;
+          const only = isObjectRecord(params.context)
+            ? parseContextOnly(params.context.only)
+            : undefined;
           this.sendResult(
             id ?? null,
-            this.service.codeActions(uri, range, ctxDiags),
+            this.service.codeActions(uri, range, ctxDiags, only),
           );
           return;
         }
@@ -386,9 +417,10 @@ export function encodeLspFrame(msg: JsonRpcMessage): Uint8Array {
   return frame;
 }
 
-/** Incremental byte-accurate `Content-Length` LSP frame parser. */
+/** Incremental byte-accurate `Content-Length` LSP frame parser with header & body DoS caps. */
 export class LspFrameParser {
   private buf: Uint8Array = new Uint8Array(0);
+  private skipBytes = 0;
   private readonly decoder = createTextDecoder();
 
   constructor(
@@ -397,33 +429,94 @@ export class LspFrameParser {
   ) {}
 
   feed(chunk: Uint8Array): void {
-    const combined = new Uint8Array(this.buf.byteLength + chunk.byteLength);
+    let incoming = chunk;
+    if (this.skipBytes > 0) {
+      if (incoming.byteLength <= this.skipBytes) {
+        this.skipBytes -= incoming.byteLength;
+        return;
+      }
+      incoming = incoming.subarray(this.skipBytes);
+      this.skipBytes = 0;
+    }
+
+    const combined = new Uint8Array(this.buf.byteLength + incoming.byteLength);
     combined.set(this.buf, 0);
-    combined.set(chunk, this.buf.byteLength);
+    combined.set(incoming, this.buf.byteLength);
     this.buf = combined;
 
     while (true) {
-      const sep = this.findHeaderEnd();
-      if (sep < 0) return;
-
-      const headerText = this.decoder.decode(this.buf.subarray(0, sep));
-      let contentLength = -1;
-      for (const rawLine of headerText.split("\r\n")) {
-        const colon = rawLine.indexOf(":");
-        if (colon < 0) continue;
-        const name = rawLine.slice(0, colon).trim().toLowerCase();
-        if (name === "content-length") {
-          const valStr = rawLine.slice(colon + 1).trim();
-          if (/^\d+$/.test(valStr)) {
-            contentLength = Number.parseInt(valStr, 10);
-          }
+      if (this.skipBytes > 0) {
+        if (this.buf.byteLength <= this.skipBytes) {
+          this.skipBytes -= this.buf.byteLength;
+          this.buf = new Uint8Array(0);
+          return;
         }
+        this.buf = this.buf.subarray(this.skipBytes);
+        this.skipBytes = 0;
       }
-      if (contentLength < 0 || contentLength > MAX_CONTENT_LENGTH) {
+
+      const sep = this.findHeaderEnd();
+      if (sep < 0) {
+        if (this.buf.byteLength > MAX_HEADER_BYTES) {
+          this.buf = new Uint8Array(0);
+          this.onParseError(
+            JSONRPC_INVALID_REQUEST,
+            `Header block exceeds ${MAX_HEADER_BYTES} bytes`,
+          );
+        }
+        return;
+      }
+
+      if (sep > MAX_HEADER_BYTES) {
         this.buf = this.buf.subarray(sep + 4);
         this.onParseError(
           JSONRPC_INVALID_REQUEST,
-          `Invalid or oversized Content-Length header`,
+          `Header block exceeds ${MAX_HEADER_BYTES} bytes`,
+        );
+        continue;
+      }
+
+      const headerText = this.decoder.decode(this.buf.subarray(0, sep));
+      let contentLength = -1;
+      let seenContentLength = false;
+      let malformedHeader = false;
+      for (const rawLine of headerText.split("\r\n")) {
+        const colon = rawLine.indexOf(":");
+        if (colon < 0) {
+          malformedHeader = true;
+          continue;
+        }
+        const name = rawLine.slice(0, colon).trim().toLowerCase();
+        if (name === "content-length") {
+          const valStr = rawLine.slice(colon + 1).trim();
+          if (seenContentLength || !/^\d+$/.test(valStr)) {
+            malformedHeader = true;
+          } else {
+            seenContentLength = true;
+            contentLength = Number.parseInt(valStr, 10);
+            if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
+              malformedHeader = true;
+            }
+          }
+        }
+      }
+
+      if (malformedHeader || !seenContentLength || contentLength < 0) {
+        this.buf = this.buf.subarray(sep + 4);
+        this.onParseError(
+          JSONRPC_INVALID_REQUEST,
+          "Invalid or duplicate Content-Length header",
+        );
+        continue;
+      }
+
+      if (contentLength > MAX_CONTENT_LENGTH) {
+        // Drain the oversized body bytes cleanly so subsequent frames never desync
+        this.buf = this.buf.subarray(sep + 4);
+        this.skipBytes = contentLength;
+        this.onParseError(
+          JSONRPC_INVALID_REQUEST,
+          `Oversized Content-Length (${contentLength} > ${MAX_CONTENT_LENGTH})`,
         );
         continue;
       }
@@ -434,7 +527,10 @@ export class LspFrameParser {
       }
 
       const bodyBytes = this.buf.subarray(sep + 4, totalLen);
-      this.buf = this.buf.subarray(totalLen);
+      this.buf =
+        totalLen === this.buf.byteLength
+          ? new Uint8Array(0)
+          : this.buf.subarray(totalLen);
 
       let parsed: unknown;
       try {

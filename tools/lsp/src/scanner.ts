@@ -54,10 +54,10 @@ export function scanTokens(src: string): ScanToken[] {
       i += 1;
       continue;
     }
-    // Line comment `// ...`
+    // Line comment `// ...` (stops on \n or \r)
     if (ch === 0x2f /* / */ && i + 1 < n && src.charCodeAt(i + 1) === 0x2f) {
       i += 2;
-      while (i < n && src.charCodeAt(i) !== 0x0a) {
+      while (i < n && src.charCodeAt(i) !== 0x0a && src.charCodeAt(i) !== 0x0d) {
         i += 1;
       }
       continue;
@@ -74,21 +74,29 @@ export function scanTokens(src: string): ScanToken[] {
       }
       continue;
     }
-    // String literal `"..."`
+    // String literal `"..."` (never swallows \n or \r across lines on trailing `\`)
     if (ch === 0x22 /* " */) {
       const start = i;
       i += 1;
       while (i < n) {
         const c = src.charCodeAt(i);
         if (c === 0x5c /* \ */) {
-          i += i + 1 < n ? 2 : 1;
+          if (
+            i + 1 < n &&
+            src.charCodeAt(i + 1) !== 0x0a &&
+            src.charCodeAt(i + 1) !== 0x0d
+          ) {
+            i += 2;
+          } else {
+            i += 1;
+          }
           continue;
         }
         if (c === 0x22 /* " */) {
           i += 1;
           break;
         }
-        if (c === 0x0a) {
+        if (c === 0x0a || c === 0x0d) {
           break;
         }
         i += 1;
@@ -197,6 +205,11 @@ export function scanTokens(src: string): ScanToken[] {
 /**
  * Scans top-level `rel Name(...)` and `lat Name(...)` declarations from a
  * pre-tokenized stream (comment-aware and string-aware).
+ *
+ * Because `rel` and `lat` are reserved lexer keywords (`KwRel` / `KwLat` in
+ * `datalog/lexer.mbt`), any `rel`/`lat` token followed by `Ident(` begins a
+ * declaration even if the preceding line had a missing `.` or unclosed `(`.
+ * Unclosed declarations stop cleanly before the next `rel`/`lat`/`@rule` or `.`.
  */
 export function scanDeclarations(tokens: ReadonlyArray<ScanToken>): ScannedDecl[] {
   const decls: ScannedDecl[] = [];
@@ -205,33 +218,42 @@ export function scanDeclarations(tokens: ReadonlyArray<ScanToken>): ScannedDecl[
     if (kw.kind !== "ident" || (kw.text !== "rel" && kw.text !== "lat")) {
       continue;
     }
-    // Declaration keyword must be at start of file or immediately after `.`
-    if (i > 0 && tokens[i - 1]!.text !== ".") {
-      continue;
-    }
     const nameTok = tokens[i + 1];
     const lparen = tokens[i + 2];
     if (!nameTok || nameTok.kind !== "ident" || !lparen || lparen.text !== "(") {
       continue;
     }
-    // Walk to closing `)` and optional `.`
+    // Walk to closing `)` and optional `.`, stopping before a new decl if unclosed
     let depth = 0;
-    let endOffset = nameTok.offset + nameTok.length;
+    let endOffset = lparen.offset + lparen.length;
+    let closed = false;
     let j = i + 2;
     while (j < tokens.length) {
       const t = tokens[j]!;
+      if (
+        j > i + 2 &&
+        (t.kind === "annotation" ||
+          (t.kind === "ident" && (t.text === "rel" || t.text === "lat")))
+      ) {
+        // Previous declaration was left unclosed; stop before the next top-level item
+        break;
+      }
       endOffset = t.offset + t.length;
       if (t.text === "(") {
         depth += 1;
       } else if (t.text === ")") {
         depth -= 1;
         if (depth === 0) {
+          closed = true;
           const dot = tokens[j + 1];
           if (dot && dot.text === ".") {
             endOffset = dot.offset + dot.length;
+            j += 1;
           }
           break;
         }
+      } else if (t.text === ".") {
+        break;
       }
       j += 1;
     }
@@ -243,16 +265,27 @@ export function scanDeclarations(tokens: ReadonlyArray<ScanToken>): ScannedDecl[
       nameOffset: nameTok.offset,
       nameLength: nameTok.length,
     });
+    if (closed) {
+      i = j;
+    } else {
+      i = Math.max(i + 2, j - 1);
+    }
   }
   return decls;
 }
 
-/** Returns the identifier or annotation token at `offset`, or `null` inside comments/strings. */
-export function findWordTokenAtOffset(
+export interface WordTokenHit {
+  readonly tok: ScanToken;
+  readonly index: number;
+}
+
+/** Returns the identifier or annotation token and its index at `offset`, or `null` inside comments/strings. */
+export function findWordTokenWithIndex(
   tokens: ReadonlyArray<ScanToken>,
   offset: number,
-): ScanToken | null {
-  for (const tok of tokens) {
+): WordTokenHit | null {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
     if (tok.offset > offset) {
       break;
     }
@@ -261,15 +294,25 @@ export function findWordTokenAtOffset(
       offset >= tok.offset &&
       offset <= tok.offset + tok.length
     ) {
-      return tok;
+      return { tok, index: i };
     }
   }
   return null;
 }
 
+/** Returns the identifier or annotation token at `offset`, or `null` inside comments/strings. */
+export function findWordTokenAtOffset(
+  tokens: ReadonlyArray<ScanToken>,
+  offset: number,
+): ScanToken | null {
+  return findWordTokenWithIndex(tokens, offset)?.tok ?? null;
+}
+
 /**
  * Given a relation call token `Name(...)` at `tokenIndex`, infers the number
  * of key arguments and whether a `; val` lattice slot is present.
+ * Tracks `(` and `[` nesting independently so mismatched brackets inside
+ * mid-edit expressions do not prematurely terminate argument counting.
  */
 export function inferCallArity(
   tokens: ReadonlyArray<ScanToken>,
@@ -277,35 +320,43 @@ export function inferCallArity(
 ): { readonly keyCount: number; readonly hasLattice: boolean } | null {
   const lp = tokens[tokenIndex + 1];
   if (!lp || lp.text !== "(") return null;
-  let depth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
   let keyCount = 0;
   let hasLattice = false;
   let sawExprInSlot = false;
   for (let i = tokenIndex + 1; i < tokens.length; i += 1) {
     const t = tokens[i]!;
-    if (t.text === "(" || t.text === "[") {
-      if (depth > 0) sawExprInSlot = true;
-      depth += 1;
-    } else if (t.text === ")" || t.text === "]") {
-      depth -= 1;
-      if (depth === 0) {
+    if (t.text === "(") {
+      if (parenDepth > 0) sawExprInSlot = true;
+      parenDepth += 1;
+    } else if (t.text === ")") {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
         if (!hasLattice && sawExprInSlot) {
           keyCount += 1;
         }
         return { keyCount, hasLattice };
       }
-    } else if (depth === 1 && t.text === ",") {
+    } else if (t.text === "[") {
+      if (parenDepth === 1 && bracketDepth === 0) sawExprInSlot = true;
+      bracketDepth += 1;
+    } else if (t.text === "]") {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+      }
+    } else if (parenDepth === 1 && bracketDepth === 0 && t.text === ",") {
       if (!hasLattice) {
         keyCount += 1;
         sawExprInSlot = false;
       }
-    } else if (depth === 1 && t.text === ";") {
+    } else if (parenDepth === 1 && bracketDepth === 0 && t.text === ";") {
       if (sawExprInSlot) {
         keyCount += 1;
       }
       hasLattice = true;
       sawExprInSlot = false;
-    } else if (depth === 1) {
+    } else if (parenDepth === 1 && bracketDepth === 0) {
       sawExprInSlot = true;
     }
   }

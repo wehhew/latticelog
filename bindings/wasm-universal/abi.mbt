@@ -6,7 +6,7 @@
 ///   by its linear data pointer (offset 0 in MoonBit's `--target wasm` heap layout),
 ///   and returns that pointer.
 /// - `ll_exec(op, handle, ptr, len)` validates `(ptr, len)` against `pinned_in`,
-///   dispatches one of the 22 bridge operations, encodes the UTF-8 response into a
+///   dispatches one of the 23 bridge operations, encodes the UTF-8 response into a
 ///   pinned `Bytes` buffer stored in `pinned_out`, and returns packed
 ///   `(out_ptr << 32) | out_len` as an unsigned 64-bit integer (`Int64`).
 /// - `ll_free(ptr, len)` unpins `ptr` from `pinned_in` / `pinned_out`, allowing
