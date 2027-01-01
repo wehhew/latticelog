@@ -61,6 +61,7 @@ jobs:
             *-*) IS_PRERELEASE="true" ;;
             *)   IS_PRERELEASE="false" ;;
           esac
+          python3 scripts/check_version_sync.py
           printf 'version=%s\n' "$REL_VER" >> "$GITHUB_OUTPUT"
           printf 'is_prerelease=%s\n' "$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: $REL_VER (prerelease=$IS_PRERELEASE)"
@@ -79,9 +80,7 @@ jobs:
           node-version: "24"
 
       - name: Install MoonBit toolchain
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+        uses: hustcer/setup-moonbit@v1
 
       - name: Build and verify latticelog-universal.wasm + SHA-256 checksum
         run: |
@@ -101,11 +100,112 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-cli-native:
+    name: Build standalone CLI (${{ matrix.platform }})
+    needs: validate-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-24.04
+            bin_name: latticelog
+            archive_name: latticelog-cli-linux-x64.tar.gz
+            archive_kind: tar
+            strip_mode: linux
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            bin_name: latticelog
+            archive_name: latticelog-cli-linux-arm64.tar.gz
+            archive_kind: tar
+            strip_mode: linux
+          - platform: darwin-arm64
+            os: macos-15
+            bin_name: latticelog
+            archive_name: latticelog-cli-darwin-arm64.tar.gz
+            archive_kind: tar
+            strip_mode: darwin
+          - platform: win32-x64
+            os: windows-latest
+            bin_name: latticelog.exe
+            archive_name: latticelog-cli-win32-x64.zip
+            archive_kind: zip
+            strip_mode: windows
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Check, test, build, and package native CLI (POSIX)
+        if: runner.os != 'Windows'
+        env:
+          BIN_NAME: ${{ matrix.bin_name }}
+          ARCHIVE_NAME: ${{ matrix.archive_name }}
+          STRIP_MODE: ${{ matrix.strip_mode }}
+        run: |
+          moon version --all
+          moon -C tools/cli check --target native --deny-warn
+          moon -C tools/cli test --target native
+          moon -C tools/cli build --target native --release
+          RAW_BIN=$(find tools/cli/_build/native/release/build -name 'latticelog_cli.exe' | head -n 1)
+          if [ -z "$RAW_BIN" ]; then
+            echo "Built native CLI binary not found" >&2
+            exit 1
+          fi
+          mkdir -p dist-cli/stage
+          cp "$RAW_BIN" "dist-cli/stage/$BIN_NAME"
+          chmod +x "dist-cli/stage/$BIN_NAME"
+          if [ "$STRIP_MODE" = "linux" ]; then
+            strip "dist-cli/stage/$BIN_NAME" || true
+          elif [ "$STRIP_MODE" = "darwin" ]; then
+            strip -x "dist-cli/stage/$BIN_NAME" || true
+          fi
+          "dist-cli/stage/$BIN_NAME" --version
+          cp LICENSE dist-cli/stage/LICENSE
+          tar -C dist-cli/stage -czf "dist-cli/$ARCHIVE_NAME" "$BIN_NAME" LICENSE
+          ls -lh "dist-cli/$ARCHIVE_NAME"
+
+      - name: Check, test, build, and package native CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BIN_NAME: ${{ matrix.bin_name }}
+          ARCHIVE_NAME: ${{ matrix.archive_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          moon version --all
+          moon -C tools/cli check --target native --deny-warn
+          moon -C tools/cli test --target native
+          moon -C tools/cli build --target native --release
+          $rawBin = Get-ChildItem -Path tools/cli/_build/native/release/build -Recurse -Filter "latticelog_cli.exe" | Select-Object -First 1
+          if (-not $rawBin) {
+            throw "Built native CLI binary not found"
+          }
+          New-Item -ItemType Directory -Force -Path "dist-cli/stage" | Out-Null
+          Copy-Item $rawBin.FullName "dist-cli/stage/$env:BIN_NAME"
+          & "dist-cli/stage/$env:BIN_NAME" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item LICENSE "dist-cli/stage/LICENSE"
+          Compress-Archive -Path "dist-cli/stage/$env:BIN_NAME","dist-cli/stage/LICENSE" -DestinationPath "dist-cli/$env:ARCHIVE_NAME" -Force
+          Get-Item "dist-cli/$env:ARCHIVE_NAME"
+
+      - name: Upload CLI release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: latticelog-cli-${{ matrix.platform }}
+          path: dist-cli/${{ matrix.archive_name }}
+          if-no-files-found: error
+          retention-days: 14
+
   publish-release:
-    name: Attach universal Wasm artifacts to GitHub Release
+    name: Attach universal Wasm & 4-platform CLI assets to GitHub Release
     needs:
       - validate-version
       - build-wasm-universal
+      - build-cli-native
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -117,7 +217,14 @@ jobs:
           name: latticelog-universal-wasm
           path: release-assets
 
-      - name: Verify checksum and attach assets to GitHub Release
+      - name: Download 4-platform CLI archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: latticelog-cli-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Verify checksums and attach assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -125,6 +232,23 @@ jobs:
           IS_PRERELEASE: ${{ needs.validate-version.outputs.is_prerelease }}
         run: |
           (cd release-assets && sha256sum -c latticelog-universal.wasm.sha256)
+          (cd release-assets && sha256sum latticelog-cli-*.tar.gz latticelog-cli-*.zip > CLI_SHA256SUMS.txt)
+          SUM_COUNT=$(wc -l < release-assets/CLI_SHA256SUMS.txt)
+          if [ "$SUM_COUNT" -ne 4 ]; then
+            echo "Expected exactly 4 CLI archives in CLI_SHA256SUMS.txt, got $SUM_COUNT" >&2
+            cat release-assets/CLI_SHA256SUMS.txt >&2
+            exit 1
+          fi
+          (cd release-assets && sha256sum -c CLI_SHA256SUMS.txt)
+          ASSETS=(
+            release-assets/latticelog-universal.wasm
+            release-assets/latticelog-universal.wasm.sha256
+            release-assets/latticelog-cli-linux-x64.tar.gz
+            release-assets/latticelog-cli-linux-arm64.tar.gz
+            release-assets/latticelog-cli-darwin-arm64.tar.gz
+            release-assets/latticelog-cli-win32-x64.zip
+            release-assets/CLI_SHA256SUMS.txt
+          )
           set +e
           VIEW_OUT=$(gh release view "$TAG_NAME" --repo "$GH_REPO" 2>&1)
           VIEW_RC=$?
@@ -132,8 +256,7 @@ jobs:
           if [ "$VIEW_RC" -eq 0 ]; then
             gh release upload "$TAG_NAME" \
               --repo "$GH_REPO" \
-              release-assets/latticelog-universal.wasm \
-              release-assets/latticelog-universal.wasm.sha256 \
+              "${ASSETS[@]}" \
               --clobber
           elif printf '%s\n' "$VIEW_OUT" | grep -qi 'release not found'; then
             PRERELEASE_FLAG=""
@@ -142,8 +265,7 @@ jobs:
             fi
             gh release create "$TAG_NAME" \
               --repo "$GH_REPO" \
-              release-assets/latticelog-universal.wasm \
-              release-assets/latticelog-universal.wasm.sha256 \
+              "${ASSETS[@]}" \
               --title "$TAG_NAME" \
               --generate-notes \
               --draft \

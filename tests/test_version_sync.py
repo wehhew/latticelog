@@ -29,6 +29,7 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
         "bindings/wasm-universal/moon.mod",
         "tools/analysis_kit/moon.mod",
         "tools/ci_audit/moon.mod",
+        "tools/cli/moon.mod",
         "tools/codegen/moon.mod",
         "tools/souffle_diff/moon.mod",
     ):
@@ -36,6 +37,23 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
             root / mod_rel,
             f'name = "wehhew/mod"\nversion = "{ver}"\nimport {{\n  "wehhew/latticelog@{ver}",\n}}\n',
         )
+    _write_lf(
+        root / "tools/cli/npm/cli/package.json",
+        json.dumps(
+            {
+                "name": "@latticelog/cli",
+                "version": ver,
+                "optionalDependencies": {
+                    "@latticelog/cli-linux-x64": ver,
+                    "@latticelog/cli-linux-arm64": ver,
+                    "@latticelog/cli-darwin-arm64": ver,
+                    "@latticelog/cli-win32-x64": ver,
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+    )
     _write_lf(
         root / "bindings/js/package.json",
         json.dumps({"name": "@latticelog/core", "version": pkg_ver}, indent=2) + "\n",
@@ -78,6 +96,14 @@ class VersionSyncTests(unittest.TestCase):
             (
                 "tools/ci_audit/moon.mod",
                 lambda s: s.replace('"wehhew/latticelog@0.2.2"', '"wehhew/latticelog@0.2.0"'),
+            ),
+            (
+                "tools/cli/moon.mod",
+                lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"'),
+            ),
+            (
+                "tools/cli/npm/cli/package.json",
+                lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
             ),
             (
                 "bindings/js/bridge/moon.mod",

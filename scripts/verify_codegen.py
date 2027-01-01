@@ -335,8 +335,13 @@ def check_generated_modules(
                 f'warnings = "{STRICT_WARNINGS}"\n',
                 encoding="utf-8",
             )
+            pkg_imports = ['  "wehhew/latticelog",']
+            if "@debug." in code:
+                pkg_imports.append('  "moonbitlang/core/debug",')
+            if "@json." in code:
+                pkg_imports.append('  "moonbitlang/core/json",')
             (pkg_dir / "moon.pkg").write_text(
-                'import {\n  "wehhew/latticelog",\n}\n',
+                "import {\n" + "\n".join(pkg_imports) + "\n}\n",
                 encoding="utf-8",
             )
             (pkg_dir / "bindings.mbt").write_text(code, encoding="utf-8")
@@ -382,8 +387,137 @@ def check_generated_modules(
         return checked_names
 
 
-def verify_codegen(repo_root: Path = REPO_ROOT, *, target: str = "wasm-gc") -> list[str]:
-    """Generates MoonBit bindings for all ecosystem + torture DSLs and runs `moon check --deny-warn`."""
+def _find_tsc_bin(repo_root: Path) -> str | None:
+    tools_dir = os.environ.get("LATTICELOG_NPM_TOOLS_DIR")
+    ext = ".cmd" if os.name == "nt" else ""
+    candidates: list[Path] = []
+    if tools_dir:
+        candidates.append(Path(tools_dir) / "node_modules" / ".bin" / f"tsc{ext}")
+    candidates.append(repo_root / "bindings" / "js" / "node_modules" / ".bin" / f"tsc{ext}")
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return shutil.which("tsc")
+
+
+def check_generated_typescript_modules(
+    repo_root: Path,
+    emitted_ts: dict[str, str],
+) -> list[str]:
+    """Type-checks emitted TypeScript binding modules with `tsc --noEmit --strict`."""
+    if not emitted_ts:
+        raise ValueError("check_generated_typescript_modules requires at least one module")
+    tsc = _find_tsc_bin(repo_root)
+    if not tsc:
+        raise RuntimeError(
+            "TypeScript compiler (`tsc`) not found; install typescript or set LATTICELOG_NPM_TOOLS_DIR"
+        )
+    core_dts = repo_root / "bindings" / "js" / "dist" / "index.d.ts"
+    if not core_dts.is_file():
+        raise RuntimeError(
+            f"Missing built @latticelog/core types at {core_dts}; run `node scripts/build_npm_core.mjs` first"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="latticelog_ts_codegen_chk_") as tmp_str:
+        tmp = Path(tmp_str)
+        # Provide a local node_modules/@latticelog/core package pointing at bindings/js/dist
+        pkg_root = tmp / "node_modules" / "@latticelog" / "core"
+        pkg_root.mkdir(parents=True, exist_ok=True)
+        dist_dir = (repo_root / "bindings" / "js" / "dist").resolve()
+        shutil.copytree(dist_dir, pkg_root / "dist")
+        shutil.copy2(repo_root / "bindings" / "js" / "package.json", pkg_root / "package.json")
+
+        ts_files: list[str] = []
+        for name, code in emitted_ts.items():
+            if not _MODULE_NAME_RE.match(name):
+                raise ValueError(f"Invalid generated TypeScript module name: {name!r}")
+            fname = f"{name}.ts"
+            (tmp / fname).write_text(code, encoding="utf-8")
+            ts_files.append(fname)
+
+        tsconfig = {
+            "compilerOptions": {
+                "target": "ES2022",
+                "module": "NodeNext",
+                "moduleResolution": "NodeNext",
+                "lib": ["ES2022"],
+                "types": [],
+                "strict": True,
+                "noUnusedLocals": True,
+                "noUnusedParameters": True,
+                "noImplicitReturns": True,
+                "skipLibCheck": False,
+                "noEmit": True,
+            },
+            "include": ts_files,
+        }
+        (tmp / "tsconfig.json").write_text(json.dumps(tsconfig, indent=2) + "\n", encoding="utf-8")
+
+        res = subprocess.run(
+            [tsc, "--project", str(tmp / "tsconfig.json")],
+            cwd=tmp,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"Generated TypeScript bindings failed `tsc --noEmit --strict` "
+                f"(exit {res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+            )
+        return sorted(emitted_ts.keys())
+
+
+def _parse_emitted_blocks(
+    stdout: str,
+    begin_marker: str,
+    end_marker: str,
+    required_substr: str,
+    expected_names: list[str],
+) -> dict[str, str]:
+    emitted: dict[str, str] = {}
+    cur_name: str | None = None
+    cur_lines: list[str] = []
+    for line in re.split(r"\r\n|\n|\r", stdout):
+        if line.startswith(begin_marker) and line.endswith(">>>"):
+            if cur_name is not None:
+                raise RuntimeError(f"Unclosed codegen block `{cur_name}` before `{line}`")
+            next_name = line[len(begin_marker) : -3]
+            if next_name in emitted:
+                raise RuntimeError(f"Duplicate emitted module `{next_name}`")
+            cur_name = next_name
+            cur_lines = []
+        elif line == end_marker:
+            if cur_name is None:
+                raise RuntimeError("Unexpected end marker without matching begin marker")
+            code = "\n".join(cur_lines).strip() + "\n"
+            if required_substr not in code:
+                raise RuntimeError(
+                    f"Emitted module `{cur_name}` missing expected declaration `{required_substr}`"
+                )
+            emitted[cur_name] = code
+            cur_name = None
+            cur_lines = []
+        elif cur_name is not None:
+            cur_lines.append(line)
+
+    if cur_name is not None:
+        raise RuntimeError(f"Unclosed codegen block `{cur_name}` at EOF")
+    if set(emitted.keys()) != set(expected_names):
+        raise RuntimeError(
+            f"Emitted modules mismatch: expected {sorted(expected_names)}, got {sorted(emitted.keys())}"
+        )
+    return emitted
+
+
+def verify_codegen(
+    repo_root: Path = REPO_ROOT,
+    *,
+    target: str = "wasm-gc",
+    verify_ts: bool = False,
+) -> list[str]:
+    """Generates MoonBit (and optionally TypeScript) bindings for all ecosystem + torture DSLs and live-checks them."""
     core_ver = _read_datalog_version(repo_root)
     external_dsls = collect_ecosystem_dsls(repo_root)
     moon = _moon_bin()
@@ -427,6 +561,8 @@ def verify_codegen(repo_root: Path = REPO_ROOT, *, target: str = "wasm-gc") -> l
         # Build emitter/main.mbt emitting every DSL delimited by unique markers
         begin_marker = "<<<CODEGEN_FILE_BEGIN:"
         end_marker = "<<<CODEGEN_FILE_END>>>"
+        ts_begin_marker = "<<<TS_CODEGEN_FILE_BEGIN:"
+        ts_end_marker = "<<<TS_CODEGEN_FILE_END>>>"
         expected_names: list[str] = [
             "akit_taint",
             "akit_const_prop",
@@ -443,6 +579,15 @@ def verify_codegen(repo_root: Path = REPO_ROOT, *, target: str = "wasm-gc") -> l
             expected_names.append(name)
             cases_code.append(f'    ({json.dumps(name)}, (\n{_to_mbt_multiline(dsl)}\n    )),')
 
+        ts_emit_block = ""
+        if verify_ts:
+            ts_emit_block = (
+                "      let generated_ts = @latticelog_codegen.generate_typescript_bindings(dsl)\n"
+                f'      println("{ts_begin_marker}" + name + ">>>")\n'
+                "      println(generated_ts)\n"
+                f'      println("{ts_end_marker}")\n'
+            )
+
         main_mbt = (
             "///|\n"
             "fn main {\n"
@@ -456,7 +601,8 @@ def verify_codegen(repo_root: Path = REPO_ROOT, *, target: str = "wasm-gc") -> l
             f'      println("{begin_marker}" + name + ">>>")\n'
             "      println(generated)\n"
             f'      println("{end_marker}")\n'
-            "    } catch {\n"
+            + ts_emit_block
+            + "    } catch {\n"
             '      e => abort("codegen failed on " + name + ": " + e.format_diagnostic())\n'
             "    }\n"
             "  }\n"
@@ -480,58 +626,51 @@ def verify_codegen(repo_root: Path = REPO_ROOT, *, target: str = "wasm-gc") -> l
                 f"STDOUT:\n{emit_res.stdout}\nSTDERR:\n{emit_res.stderr}"
             )
 
-        # Parse emitted files strictly (reject nested, duplicate, or unclosed marker blocks)
-        emitted: dict[str, str] = {}
-        cur_name: str | None = None
-        cur_lines: list[str] = []
-        for line in re.split(r"\r\n|\n|\r", emit_res.stdout):
-            if line.startswith(begin_marker) and line.endswith(">>>"):
-                if cur_name is not None:
-                    raise RuntimeError(f"Unclosed codegen block `{cur_name}` before `{line}`")
-                next_name = line[len(begin_marker) : -3]
-                if next_name in emitted:
-                    raise RuntimeError(f"Duplicate emitted module `{next_name}`")
-                cur_name = next_name
-                cur_lines = []
-            elif line == end_marker:
-                if cur_name is None:
-                    raise RuntimeError("Unexpected end marker without matching begin marker")
-                code = "\n".join(cur_lines).strip() + "\n"
-                if "pub(all) struct " not in code:
-                    raise RuntimeError(f"Emitted module `{cur_name}` contains no `pub(all) struct` declarations")
-                emitted[cur_name] = code
-                cur_name = None
-                cur_lines = []
-            elif cur_name is not None:
-                cur_lines.append(line)
+        emitted = _parse_emitted_blocks(
+            emit_res.stdout,
+            begin_marker,
+            end_marker,
+            "pub(all) struct ",
+            expected_names,
+        )
+        checked = check_generated_modules(repo_root, emitted, target=target)
 
-        if cur_name is not None:
-            raise RuntimeError(f"Unclosed codegen block `{cur_name}` at EOF")
-        if set(emitted.keys()) != set(expected_names):
-            raise RuntimeError(
-                f"Emitted modules mismatch: expected {sorted(expected_names)}, got {sorted(emitted.keys())}"
+        if verify_ts:
+            emitted_ts = _parse_emitted_blocks(
+                emit_res.stdout,
+                ts_begin_marker,
+                ts_end_marker,
+                "export interface ",
+                expected_names,
             )
+            check_generated_typescript_modules(repo_root, emitted_ts)
 
-        return check_generated_modules(repo_root, emitted, target=target)
+        return checked
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify tools/codegen generated MoonBit bindings with live moon check --deny-warn."
+        description="Verify tools/codegen generated MoonBit and TypeScript bindings with live compilers."
     )
     parser.add_argument(
         "--target",
         default="wasm-gc",
         help="MoonBit target for moon check --deny-warn (default: wasm-gc).",
     )
+    parser.add_argument(
+        "--verify-ts",
+        action="store_true",
+        help="Also generate TypeScript wrappers and verify all modules with `tsc --noEmit --strict`.",
+    )
     args = parser.parse_args(argv)
     try:
-        checked = verify_codegen(REPO_ROOT, target=args.target)
+        checked = verify_codegen(REPO_ROOT, target=args.target, verify_ts=args.verify_ts)
     except Exception as exc:
         print(f"[FAIL] codegen compilation gate failed:\n{exc}", file=sys.stderr)
         return 1
+    ts_note = " + `tsc --noEmit --strict`" if args.verify_ts else ""
     print(
-        f"[PASS] tools/codegen live `moon check --deny-warn --target {args.target}` verified "
+        f"[PASS] tools/codegen live `moon check --deny-warn --target {args.target}`{ts_note} verified "
         f"{len(checked)} module(s): {', '.join(checked)}"
     )
     return 0

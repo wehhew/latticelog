@@ -202,6 +202,51 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             f"!= {index_rel} VERSION={ts_ver!r}"
         )
 
+    # 4. `@latticelog/cli` optional native launcher package version & 4-platform optionalDependencies
+    cli_pkg_path = repo_root / "tools" / "cli" / "npm" / "cli" / "package.json"
+    cli_pkg_rel = cli_pkg_path.relative_to(repo_root).as_posix()
+    if not cli_pkg_path.is_file():
+        errors.append(f"[missing] {cli_pkg_rel}")
+    else:
+        try:
+            cli_pkg = json.loads(_read_text(cli_pkg_path))
+        except json.JSONDecodeError as exc:
+            errors.append(f"[invalid-json] {cli_pkg_rel}: {exc}")
+        else:
+            if not isinstance(cli_pkg, dict):
+                errors.append(
+                    f"[invalid-json] {cli_pkg_rel}: expected JSON object, got {type(cli_pkg).__name__}"
+                )
+            else:
+                cli_ver = cli_pkg.get("version")
+                if cli_ver != expected:
+                    errors.append(
+                        f"[version-mismatch] {cli_pkg_rel}: version={cli_ver!r} (expected {expected!r})"
+                    )
+                opt = cli_pkg.get("optionalDependencies")
+                expected_cli_opts = (
+                    "@latticelog/cli-linux-x64",
+                    "@latticelog/cli-linux-arm64",
+                    "@latticelog/cli-darwin-arm64",
+                    "@latticelog/cli-win32-x64",
+                )
+                if not isinstance(opt, dict):
+                    errors.append(
+                        f"[missing-version] {cli_pkg_rel}: missing object `optionalDependencies`"
+                    )
+                else:
+                    if set(opt.keys()) != set(expected_cli_opts):
+                        errors.append(
+                            f"[platform-mismatch] {cli_pkg_rel}: optionalDependencies keys={sorted(opt.keys())} "
+                            f"(expected {sorted(expected_cli_opts)})"
+                        )
+                    for dep_name in expected_cli_opts:
+                        if opt.get(dep_name) != expected:
+                            errors.append(
+                                f"[dep-mismatch] {cli_pkg_rel}: optionalDependencies[{dep_name!r}]={opt.get(dep_name)!r} "
+                                f"(expected {expected!r})"
+                            )
+
     return expected, errors
 
 

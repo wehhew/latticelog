@@ -9,29 +9,30 @@ Covers standalone MoonBit modules under `tools/`, `playground/`, and `bindings/j
 | `tools/ci_audit/` (`audit.mbt`, `audit_test.mbt`) | Dogfooded Lattice Datalog CI auditor (JS `foreign_library` exporting `run_ci_audit`) enforcing 9 blocking + 5 advisory rules. |
 | `tools/souffle_diff/` (`eval.mbt`, `eval_test.mbt`) | Isolated JSON eval bridge (JS `foreign_library` exporting `eval_program`) for `lattice_diff.py` and `souffle_diff.py`. |
 | `tools/analysis_kit/` (`templates.mbt`, `analysis_wbtest.mbt`) | Standalone static-analysis rule templates (taint `SetUnion`, constant propagation `Flat<Int>`, bounded loop `Interval` with narrowing). |
-| `tools/codegen/` (`codegen.mbt`, `codegen_wbtest.mbt`) | Deterministic MoonBit `FromRow` struct and typed engine-wrapper generator consuming `@latticelog.validate_program_with`. |
+| `tools/codegen/` (`codegen.mbt`, `codegen_ts.mbt`, `codegen_wbtest.mbt`) | Deterministic MoonBit (`#derive(Eq, @debug.Debug)`, `FromRow`, `add_*`, `retract_key_*`, `query_*`, `explain_*`) and strict TypeScript (`ValSet`, `IntervalValue`, object-arg wrappers) generator consuming `@latticelog.validate_program_with`. |
+| `tools/cli/` (`main.mbt`, `commands.mbt`, `serve_jsonl.mbt`, `formatters.mbt`, `npm/cli/`) | Isolated zero-third-party-dep native CLI (`wehhew/latticelog_cli`: `check`, `eval` + SARIF 2.1.0, `test`, `explain` json/mermaid/tree, `gen --lang moonbit\|ts --check`, `serve-jsonl`) + optional 4-platform `@latticelog/cli` launcher. |
 | `playground/` (`bridge.mbt`, `web/`) | Standalone browser Offline SBOM Auditor & Lattice Datalog Playground (`wehhew/latticelog_playground`, Wasm-GC + JS ESM `foreign_library`, zero CDN deps). |
 | `bindings/js/` (`bridge/`, `src/`, `test/`, `templates/`) | Standalone zero-runtime-dep npm package `@latticelog/core` (`wehhew/latticelog_js_bridge` 22-export handle-table bridge + sync JS ESM, `/proof`, `/sarif` OASIS SARIF 2.1.0 exporter, tree-shakable `/wasm` & `/wasm-linear` SDK, and 4 production templates with `--sarif` CLIs). |
 | `bindings/wasm-universal/`, `wit/latticelog.wit` | Isolated zero-import (`imports: []`) linear Wasm ABI (`wehhew/latticelog_wasm_universal`, `ll_abi_version`/`ll_alloc`/`ll_free`/`ll_exec` over pinned buffers, `<= 235 KB` gz9) and draft WIT contract. |
 | `scripts/build_playground.mjs` | Builds `playground/` Wasm-GC + JS ESM release targets, minifies JS via pinned `esbuild@0.28.2`, reports raw/gzip-9 sizes, and runs `--smoke` / `--require-wasm` parity checks. |
 | `scripts/build_wasm_universal.mjs` | Checks/tests/builds `bindings/wasm-universal/` (`--target wasm --release --strip`), verifies 0 imports & `<= 235 KB` gz9, and emits gitignored `dist/latticelog-universal.wasm` + `.sha256`. |
-| `scripts/build_npm_core.mjs` | Checks/builds `bindings/js/bridge/` (JS ESM + Wasm-GC) and `bindings/wasm-universal/` (linear Wasm), bundles 7 entries via `esbuild@0.28.2` `--splitting`, emits pure `ES2022` `.d.ts` via `typescript@5.9.3`, and runs `--test`, `--templates`, and `--verify-pack` (`publint`, `attw`, isolated `tsc`, esbuild/Vite/Webpack tree-shaking). |
+| `scripts/build_npm_core.mjs`, `scripts/package_npm_cli.mjs` | Bundles `@latticelog/core` (7 entries via `esbuild@0.28.2`, pure `ES2022` `.d.ts` via `typescript@5.9.3`, `--test`/`--templates`/`--verify-pack`) and validates/stages 4-platform `@latticelog/cli` packages. |
 | `scripts/ci_self_audit.py` | Fact extractor (`FILE_LAYER_RANKS`, manifest/import/symbol/doc-link scanner with source line side-maps) driving `run_ci_audit.mjs`, Markdown summary, and zero-dep OASIS SARIF 2.1.0 (`--sarif`). |
 | `scripts/run_ci_audit.mjs` | Node ESM runner invoking compiled `tools/ci_audit` `run_ci_audit`. |
-| `scripts/check_repo_hygiene.py` | Enforces UTF-8 without BOM, Unix LF (`\n`), and zero stray artifacts (including `playground/web/dist/*`, `bindings/js/dist/*`, `bindings/wasm-universal/dist/*`, `node_modules/*`, `*.tgz`, `*.tsbuildinfo`) across tracked files. |
-| `scripts/check_version_sync.py` | Locks all MoonBit modules (including `bindings/wasm-universal/moon.mod`) & `EXPECTED_VERSION` to `datalog/moon.mod`, and enforces 3-way equality + compatible SemVer patch bound (`js_patch >= core_patch`) for `@latticelog/core`. |
+| `scripts/check_repo_hygiene.py` | Enforces UTF-8 without BOM, Unix LF (`\n`), and zero stray artifacts (including `playground/web/dist/*`, `bindings/js/dist/*`, `bindings/wasm-universal/dist/*`, `tools/cli/dist/*`, `node_modules/*`, `*.tgz`, `*.tsbuildinfo`) across tracked files. |
+| `scripts/check_version_sync.py` | Locks all MoonBit modules (including `bindings/wasm-universal/moon.mod`, `tools/cli/moon.mod`), `tools/cli/npm/cli/package.json`, & `EXPECTED_VERSION` to `datalog/moon.mod`, plus `@latticelog/core` 3-way patch lock. |
 | `scripts/check_doc_codeblocks.py` | Live-validates all Markdown `datalog`/`dl` blocks via built `@latticelog/core` `validateProgram()` (`expect-error`, `skip`). |
 | `scripts/check_pr_governance.py` | SOP v2.2 Risk Tier (`0`/`1`/`2`) classifier and PR contract docs-drift hard gate + non-blocking soft reminder. |
 | `scripts/prepare_docs_site.py` | Stages bilingual docs and `.mbti` reference pages into `_build/docs_src` for `mkdocs build --strict`. |
 | `scripts/measure_wasm_size.py` | Reproducible `--release --strip` `.wasm` raw + gzip-9 size probe with optional `--max-wasm-gc-{raw,gz}-kb` budgets. |
-| `scripts/verify_codegen.py` | Live `moon check --deny-warn --target wasm-gc` compilation gate for `tools/codegen` across all ecosystem DSLs plus a 113-keyword & intra/cross-relation collision torture suite. |
+| `scripts/verify_codegen.py` | Live `moon check --deny-warn --target wasm-gc` + optional `--verify-ts` (`tsc --noEmit --strict`) gate for `tools/codegen` across all 17 ecosystem + 113-keyword torture DSLs. |
 | `scripts/lattice_diff.py`, `scripts/souffle_diff.py`, `scripts/run_latticelog_eval.mjs` | Pure-Python heterogeneous lattice/Proof-DAG verifier, 64-bit Souffle cross-engine harness, and Node runner. |
 | `scripts/verify_mutations.py` | Clean-worktree directed semantic mutation verifier with isolated `--target-dir` and byte-exact restoration. |
-| `tests/test_playground_build.py`, `tests/test_js_binding.py` | CI contract suites for Playground (`docs-pages.yml`) and `@latticelog/core` (`bindings/js/bridge/`, 4 templates, `js-sdk` / `js-sdk-node22`). |
+| `tests/test_playground_build.py`, `tests/test_js_binding.py`, `tests/test_cli.py` | CI contract & E2E suites for Playground (`docs-pages.yml`), `@latticelog/core` (`js-sdk`/`js-sdk-node22`), and standalone `tools/cli/` (all 6 subcommands, OASIS SARIF, 4-platform release matrix). |
 | `tests/test_version_sync.py`, `tests/test_doc_codeblocks.py`, `tests/test_pr_governance.py`, `tests/test_measure_wasm_size.py`, `tests/test_verify_codegen.py` | Unit tests for version lock, doc-block directives, SOP v2.2 PR governance, Wasm-GC budget thresholds, and `tools/codegen` 113-keyword + live compiler failure detection. |
 | `editors/vscode/` | Static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`), `language-configuration.json`, `package.json`, `README.md`. |
 | `docs/`, `docs/zh/`, `mkdocs.yml` | Bilingual guides (`docs/01-getting-started.md`, `docs/02-dsl-and-lattices.md`, `docs/03-e006-and-diagnostics.md`, `docs/04-provenance-json-rowview.md`, `docs/05-cookbook.md`, `docs/06-architecture-and-budgets.md`, `docs/07-ecosystem-overview.md`, `docs/08-glossary-and-cheatsheet.md` + `docs/zh/` mirrors) and MkDocs Material config. |
-| `.githooks/pre-push`, `.github/workflows/` | Local pre-push hook and GitHub Actions workflows (`ci.yml`, `docs-pages.yml`, `verify-mutations.yml`, `cursor-agent-grok.yml`). |
+| `.githooks/pre-push`, `.github/workflows/` | Local pre-push hook and GitHub Actions workflows (`ci.yml`, `docs-pages.yml`, `release.yml`, `verify-mutations.yml`, `cursor-agent-grok.yml`). |
 
 ## 2. Core Workflows & Architecture
 
@@ -78,14 +79,14 @@ Unlisted `datalog/*.mbt` files default to rank `99` (any lower-ranked caller fai
   - `lint-and-hygiene`: `scripts/check_repo_hygiene.py`, `scripts/check_version_sync.py`, PyYAML + all `tests/test_*.py` suites.
   - `self-audit-dogfood`: builds/tests `tools/ci_audit` and runs `scripts/ci_self_audit.py`.
   - `lattice-diff` / `souffle-diff`: builds/tests `tools/souffle_diff`, runs `scripts/lattice_diff.py` and 64-bit Souffle `scripts/souffle_diff.py`.
-  - `js-sdk` / `js-sdk-node22`: Node 24 (`build_npm_core.mjs --test --require-wasm --templates --verify-pack` + `check_doc_codeblocks.py`) and Node 22 graceful JS ESM fallback.
-  - `standalone-tools-and-size`: `tools/analysis_kit` + `tools/codegen` strict checks & `wasm-gc` tests + `scripts/verify_codegen.py` live `moon check --deny-warn` compilation gate + `measure_wasm_size.py` budget gate (`<= 550 KB` raw / `<= 200 KB` gz).
+  - `js-sdk` / `js-sdk-node22`: Node 24 (`build_npm_core.mjs --test --require-wasm --templates --verify-pack` + `check_doc_codeblocks.py` + `verify_codegen.py --verify-ts`) and Node 22 graceful JS ESM fallback.
+  - `standalone-tools-and-size`: `tools/analysis_kit` + `tools/codegen` (`verify_codegen.py`) + `tools/cli` (native+wasm checks/tests + `tests/test_cli.py`) + `build_wasm_universal.mjs` (`<= 235 KB` gz9) + `measure_wasm_size.py` (`<= 200 KB` gz9).
   - `windows-js-smoke`: Windows Node 24 `build_playground.mjs --smoke --require-wasm` + `build_npm_core.mjs --test --require-wasm`.
   - `pr-governance`: PR-only (`fetch-depth: 0`) SOP v2.2 Risk Tier classifier & contract docs-drift gate (`scripts/check_pr_governance.py`).
   - `prove`: blocking Linux + Z3 formal verification (`moon -C datalog prove lattice`) over `datalog/lattice/laws.mbtp`.
 - **Other workflows**:
   - `.github/workflows/docs-pages.yml`: runs MoonBit + Node 24 + pinned `esbuild@0.28.2` (`moon -C playground check --deny-warn`, `node scripts/build_playground.mjs --smoke --require-wasm`), builds MkDocs (`mkdocs build --strict`), then copies `playground/web/` into `_build/site/playground/` before uploading the Pages artifact (PRs use `pages-pr-<number>` concurrency so PR builds never block `main` deploys).
-  - `.github/workflows/release.yml`: tag-triggered (`v*`) and `workflow_dispatch` release builder validating `datalog/moon.mod` version parity, running `node scripts/build_wasm_universal.mjs --test --max-gz-kb 235`, verifying SHA-256, and attaching `latticelog-universal.wasm` + `latticelog-universal.wasm.sha256` to GitHub Releases.
+  - `.github/workflows/release.yml`: tag-triggered (`v*`) and `workflow_dispatch` release builder validating `datalog/moon.mod` version parity, building `latticelog-universal.wasm` + `.sha256` and 4-platform native `latticelog` CLI archives (`linux-x64`, `linux-arm64`, `darwin-arm64`, `win32-x64`, `CLI_SHA256SUMS.txt`), and attaching all assets to a draft GitHub Release.
   - `verify-mutations.yml` (`workflow_dispatch` mutation report), `cursor-agent-grok.yml` + `.github/scripts/cursor_grok_runner.py` (allowlisted automation).
 
 ## 3. Hard Invariants & Subtle Pitfalls

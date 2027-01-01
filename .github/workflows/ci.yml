@@ -325,6 +325,9 @@ jobs:
       - name: Validate all Markdown datalog/dl codeblocks against built @latticelog/core
         run: python scripts/check_doc_codeblocks.py
 
+      - name: Verify tools/codegen MoonBit + strict TypeScript bindings across all 17 DSLs
+        run: python scripts/verify_codegen.py --verify-ts
+
   js-sdk-node22:
     runs-on: ubuntu-latest
     steps:
@@ -377,6 +380,20 @@ jobs:
           moon -C tools/codegen test --target wasm-gc
           python scripts/verify_codegen.py
           python -m unittest tests/test_verify_codegen.py -v
+
+      - name: Strict check, test, and E2E verify standalone latticelog CLI (native + wasm + OASIS SARIF)
+        run: |
+          SCHEMA_PATH="${RUNNER_TEMP}/sarif-schema-2.1.0.json"
+          SCHEMA_SHA256="c3b4bb2d6093897483348925aaa73af03b3e3f4bd4ca38cef26dcb4212a2682e"
+          curl -fsSL "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/a560296ca8c921f3bdb8d4a8db57ab83dae968a7/sarif-2.1/schema/sarif-schema-2.1.0.json" -o "${SCHEMA_PATH}"
+          echo "${SCHEMA_SHA256}  ${SCHEMA_PATH}" | sha256sum -c -
+          python -m pip install --quiet pyyaml "jsonschema[format]"
+          moon -C tools/cli check --target native --deny-warn
+          moon -C tools/cli check --target wasm --deny-warn
+          moon -C tools/cli test --target native
+          moon -C tools/cli test --target wasm
+          node scripts/package_npm_cli.mjs --check
+          LATTICELOG_SARIF_SCHEMA_PATH="${SCHEMA_PATH}" python -m unittest tests/test_cli.py -v
 
       - name: Strict check, test, and verify zero-import universal linear Wasm (<= 235 KB gz9)
         run: node scripts/build_wasm_universal.mjs --test --max-gz-kb 235

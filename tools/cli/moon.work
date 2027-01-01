@@ -1,0 +1,5 @@
+members = [
+  "../../datalog",
+  "../../tools/codegen",
+  ".",
+]
