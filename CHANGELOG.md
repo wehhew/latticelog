@@ -5,6 +5,36 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ---
 
+## [0.3.0] - 2027-01-01
+
+> **100% API Backward-Compatible Minor Release** — **0 breaking `.mbti` removals** (`+32` strictly additive public signatures on `wehhew/latticelog`, `0`-line `.mbti` diff on `wehhew/latticelog/lattice`), while delivering major kernel performance, security/scale hardening, formal Z3 verification, universal zero-import linear Wasm, SARIF 2.1.0, standalone CLI, and an in-process LSP + VS Code extension.
+
+### Kernel Performance, Safety, Diagnostics & Formal Proofs (`datalog/`)
+
+- **Eval hot-path unboxing & compiled builtins (`#86`, PR `#116`)**: eliminated boxed `EvalOutcome` allocations on hot paths, added zero-allocation scalar/interval `ValId` accessors, compiled built-ins into `BuiltinOp` enum dispatch, and added `TAG_INLINE_INT` fast paths (**9.88×** native / **20.49×** wasm on `BK3`).
+- **Sound optimizer pushdown & provenance-safe `DedupCut` (`#87`, PR `#120`)**: added type-aware `Filter` pushdown, unlocked all 5 `DedupCut` gates when `enable_provenance=true` (**35.2×–49.4×** on `BK2d`), and added L1 `EvalLet` alias pushdown.
+- **Provenance, storage & `SetUnion` acceleration (`#88`, PR `#124`)**: dual `SparseIntSet` Proof DAG export, node-bounded `ProofArena` Mark-and-Compact GC, `EdbStore` Knuth-R open addressing (**42.4×–103.9×** on `BK_edb_retract`), and lazy-alloc `SetUnion` (**6.87×–15.76×** on `BK6a`).
+- **Wasm binary slimming (`#89`, PR `#125`)**: eliminated 180 private tuple monomorphizations and flattened nested array/CSR cold paths (`probe_with_typed:wasm-gc` **`474.8 KB` raw / `182.4 KB` gz9** on Linux `zlib 1.3.1` after all `v0.3.0` features, well under the `200 KB` CI budget).
+- **Exact BFS cycle witnesses & contextual diagnostics (`#94`, PR `#126`)**: shortest-path BFS cycle witnesses for `E003`/`E006`, contextual `E006` / syntax hints, and removed stale `"v0.1"` strings.
+- **CPU DoS guard, `Engine::compact_values()`, & epoch overflow protection (`#96`, PR `#127`)**: additive `EngineConfig::with_max_join_steps` / `RunStats::join_steps()` covering every join, scan, ZoneMap-page, negation, and aggregate loop; fork-safe failure-atomic `Engine::compact_values()` reclaiming `ValTable` pools with deep-cloned `CompiledProgram` and `ProofArena`/`EdbStore` remapping; pre-commit epoch headroom & quiescent epoch rank-compression.
+- **O(1) point lookups & atomic batch ingest (`#97`, PR `#128`)**: added `query_key`, `query_key_row`, `contains_key`, `count_rows`, strictly atomic `add_facts`, `needs_run`, `RowView` typed/column getters (`col_name`, `col_names`, `get_set`, `get_interval`, `get_custom`), and empty-name `E004` parity.
+- **Blocking Linux `moon prove` Z3 CI (`#106`, PR `#129`)**: promoted `moon -C datalog prove lattice` to a permanent blocking `ubuntu-latest` + `z3` CI job proving **41** non-trivial SMT lemmas (`47` Z3 goals) across `MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, and `Flat[Int64]` with `0` `.mbti` diff (`Interval` SMT proofs remain deferred pending upstream `moonc-prove` `Error [4207]` fix on labeled enum constructors).
+- **`@rule("id")` annotations & multi-diagnostic validation (`#102`, PR `#130`)**: added `@rule("id")` populating `ProofNode::RuleDerivation.rule_name`, plus deterministic span-sorted `validate_program_diagnostics` returning `DiagnosticReport` and `RelDeclSpan` (`decl_spans`).
+
+### Cross-Ecosystem Distribution, Tooling & Demos (`bindings/`, `tools/`, `playground/`, `editors/`, `examples/`)
+
+- **`@latticelog/core@0.3.0` (`#90`, `#92`, `#98`, `#100`, PR `#111`, `#113`, `#131`, `#132`, `#134`)**:
+  - Strict-CSP precompiled Wasm loading, `structuredClone`-safe `DatalogError` / `DatalogValue`, `createWasmEngine` & schema caching, `queryJsonRaw`, `validateProgramWith`, and 23-opcode `validateProgramDiagnostics` across all 3 runtimes.
+  - Canonical `ShredSpec v1` cross-repo JSON schema aligned with `wehhew/latticelog-mcp`.
+  - Zero-dependency OASIS SARIF 2.1.0 exporter (`@latticelog/core/sarif`) with bounded Proof DAG `codeFlows`, plus `scripts/ci_self_audit.py --sarif` and SARIF CLI templates (`01`, `04`).
+  - Universal zero-import linear Wasm ABI (`bindings/wasm-universal/`, `@latticelog/core/wasm-linear`, `wit/latticelog.wit`, **`imports: []`**, `~224.7 KB` gz9 across all 23 opcodes) unlocking Cloudflare Workers, Safari, Node 20/22, Bun, Python, and Go.
+- **Standalone `latticelog` CLI & TypeScript codegen (`#91`, `#99`, PR `#112`, `#133`)**: zero-third-party-dep `tools/cli/` (`check`, `eval`, `test`, `explain`, `gen`, `serve-jsonl`) with 4-platform native release pipeline (`linux-x64`, `linux-arm64`, `darwin-arm64`, `win32-x64`), 113-keyword MoonBit escaping + live `moonc` CI (`verify_codegen.py`), and TypeScript binding generation.
+- **Zero-dependency In-Process LSP & VS Code Extension (`#101`, PR `#134`)**: `tools/lsp/` (`@latticelog/lsp`) + `editors/vscode/` extension & deterministic `.vsix` packaging (`188.9 KB`, 0 `node_modules`) delivering live `E001–E019` diagnostics, UTF-16 spans, schema/builtin hover, completion, go-to-definition, and token-safe quick-fixes.
+- **Playground v2 & Offline K8s YAML RBAC Web Demo (`#95`, PR `#115`, `#117`, `#119`)**: `#code=` URL sharing, Web Worker timeout/cancel isolation, standalone SVG & SARIF 2.1.0 export, OG/Twitter SEO cards, offline PWA, plus the standalone `yuxuan-fan/moonmark@0.36.3` + `wehhew/latticelog` K8s YAML RBAC auditor CLI & Carbon Graphite web workbench (`/k8s-audit/`).
+- **Static analysis kit (`#93`, PR `#114`) & Bilingual docs (`#122`, `#123`)**: fixed `SanitizedSet` label-washing in `tools/analysis_kit`, expanded constant-prop/interval IR, added bilingual Glossary & Cheat Sheet (`docs/08`), and isolated `fork()` What-If cookbook recipes.
+
+---
+
 ## [@latticelog/core 0.2.3] - 2026-12-26
 
 > **Standalone JS/TS SDK Patch Release** — wraps unchanged MoonBit kernel **`wehhew/latticelog@0.2.2`** (**0 edits to `datalog/`**, **0-byte `.mbti` diff**).

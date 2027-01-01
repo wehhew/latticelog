@@ -5,7 +5,7 @@
 这是一个完全零 Python、独立隔离的 MoonBit 1.0 组合示例，将两颗纯 MoonBit 库编译为**单个 ~502 KB raw / ~195 KB gzip-9 的 Wasm-GC 二进制**（同时支持压缩 JS ESM），既可在 Node.js 命令行运行，也可在浏览器 **100% 离线在线体验：[`https://wehhew.github.io/latticelog/k8s-audit/?lang=zh`](https://wehhew.github.io/latticelog/k8s-audit/?lang=zh)**：
 
 - **[`yuxuan-fan/moonmark`](https://github.com/yuxuan-fan/moonmark)（`@0.36.3`，`src/config`）**：通过 `yaml_parse_all` + `yaml_to_json` 直接解析多文档 Kubernetes YAML 1.2 清单。
-- **[`wehhew/latticelog`](https://github.com/wehhew/latticelog)（`@0.2.2`）**：通过 `ShredSpec` + `ShredExpr::Coalesce` 自动抽取 RBAC 事实表，结合 `--namespace` 解析省略了 `metadata.namespace` 的 `Role` / `RoleBinding` 命名空间，运行声明式 Lattice Datalog 权限提权规则（`HighRiskBinding` 与 `Max<Int>` 风险格 `SubjectMaxRisk`），产出完整 `explain()` 因果证明图，并在隔离的 `Engine::fork()` 副本中执行 ServiceAccount 豁免 What-If 推演。
+- **[`wehhew/latticelog`](https://github.com/wehhew/latticelog)（`@0.3.0`）**：通过 `ShredSpec` + `ShredExpr::Coalesce` 自动抽取 RBAC 事实表，结合 `--namespace` 解析省略了 `metadata.namespace` 的 `Role` / `RoleBinding` 命名空间，运行声明式 Lattice Datalog 权限提权规则（`HighRiskBinding` 与 `Max<Int>` 风险格 `SubjectMaxRisk`），产出完整 `explain()` 因果证明图，并在隔离的 `Engine::fork()` 副本中执行 ServiceAccount 豁免 What-If 推演。
 
 > **架构隔离说明**：本示例拥有独立的 `moon.work` 与 `moon.mod`，游离于根工作区之外，核心内核 `datalog/`（`wehhew/latticelog`）继续严格保持**零外部依赖**。
 

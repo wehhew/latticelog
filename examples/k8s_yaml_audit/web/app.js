@@ -964,7 +964,7 @@ function bindEvents() {
     const sarif = buildK8sSarifReport({
       auditData: state.auditData,
       sourceName: state.sourceName,
-      engineVersion: state.rt?.version || '0.2.2',
+      engineVersion: state.rt?.version || '0.3.0',
     });
     triggerDownload(
       `${state.sourceName.replace(/\.ya?ml$/i, '')}.sarif.json`,

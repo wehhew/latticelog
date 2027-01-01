@@ -654,3 +654,28 @@ test("proofDagToCodeFlows handles 15,000-node chains, malformed/unknown nodes, a
   assert.equal(mixedCfs[0].properties?.truncatedFlows, true);
 });
 
+test("buildSarifReport preserves SarifLogicalLocation decoratedName (combined and standalone)", () => {
+  const report = buildSarifReport({
+    findings: [
+      {
+        ruleId: "LL-DECORATED",
+        message: "Logical location decoratedName regression",
+        location: {
+          uri: "src/mod.ts",
+          startLine: 10,
+          logicalLocations: [
+            { name: "check", decoratedName: "_Z5checkv", kind: "function" },
+            { decoratedName: "_Z9onlyDecoEv", kind: "function" },
+          ],
+        },
+      },
+    ],
+  });
+  assertValidSarif210(report, "logical-decorated-name");
+  const logicals = report.runs[0].results[0].locations[0].logicalLocations;
+  assert.deepEqual(logicals, [
+    { name: "check", decoratedName: "_Z5checkv", kind: "function" },
+    { decoratedName: "_Z9onlyDecoEv", kind: "function" },
+  ]);
+});
+

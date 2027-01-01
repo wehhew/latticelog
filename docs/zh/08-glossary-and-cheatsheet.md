@@ -87,7 +87,7 @@ Reach(u; union(s, set[w])) :- Reach(u; s), Link(v, w, _), v in s.
 
 ## 4. 公开 API 速查
 
-冻结签名见 `datalog/pkg.generated.mbti` 与 `datalog/lattice/pkg.generated.mbti`（中文包总览见 [`datalog-reference.md`](datalog-reference.md)）。当前包版本字符串：`@latticelog.version()` 返回 `"0.2.2"`。
+冻结签名见 `datalog/pkg.generated.mbti` 与 `datalog/lattice/pkg.generated.mbti`（中文包总览见 [`datalog-reference.md`](datalog-reference.md)）。当前包版本字符串：`@latticelog.version()` 返回 `"0.3.0"`。
 
 | 任务 | 调用 |
 | :--- | :--- |

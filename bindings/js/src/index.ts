@@ -19,7 +19,7 @@ const jsBridge = createBridgeAdapter(rawJsBridge, "js");
 registerDefaultBridge(jsBridge);
 
 /** `@latticelog/core` npm package version string (may advance patch releases independently of `version()`). */
-export const VERSION: string = "0.2.4";
+export const VERSION: string = "0.3.0";
 
 /** Returns the underlying `wehhew/latticelog` MoonBit core engine version string. */
 export function version(): string {

@@ -84,6 +84,7 @@ export interface SarifPhysicalLocation {
 export interface SarifLogicalLocation {
   readonly name?: string;
   readonly fullyQualifiedName?: string;
+  readonly decoratedName?: string;
   readonly kind?: string;
 }
 
@@ -588,13 +589,13 @@ function buildSarifLocation(
       const hasFqn =
         typeof l.fullyQualifiedName === "string" &&
         l.fullyQualifiedName.length > 0;
-      if (!hasName && !hasFqn) continue;
+      const hasDecorated =
+        typeof l.decoratedName === "string" && l.decoratedName.length > 0;
+      if (!hasName && !hasFqn && !hasDecorated) continue;
       const norm: SarifLogicalLocation = {
         ...(hasName ? { name: l.name } : {}),
         ...(hasFqn ? { fullyQualifiedName: l.fullyQualifiedName } : {}),
-        ...(typeof l.decoratedName === "string" && l.decoratedName.length > 0
-          ? { decoratedName: l.decoratedName }
-          : {}),
+        ...(hasDecorated ? { decoratedName: l.decoratedName } : {}),
         ...(typeof l.kind === "string" && l.kind.length > 0
           ? { kind: l.kind }
           : {}),

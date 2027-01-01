@@ -1,13 +1,13 @@
 name = "wehhew/latticelog_k8s_yaml_audit"
 
-version = "0.2.2"
+version = "0.3.0"
 
 license = "Apache-2.0"
 
 description = "Standalone pure-MoonBit offline Kubernetes YAML RBAC auditor combining yuxuan-fan/moonmark YAML 1.2 parsing with wehhew/latticelog Lattice Datalog."
 
 import {
-  "wehhew/latticelog@0.2.2",
+  "wehhew/latticelog@0.3.0",
   "yuxuan-fan/moonmark@0.36.3",
 }
 

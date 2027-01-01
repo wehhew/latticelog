@@ -23,10 +23,20 @@ def _write_lf(path: Path, content: str) -> None:
 def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = None) -> None:
     pkg_ver = ver if js_ver is None else js_ver
     _write_lf(root / "datalog" / "moon.mod", f'name = "wehhew/latticelog"\nversion = "{ver}"\n')
+    _write_lf(
+        root / "datalog" / "lib.mbt",
+        f'pub fn version() -> String {{\n  "{ver}"\n}}\n',
+    )
+    _write_lf(
+        root / "wit" / "latticelog.wit",
+        f"package wehhew:latticelog@{ver};\n",
+    )
     for mod_rel in (
+        "test/moon.mod",
         "playground/moon.mod",
         "bindings/js/bridge/moon.mod",
         "bindings/wasm-universal/moon.mod",
+        "examples/k8s_yaml_audit/moon.mod",
         "tools/analysis_kit/moon.mod",
         "tools/ci_audit/moon.mod",
         "tools/cli/moon.mod",
@@ -83,8 +93,13 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
 
 class VersionSyncTests(unittest.TestCase):
     def test_real_repo_passes(self) -> None:
+        live_mod = (REPO_ROOT / "datalog" / "moon.mod").read_text(encoding="utf-8")
+        live_ver = check_version_sync._extract_single(check_version_sync._MOD_VERSION_RE, live_mod)
+        self.assertIsNotNone(live_ver, "failed to extract live version from datalog/moon.mod")
+        assert live_ver is not None
+        self.assertIsNotNone(check_version_sync._parse_strict_semver(live_ver))
         expected, errors = check_version_sync.check_version_sync(REPO_ROOT)
-        self.assertEqual(expected, "0.2.2")
+        self.assertEqual(expected, live_ver)
         self.assertEqual(errors, [])
         self.assertEqual(check_version_sync.main(["--repo-root", str(REPO_ROOT)]), 0)
 
@@ -101,6 +116,13 @@ class VersionSyncTests(unittest.TestCase):
 
     def test_tampering_each_target_triggers_nonzero_and_exact_path(self) -> None:
         tamper_cases = [
+            ("datalog/lib.mbt", lambda s: s.replace('"0.2.2"', '"0.2.1"')),
+            ("wit/latticelog.wit", lambda s: s.replace("@0.2.2;", "@0.2.1;")),
+            ("test/moon.mod", lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"')),
+            (
+                "examples/k8s_yaml_audit/moon.mod",
+                lambda s: s.replace('"wehhew/latticelog@0.2.2"', '"wehhew/latticelog@0.2.1"'),
+            ),
             ("playground/moon.mod", lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"')),
             (
                 "tools/ci_audit/moon.mod",

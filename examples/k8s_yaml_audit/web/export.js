@@ -185,7 +185,7 @@ export function formatK8sSubject(kind, ns, name, bindingKind) {
 export function buildK8sSarifReport({
   auditData = null,
   sourceName = 'manifest.yaml',
-  engineVersion = '0.2.2',
+  engineVersion = '0.3.0',
 } = {}) {
   const rules = [];
   const ruleIndexById = new Map();
@@ -254,7 +254,7 @@ export function buildK8sSarifReport({
             name: 'latticelog-k8s-audit',
             fullName: 'latticelog × moonmark Offline Kubernetes YAML RBAC Auditor',
             informationUri: 'https://wehhew.github.io/latticelog/k8s-audit/',
-            semanticVersion: String(engineVersion || '0.2.2'),
+            semanticVersion: String(engineVersion || '0.3.0'),
             rules,
           },
         },

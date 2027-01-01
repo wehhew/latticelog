@@ -23,6 +23,14 @@ _STRICT_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9
 _MOD_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
 _DATALOG_DEP_RE = re.compile(r'"wehhew/latticelog@([^"]+)"')
 _INTERNAL_DEP_RE = re.compile(r'"(wehhew/latticelog(?:_[a-z0-9_]+)?)@([^"]+)"')
+_LIB_VERSION_RE = re.compile(
+    r'pub\s+fn\s+version\s*\(\s*\)\s*->\s*String\s*\{\s*"([^"]+)"\s*\}',
+    re.DOTALL,
+)
+_WIT_PACKAGE_RE = re.compile(
+    r'^\s*package\s+wehhew:latticelog@([^;\s]+)\s*;',
+    re.MULTILINE,
+)
 _TS_VERSION_RE = re.compile(
     r'^export\s+const\s+VERSION(?:\s*:\s*string)?\s*=\s*["\']([^"\']+)["\']',
     re.MULTILINE,
@@ -74,11 +82,23 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             "(must be canonical SemVer MAJOR.MINOR.PATCH with ASCII digits and no leading zeros)"
         ]
 
-    # 1. Standalone MoonBit modules (module version + all wehhew/latticelog*@<ver> dependencies)
+    # 1. Core runtime `version()` + standalone MoonBit modules (module version + wehhew/latticelog*@<ver>)
+    lib_mbt = repo_root / "datalog" / "lib.mbt"
+    if not lib_mbt.is_file():
+        errors.append("[missing] datalog/lib.mbt")
+    else:
+        lib_ver = _extract_single(_LIB_VERSION_RE, _read_text(lib_mbt))
+        if lib_ver != expected:
+            errors.append(
+                f"[version-mismatch] datalog/lib.mbt: version()={lib_ver!r} (expected {expected!r})"
+            )
+
     moon_modules: list[Path] = [
+        repo_root / "test" / "moon.mod",
         repo_root / "playground" / "moon.mod",
         repo_root / "bindings" / "js" / "bridge" / "moon.mod",
         repo_root / "bindings" / "wasm-universal" / "moon.mod",
+        repo_root / "examples" / "k8s_yaml_audit" / "moon.mod",
     ]
     tools_dir = repo_root / "tools"
     if tools_dir.is_dir():
@@ -275,6 +295,17 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
         if manifest_ver != expected:
             errors.append(
                 f"[version-mismatch] {rel_pkg}: version={manifest_ver!r} (expected {expected!r})"
+            )
+
+    # 6. Wasm Component Model WIT package declaration locked to core `datalog/moon.mod`
+    wit_path = repo_root / "wit" / "latticelog.wit"
+    if not wit_path.is_file():
+        errors.append("[missing] wit/latticelog.wit")
+    else:
+        wit_ver = _extract_single(_WIT_PACKAGE_RE, _read_text(wit_path))
+        if wit_ver != expected:
+            errors.append(
+                f"[version-mismatch] wit/latticelog.wit: package wehhew:latticelog@{wit_ver or '<missing>'} (expected {expected!r})"
             )
 
     return expected, errors
