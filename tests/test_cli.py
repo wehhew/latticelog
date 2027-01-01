@@ -127,7 +127,7 @@ class StandaloneCliContractTests(unittest.TestCase):
         self.assertIn("$PSNativeCommandUseErrorActionPreference = $true", wf_text)
         self.assertIn("Ensure unzip is available on PATH", wf_text)
         self.assertIn("codesign --force --sign -", wf_text)
-        self.assertIn("LC_ALL=C sha256sum", wf_text)
+        self.assertIn("export LC_ALL=C && sha256sum", wf_text)
 
         # Optional @latticelog/cli npm launcher package metadata must also match 4 platforms only
         npm_pkg_path = CLI_DIR / "npm" / "cli" / "package.json"

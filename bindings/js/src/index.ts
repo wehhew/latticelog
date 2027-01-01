@@ -4,11 +4,16 @@ import {
   DatalogError,
   Engine,
   registerDefaultBridge,
+  validateProgramDiagnosticsWithBridge,
   validateProgramWithBridge,
   validateProgramWithOptionsBridge,
   versionWithBridge,
 } from "./engine.js";
-import type { PlanSummary, ValidateProgramOptions } from "./types.js";
+import type {
+  DiagnosticReport,
+  PlanSummary,
+  ValidateProgramOptions,
+} from "./types.js";
 
 const jsBridge = createBridgeAdapter(rawJsBridge, "js");
 registerDefaultBridge(jsBridge);
@@ -35,6 +40,17 @@ export function validateProgramWith(
   options?: ValidateProgramOptions,
 ): PlanSummary {
   return validateProgramWithOptionsBridge(jsBridge, src, options);
+}
+
+/**
+ * Statically validates a Lattice Datalog program and collects deterministic
+ * multi-diagnostics, optional `plan`, and relation declaration spans (`decl_spans`).
+ */
+export function validateProgramDiagnostics(
+  src: string,
+  options?: ValidateProgramOptions,
+): DiagnosticReport {
+  return validateProgramDiagnosticsWithBridge(jsBridge, src, options);
 }
 
 export { DatalogError, Engine };
@@ -66,6 +82,8 @@ export { shredExpr, shredRule, shredSpec, shredStep } from "./shred.js";
 export type {
   ColType,
   CustomFnSpec,
+  DiagnosticItem,
+  DiagnosticReport,
   EngineConfig,
   ErrorKind,
   ErrorKindName,
@@ -80,6 +98,7 @@ export type {
   ProofHead,
   ProofNode,
   QueryOptions,
+  RelDeclSpan,
   RelSchema,
   RunStats,
   ShredExpr,

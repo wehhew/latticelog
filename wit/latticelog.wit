@@ -17,6 +17,9 @@ interface engine {
   /// Statically validates a `.dl` program with declared custom lattices and custom functions.
   validate-program-with: func(src: string, options-json: string) -> string;
 
+  /// Statically validates a `.dl` program and returns multi-diagnostics, optional `plan`, and `decl_spans`.
+  validate-program-diagnostics: func(src: string, options-json: string) -> string;
+
   /// Handle-backed Lattice Datalog evaluation engine instance.
   resource instance {
     /// Constructs an engine from an optional JSON `EngineConfig` string.

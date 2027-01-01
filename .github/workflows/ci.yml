@@ -328,6 +328,9 @@ jobs:
       - name: Verify tools/codegen MoonBit + strict TypeScript bindings across all 17 DSLs
         run: python scripts/verify_codegen.py --verify-ts
 
+      - name: Build zero-dep in-process LSP & VS Code .vsix and run JSON-RPC E2E smoke tests
+        run: node scripts/build_vscode_vsix.mjs --test
+
   js-sdk-node22:
     runs-on: ubuntu-latest
     steps:

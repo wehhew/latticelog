@@ -56,6 +56,14 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
         + "\n",
     )
     _write_lf(
+        root / "tools/lsp/package.json",
+        json.dumps({"name": "@latticelog/lsp", "version": ver}, indent=2) + "\n",
+    )
+    _write_lf(
+        root / "editors/vscode/package.json",
+        json.dumps({"name": "latticelog-vscode", "version": ver}, indent=2) + "\n",
+    )
+    _write_lf(
         root / "bindings/js/package.json",
         json.dumps({"name": "@latticelog/core", "version": pkg_ver}, indent=2) + "\n",
     )
@@ -110,6 +118,14 @@ class VersionSyncTests(unittest.TestCase):
             ),
             (
                 "tools/cli/npm/cli/package.json",
+                lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
+            ),
+            (
+                "tools/lsp/package.json",
+                lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
+            ),
+            (
+                "editors/vscode/package.json",
                 lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
             ),
             (

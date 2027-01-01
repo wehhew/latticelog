@@ -255,6 +255,28 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
                                 f"(expected {expected!r})"
                             )
 
+    # 5. Standalone LSP & VS Code extension manifests locked to core `datalog/moon.mod`
+    for rel_pkg in ("tools/lsp/package.json", "editors/vscode/package.json"):
+        pkg_path = repo_root / rel_pkg
+        if not pkg_path.is_file():
+            errors.append(f"[missing] {rel_pkg}")
+            continue
+        try:
+            pkg_obj = json.loads(_read_text(pkg_path))
+        except json.JSONDecodeError as exc:
+            errors.append(f"[invalid-json] {rel_pkg}: {exc}")
+            continue
+        if not isinstance(pkg_obj, dict):
+            errors.append(
+                f"[invalid-json] {rel_pkg}: expected JSON object, got {type(pkg_obj).__name__}"
+            )
+            continue
+        manifest_ver = pkg_obj.get("version")
+        if manifest_ver != expected:
+            errors.append(
+                f"[version-mismatch] {rel_pkg}: version={manifest_ver!r} (expected {expected!r})"
+            )
+
     return expected, errors
 
 

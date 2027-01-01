@@ -6,7 +6,7 @@
 ///   by its linear data pointer (offset 0 in MoonBit's `--target wasm` heap layout),
 ///   and returns that pointer.
 /// - `ll_exec(op, handle, ptr, len)` validates `(ptr, len)` against `pinned_in`,
-///   dispatches one of the 22 bridge operations, encodes the UTF-8 response into a
+///   dispatches one of the 23 bridge operations, encodes the UTF-8 response into a
 ///   pinned `Bytes` buffer stored in `pinned_out`, and returns packed
 ///   `(out_ptr << 32) | out_len` as an unsigned 64-bit integer (`Int64`).
 /// - `ll_free(ptr, len)` unpins `ptr` from `pinned_in` / `pinned_out`, allowing
@@ -91,6 +91,9 @@ const OP_ENGINE_EXPLAIN_PLAN : Int = 20
 
 ///|
 const OP_ENGINE_IS_ABORTED : Int = 21
+
+///|
+const OP_VALIDATE_PROGRAM_DIAGNOSTICS : Int = 22
 
 ///|
 #borrow(b)
@@ -600,6 +603,12 @@ fn dispatch_op(
       reader.expect_eof()
       op_engine_is_aborted(handle)
     }
+    OP_VALIDATE_PROGRAM_DIAGNOSTICS => {
+      let src = reader.read_str()
+      let options_json = reader.read_str()
+      reader.expect_eof()
+      op_validate_program_diagnostics(src, options_json)
+    }
     _ =>
       raise @latticelog.DatalogError::make(
         DecodeError,
@@ -609,7 +618,7 @@ fn dispatch_op(
 }
 
 ///|
-/// Dispatches one of the 22 universal linear Wasm bridge operations.
+/// Dispatches one of the 23 universal linear Wasm bridge operations.
 ///
 /// Reads `len` bytes from the pinned input buffer at `ptr` (or accepts
 /// `ptr == 0 && len == 0` for 0-argument operations), executes the operation,

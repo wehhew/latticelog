@@ -2049,5 +2049,56 @@ test("issue #90 adversarial: map(reviveDatalogValue) >128, cross-realm, invalid/
   assert.equal(parsed.recoveredOk, true, "createWasmEngine() must recover after transient failure");
 });
 
+test("issue #101/#102: validateProgramDiagnostics() returns multi-diagnostics, plan, and decl_spans (dual-backend)", () => {
+  const outputs = [];
+  for (const b of BACKENDS) {
+    const validateDiags = b.label === "js-esm"
+      ? core.validateProgramDiagnostics
+      : sharedWasmRuntime.validateProgramDiagnostics;
+    assert.equal(typeof validateDiags, "function", `[${b.label}] validateProgramDiagnostics must be exported`);
 
+    const validDsl = `
+      rel Edge(src: Str, dst: Str).
+      lat Dist(node: Str; d: Min<Int>).
+      @rule("base")
+      Dist(x; 0) :- Edge(x, _).
+    `;
+    const okRep = validateDiags(validDsl);
+    assert.equal(okRep.diagnostics.length, 0);
+    assert.ok(okRep.plan);
+    assert.equal(okRep.plan.rule_count, 1);
+    assert.equal(okRep.decl_spans.length, 2);
+    assert.equal(okRep.decl_spans[0].name, "Edge");
+    assert.equal(okRep.decl_spans[0].is_lattice, false);
+    assert.equal(okRep.decl_spans[1].name, "Dist");
+    assert.equal(okRep.decl_spans[1].is_lattice, true);
+    assert.equal(
+      validDsl.slice(okRep.decl_spans[1].name_span.offset, okRep.decl_spans[1].name_span.offset + okRep.decl_spans[1].name_span.length),
+      "Dist",
+    );
 
+    const multiErrDsl = `
+      rel A(x: Str).
+      rel B(x: Int).
+      B(x) :- A(x).
+      C(x) :- A(x).
+    `;
+    const errRep = validateDiags(multiErrDsl);
+    assert.equal(errRep.plan, undefined);
+    assert.ok(errRep.diagnostics.length >= 2);
+    assert.equal(errRep.decl_spans.length, 2);
+
+    const customRep = validateDiags(
+      `lat Cust(k: Str; v: MyLat). rel Out(k: Str, y: Any). Out(k, y) :- Cust(k; v), let y = my_fn(v).`,
+      { customLattices: ["MyLat"], customFns: [{ name: "my_fn", arity: 1, isMonotone: true }] },
+    );
+    assert.equal(customRep.diagnostics.length, 0);
+    assert.ok(customRep.plan);
+
+    outputs.push(JSON.stringify({ okRep, errRep, customRep }));
+  }
+
+  if (outputs.length > 1) {
+    assert.equal(outputs[1], outputs[0], "JS ESM vs Wasm-GC validateProgramDiagnostics parity diff!");
+  }
+});

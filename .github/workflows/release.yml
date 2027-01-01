@@ -227,12 +227,55 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  build-vscode-vsix:
+    name: Build zero-dep LSP & VS Code / Open VSX .vsix
+    needs: validate-version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit toolchain
+        uses: hustcer/setup-moonbit@v1
+
+      - name: Install pinned esbuild & typescript outside repo
+        run: |
+          TOOLS_DIR="${RUNNER_TEMP}/latticelog-js-tools"
+          mkdir -p "${TOOLS_DIR}"
+          npm --prefix "${TOOLS_DIR}" install --no-audit --no-fund --no-save \
+            esbuild@0.28.2 typescript@5.9.3
+          echo "LATTICELOG_NPM_TOOLS_DIR=${TOOLS_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Build @latticelog/core, bundle LSP + VS Code extension, package .vsix & run E2E tests
+        run: |
+          python3 scripts/check_version_sync.py
+          node scripts/build_npm_core.mjs
+          node scripts/build_vscode_vsix.mjs --test
+          (cd editors/vscode/dist && sha256sum -c latticelog-vscode-*.vsix.sha256)
+          ls -lh editors/vscode/dist/latticelog-vscode-*.vsix editors/vscode/dist/latticelog-vscode-*.vsix.sha256
+
+      - name: Upload VS Code .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: latticelog-vscode-vsix
+          path: |
+            editors/vscode/dist/latticelog-vscode-*.vsix
+            editors/vscode/dist/latticelog-vscode-*.vsix.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   publish-release:
-    name: Attach universal Wasm & 4-platform CLI assets to GitHub Release
+    name: Attach universal Wasm, 4-platform CLI & VS Code .vsix assets to GitHub Release
     needs:
       - validate-version
       - build-wasm-universal
       - build-cli-native
+      - build-vscode-vsix
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -251,6 +294,12 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - name: Download VS Code .vsix artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: latticelog-vscode-vsix
+          path: release-assets
+
       - name: Verify checksums and attach assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -259,7 +308,8 @@ jobs:
           IS_PRERELEASE: ${{ needs.validate-version.outputs.is_prerelease }}
         run: |
           (cd release-assets && sha256sum -c latticelog-universal.wasm.sha256)
-          (cd release-assets && LC_ALL=C sha256sum latticelog-cli-*.tar.gz latticelog-cli-*.zip > CLI_SHA256SUMS.txt)
+          (cd release-assets && sha256sum -c latticelog-vscode-*.vsix.sha256)
+          (cd release-assets && export LC_ALL=C && sha256sum latticelog-cli-*.tar.gz latticelog-cli-*.zip > CLI_SHA256SUMS.txt)
           SUM_COUNT=$(wc -l < release-assets/CLI_SHA256SUMS.txt)
           if [ "$SUM_COUNT" -ne 4 ]; then
             echo "Expected exactly 4 CLI archives in CLI_SHA256SUMS.txt, got $SUM_COUNT" >&2
@@ -267,6 +317,13 @@ jobs:
             exit 1
           fi
           (cd release-assets && sha256sum -c CLI_SHA256SUMS.txt)
+          VSIX_FILES=(release-assets/latticelog-vscode-*.vsix)
+          VSIX_SUMS=(release-assets/latticelog-vscode-*.vsix.sha256)
+          if [ "${#VSIX_FILES[@]}" -ne 1 ] || [ ! -f "${VSIX_FILES[0]}" ] || [ "${#VSIX_SUMS[@]}" -ne 1 ] || [ ! -f "${VSIX_SUMS[0]}" ]; then
+            echo "Expected exactly 1 .vsix and 1 .vsix.sha256 artifact" >&2
+            ls -la release-assets >&2
+            exit 1
+          fi
           ASSETS=(
             release-assets/latticelog-universal.wasm
             release-assets/latticelog-universal.wasm.sha256
@@ -275,6 +332,8 @@ jobs:
             release-assets/latticelog-cli-darwin-arm64.tar.gz
             release-assets/latticelog-cli-win32-x64.zip
             release-assets/CLI_SHA256SUMS.txt
+            "${VSIX_FILES[0]}"
+            "${VSIX_SUMS[0]}"
           )
           set +e
           VIEW_OUT=$(gh release view "$TAG_NAME" --repo "$GH_REPO" 2>&1)
@@ -302,3 +361,56 @@ jobs:
             printf '%s\n' "$VIEW_OUT" >&2
             exit 1
           fi
+
+  publish-vscode-marketplace:
+    name: Publish .vsix to VS Code Marketplace & Open VSX (tag-only, secret-gated)
+    needs:
+      - validate-version
+      - build-vscode-vsix
+      - publish-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate-version.outputs.is_prerelease != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download VS Code .vsix artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: latticelog-vscode-vsix
+          path: vsix-assets
+
+      - name: Verify single .vsix artifact and SHA-256 checksum
+        run: |
+          VSIX_FILES=(vsix-assets/latticelog-vscode-*.vsix)
+          VSIX_SUMS=(vsix-assets/latticelog-vscode-*.vsix.sha256)
+          if [ "${#VSIX_FILES[@]}" -ne 1 ] || [ ! -f "${VSIX_FILES[0]}" ] || [ "${#VSIX_SUMS[@]}" -ne 1 ] || [ ! -f "${VSIX_SUMS[0]}" ]; then
+            echo "Expected exactly 1 .vsix and 1 .vsix.sha256 artifact" >&2
+            ls -la vsix-assets >&2
+            exit 1
+          fi
+          (cd vsix-assets && sha256sum -c latticelog-vscode-*.vsix.sha256)
+
+      - name: Publish to VS Code Marketplace (if VSCE_PAT is configured)
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "${VSCE_PAT:-}" ]; then
+            echo "VSCE_PAT not configured; skipping VS Code Marketplace publish."
+            exit 0
+          fi
+          VSIX_FILES=(vsix-assets/latticelog-vscode-*.vsix)
+          npx --yes @vscode/vsce@3.5.0 publish --packagePath "${VSIX_FILES[0]}"
+
+      - name: Publish to Open VSX Registry (if OVSX_PAT is configured)
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "OVSX_PAT not configured; skipping Open VSX publish."
+            exit 0
+          fi
+          VSIX_FILES=(vsix-assets/latticelog-vscode-*.vsix)
+          npx --yes ovsx@0.10.10 publish "${VSIX_FILES[0]}"

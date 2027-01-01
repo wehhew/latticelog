@@ -125,6 +125,23 @@ test "linear Wasm ABI lifecycle, framing validation, and pinned map cleanup" {
 
   assert_true(exec_bytes(OP_ENGINE_DISPOSE, h, []).contains("\"ok\":true"))
 
+  // OP_VALIDATE_PROGRAM_DIAGNOSTICS returns plan + decl_spans on valid DSL and multi-diagnostics on errors
+  let diag_ok_args : Array[Byte] = []
+  write_str_arg(diag_ok_args, "rel A(x: Str). rel B(x: Str). B(x) :- A(x).")
+  write_str_arg(diag_ok_args, "")
+  let diag_ok_resp = exec_bytes(OP_VALIDATE_PROGRAM_DIAGNOSTICS, 0, diag_ok_args)
+  assert_true(diag_ok_resp.contains("\"ok\":true"))
+  assert_true(diag_ok_resp.contains("\"decl_spans\""))
+  assert_true(diag_ok_resp.contains("\"diagnostics\":[]"))
+
+  let diag_err_args : Array[Byte] = []
+  write_str_arg(diag_err_args, "rel A(x: Str). rel B(x: Int). B(x) :- A(x). C(x) :- A(x).")
+  write_str_arg(diag_err_args, "")
+  let diag_err_resp = exec_bytes(OP_VALIDATE_PROGRAM_DIAGNOSTICS, 0, diag_err_args)
+  assert_true(diag_err_resp.contains("\"ok\":true"))
+  assert_true(diag_err_resp.contains("\"E004\""))
+  assert_true(diag_err_resp.contains("\"E005\""))
+
   // Invalid op / unpinned pointer / truncated frame all fail closed with E015
   assert_true(exec_bytes(999, 0, []).contains("\"code\":\"E015\""))
   let bad_packed = ll_exec(OP_VALIDATE_PROGRAM, 0, 999_999, 4)

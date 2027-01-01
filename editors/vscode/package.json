@@ -1,7 +1,7 @@
 {
   "name": "latticelog-vscode",
   "displayName": "LatticeLog (Lattice Datalog)",
-  "description": "Zero-dependency TextMate syntax highlighting for wehhew/latticelog (.llog, .latticelog, .dl) Lattice Datalog programs.",
+  "description": "Zero-dependency in-process LSP (live E001–E019 diagnostics, hover, completion, go-to-definition, quick-fixes) and TextMate syntax highlighting for wehhew/latticelog (.llog, .latticelog, .dl).",
   "version": "0.2.2",
   "publisher": "wehhew",
   "license": "Apache-2.0",
@@ -13,15 +13,21 @@
     "vscode": "^1.80.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Linters"
   ],
   "keywords": [
     "datalog",
     "lattice",
     "latticelog",
-    "moonbit",
+    "lsp",
     "static-analysis"
   ],
+  "activationEvents": [
+    "onLanguage:latticelog"
+  ],
+  "main": "./dist/extension.cjs",
+  "dependencies": {},
   "contributes": {
     "languages": [
       {
@@ -44,6 +50,16 @@
         "scopeName": "source.latticelog",
         "path": "./syntaxes/latticelog.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "LatticeLog",
+      "properties": {
+        "latticelog.lsp.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the built-in zero-dependency LatticeLog in-process language server (live E001–E019 diagnostics, hover schemas, completion, go-to-definition, and quick-fixes)."
+        }
+      }
+    }
   }
 }

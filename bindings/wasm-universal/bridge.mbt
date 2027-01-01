@@ -1,5 +1,5 @@
 ///|
-/// Internal 22-operation handle-table bridge backing the universal linear Wasm ABI
+/// Internal 23-operation handle-table bridge backing the universal linear Wasm ABI
 /// (`wehhew/latticelog_wasm_universal`), matching `wehhew/latticelog_js_bridge` byte-for-byte.
 
 ///|
@@ -380,6 +380,71 @@ fn op_validate_program_with(src : String, options_json : String) -> String {
       custom_fns~,
     )
     ok_json([("plan", ToJson::to_json(plan))])
+  } catch {
+    e => make_err_json(e)
+  }
+}
+
+///|
+fn encode_diagnostic_item(e : @latticelog.DatalogError) -> Json {
+  let m : Map[String, Json] = Map([])
+  m["code"] = Json::string(e.code())
+  m["kind"] = ToJson::to_json(e.kind())
+  m["message"] = safe_json_string(e.message())
+  m["diagnostic"] = safe_json_string(e.format_diagnostic())
+  if e.span() is Some(sp) {
+    m["span"] = ToJson::to_json(sp)
+  }
+  if e.source() is Some(src) {
+    m["source"] = safe_json_string(src)
+  }
+  if e.hint() is Some(h) {
+    m["hint"] = safe_json_string(h)
+  }
+  Json::object(m)
+}
+
+///|
+fn encode_rel_decl_span(ds : @latticelog.RelDeclSpan) -> Json {
+  let m : Map[String, Json] = Map([])
+  m["name"] = safe_json_string(ds.name)
+  m["is_lattice"] = Json::boolean(ds.is_lattice)
+  m["span"] = ToJson::to_json(ds.span)
+  m["name_span"] = ToJson::to_json(ds.name_span)
+  Json::object(m)
+}
+
+///|
+/// Statically validates a Lattice Datalog program and returns all diagnostics,
+/// optional `plan`, and relation declaration spans (`decl_spans`).
+fn op_validate_program_diagnostics(
+  src : String,
+  options_json : String,
+) -> String {
+  try {
+    let (custom_lattices, custom_fns) = parse_validate_options(options_json)
+    let report = @latticelog.validate_program_diagnostics(
+      src,
+      custom_lattices~,
+      custom_fns~,
+    )
+    let diags : Array[Json] = Array(capacity=report.diagnostics.length())
+    for d in report.diagnostics {
+      diags.push(encode_diagnostic_item(d))
+    }
+    let decl_spans : Array[Json] = Array(capacity=report.decl_spans.length())
+    for ds in report.decl_spans {
+      decl_spans.push(encode_rel_decl_span(ds))
+    }
+    let fields : Array[(String, Json)] = [
+      ("diagnostics", Json::array(diags)),
+      ("decl_spans", Json::array(decl_spans)),
+    ]
+    match report.plan {
+      Some(p) => fields.push(("plan", ToJson::to_json(p)))
+      None => ()
+    }
+    ok_json(fields)
   } catch {
     e => make_err_json(e)
   }

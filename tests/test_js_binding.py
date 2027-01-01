@@ -213,7 +213,7 @@ class JsBindingContractTests(unittest.TestCase):
         #    bindings/wasm-universal/abi.mbt and bindings/js/src/wasm-linear-shared.ts.
         js_mbti = (bridge_dir / "pkg.generated.mbti").read_text(encoding="utf-8")
         js_exports = re.findall(r"^pub fn ll_([a-z0-9_]+)\(", js_mbti, re.MULTILINE)
-        self.assertEqual(len(js_exports), 22)
+        self.assertEqual(len(js_exports), 23)
 
         univ_bridge = (univ_dir / "bridge.mbt").read_text(encoding="utf-8")
         for name in js_exports:
@@ -233,9 +233,9 @@ class JsBindingContractTests(unittest.TestCase):
             k: int(v)
             for k, v in re.findall(r"^const (OP_[A-Z0-9_]+)\s*=\s*(\d+);", ts_shared, re.MULTILINE)
         }
-        self.assertEqual(len(mbt_ops), 22)
+        self.assertEqual(len(mbt_ops), 23)
         self.assertEqual(mbt_ops, ts_ops, "Linear Wasm opcode table drifted between abi.mbt and wasm-linear-shared.ts")
-        self.assertEqual(sorted(mbt_ops.values()), list(range(22)))
+        self.assertEqual(sorted(mbt_ops.values()), list(range(23)))
 
     def test_release_workflow_attaches_universal_wasm_artifact(self) -> None:
         wf_path = REPO_ROOT / ".github" / "workflows" / "release.yml"

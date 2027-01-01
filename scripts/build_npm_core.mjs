@@ -517,6 +517,7 @@ function runVerifyPack() {
   VERSION,
   validateProgram,
   validateProgramWith,
+  validateProgramDiagnostics,
   reviveDatalogValue,
   shredSpec,
   shredRule,
@@ -529,6 +530,9 @@ function runVerifyPack() {
   top,
   custom,
   type CustomFnSpec,
+  type DiagnosticItem,
+  type DiagnosticReport,
+  type RelDeclSpan,
   type ValidateProgramOptions,
   type SerializedDatalogError,
   type ProofNode as CoreProofNode,
@@ -576,6 +580,9 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
   const fnSpec: CustomFnSpec = { name: "lift", arity: 1, isMonotone: true };
   const valOpts: ValidateProgramOptions = { customLattices: ["MyLat"], customFns: [fnSpec] };
   const planWith = validateProgramWith("rel A(x: Int).", valOpts);
+  const diagRep: DiagnosticReport = validateProgramDiagnostics("rel A(x: Int).", valOpts);
+  const firstDiag: DiagnosticItem | undefined = diagRep.diagnostics[0];
+  const firstDecl: RelDeclSpan | undefined = diagRep.decl_spans[0];
   const eng = new Engine({ enableProvenance: true });
   eng.loadProgram("rel A(x: Int).");
   eng.addFact("A", [int(1n)]);
@@ -723,6 +730,7 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
     const rt: WasmRuntime = await loadWasmRuntime(src);
     rtVer = rt.version();
     void rt.validateProgramWith("rel A(x: Int).", valOpts);
+    void rt.validateProgramDiagnostics("rel A(x: Int).", valOpts);
   }
   if (supportsWasmLinearRuntime()) {
     const lrt: WasmLinearRuntime = await loadWasmLinearRuntime(src);
@@ -730,9 +738,10 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
     const leng: Engine = await createWasmLinearEngine({ enableProvenance: false }, src);
     leng.dispose();
     void lrt.abiVersion();
+    void lrt.validateProgramDiagnostics("rel A(x: Int).", valOpts);
   }
   eng.dispose();
-  void [plan, planWith, rows, rawJson, revivedErr, revivedVal, spec, formattedLines, formattedVal, sarifFlows, sarifJson, fp, kindOk, SARIF_SCHEMA_URL, SARIF_THREAD_FLOW_LOCATION_KINDS, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
+  void [plan, planWith, diagRep, firstDiag, firstDecl, rows, rawJson, revivedErr, revivedVal, spec, formattedLines, formattedVal, sarifFlows, sarifJson, fp, kindOk, SARIF_SCHEMA_URL, SARIF_THREAD_FLOW_LOCATION_KINDS, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
   return summary + rtVer + DatalogError.name;
 }
 `;
