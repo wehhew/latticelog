@@ -261,7 +261,7 @@ export function assertWasmRuntimeSupported(): void {
   }
 }
 
-function isStreamableResponse(resp: WasmResponseLike): boolean {
+export function isStreamableResponse(resp: WasmResponseLike): boolean {
   const ResponseCtor = (
     globalThis as unknown as { Response?: new (...args: unknown[]) => unknown }
   ).Response;
@@ -274,7 +274,7 @@ function isStreamableResponse(resp: WasmResponseLike): boolean {
   return Object.prototype.toString.call(resp) === "[object Response]";
 }
 
-function hasNonWasmContentType(resp: WasmResponseLike): boolean {
+export function hasNonWasmContentType(resp: WasmResponseLike): boolean {
   const headers = resp.headers as
     | { get?: (name: string) => string | null }
     | undefined;
@@ -288,7 +288,7 @@ function hasNonWasmContentType(resp: WasmResponseLike): boolean {
   return false;
 }
 
-function cancelResponseBodyQuietly(resp: WasmResponseLike | null): void {
+export function cancelResponseBodyQuietly(resp: WasmResponseLike | null): void {
   if (resp === null) return;
   const body = resp.body as { cancel?: () => Promise<unknown> } | null | undefined;
   if (body && typeof body.cancel === "function") {

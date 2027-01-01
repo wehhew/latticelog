@@ -26,11 +26,14 @@ import {
   type WasmResponseLike,
   type WasmSource,
   type WasmUrlLike,
+  cancelResponseBodyQuietly,
   fetchWasmResponse,
+  hasNonWasmContentType,
   isBufferSource,
   isCompiledWasmModule,
   isPromiseLike,
   isResponseLike,
+  isStreamableResponse,
   isUrlLike,
 } from "./wasm-shared.js";
 
@@ -229,57 +232,84 @@ function decodeUtf8Fallback(bytes: Uint8Array): string {
     if (b0 < 0x80) {
       chunks.push(String.fromCharCode(b0));
       i += 1;
-    } else if (b0 >= 0xc2 && b0 <= 0xdf && i + 1 < n) {
-      const b1 = bytes[i + 1]!;
-      if ((b1 & 0xc0) === 0x80) {
-        chunks.push(String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f)));
-        i += 2;
-      } else {
-        chunks.push("\uFFFD");
-        i += 1;
+    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 < n) {
+        const b1 = bytes[i + 1]!;
+        if ((b1 & 0xc0) === 0x80) {
+          chunks.push(String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f)));
+          i += 2;
+          continue;
+        }
       }
-    } else if (b0 >= 0xe0 && b0 <= 0xef && i + 2 < n) {
-      const b1 = bytes[i + 1]!;
-      const b2 = bytes[i + 2]!;
-      const okB1 =
-        b0 === 0xe0
-          ? b1 >= 0xa0 && b1 <= 0xbf
-          : b0 === 0xed
-            ? b1 >= 0x80 && b1 <= 0x9f
-            : (b1 & 0xc0) === 0x80;
-      if (okB1 && (b2 & 0xc0) === 0x80) {
-        chunks.push(
-          String.fromCharCode(
-            ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
-          ),
-        );
-        i += 3;
-      } else {
-        chunks.push("\uFFFD");
-        i += 1;
+      chunks.push("\uFFFD");
+      i += 1;
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 1 < n) {
+        const b1 = bytes[i + 1]!;
+        const okB1 =
+          b0 === 0xe0
+            ? b1 >= 0xa0 && b1 <= 0xbf
+            : b0 === 0xed
+              ? b1 >= 0x80 && b1 <= 0x9f
+              : (b1 & 0xc0) === 0x80;
+        if (okB1) {
+          if (i + 2 < n) {
+            const b2 = bytes[i + 2]!;
+            if ((b2 & 0xc0) === 0x80) {
+              chunks.push(
+                String.fromCharCode(
+                  ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
+                ),
+              );
+              i += 3;
+              continue;
+            }
+          }
+          chunks.push("\uFFFD");
+          i += 2;
+          continue;
+        }
       }
-    } else if (b0 >= 0xf0 && b0 <= 0xf4 && i + 3 < n) {
-      const b1 = bytes[i + 1]!;
-      const b2 = bytes[i + 2]!;
-      const b3 = bytes[i + 3]!;
-      const okB1 =
-        b0 === 0xf0
-          ? b1 >= 0x90 && b1 <= 0xbf
-          : b0 === 0xf4
-            ? b1 >= 0x80 && b1 <= 0x8f
-            : (b1 & 0xc0) === 0x80;
-      if (okB1 && (b2 & 0xc0) === 0x80 && (b3 & 0xc0) === 0x80) {
-        const cp =
-          ((b0 & 0x07) << 18) |
-          ((b1 & 0x3f) << 12) |
-          ((b2 & 0x3f) << 6) |
-          (b3 & 0x3f);
-        chunks.push(String.fromCodePoint(cp));
-        i += 4;
-      } else {
-        chunks.push("\uFFFD");
-        i += 1;
+      chunks.push("\uFFFD");
+      i += 1;
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 1 < n) {
+        const b1 = bytes[i + 1]!;
+        const okB1 =
+          b0 === 0xf0
+            ? b1 >= 0x90 && b1 <= 0xbf
+            : b0 === 0xf4
+              ? b1 >= 0x80 && b1 <= 0x8f
+              : (b1 & 0xc0) === 0x80;
+        if (okB1) {
+          if (i + 2 < n) {
+            const b2 = bytes[i + 2]!;
+            if ((b2 & 0xc0) === 0x80) {
+              if (i + 3 < n) {
+                const b3 = bytes[i + 3]!;
+                if ((b3 & 0xc0) === 0x80) {
+                  const cp =
+                    ((b0 & 0x07) << 18) |
+                    ((b1 & 0x3f) << 12) |
+                    ((b2 & 0x3f) << 6) |
+                    (b3 & 0x3f);
+                  chunks.push(String.fromCodePoint(cp));
+                  i += 4;
+                  continue;
+                }
+              }
+              chunks.push("\uFFFD");
+              i += 3;
+              continue;
+            }
+          }
+          chunks.push("\uFFFD");
+          i += 2;
+          continue;
+        }
       }
+      chunks.push("\uFFFD");
+      i += 1;
     } else {
       chunks.push("\uFFFD");
       i += 1;
@@ -390,6 +420,8 @@ function wrapWasmLinearExports(
     );
   }
 
+  const MAX_IO_BYTES = 67_108_864;
+
   function execOp(op: number, handle: number, args: readonly FrameArg[]): string {
     let totalLen = 0;
     for (const a of args) {
@@ -397,11 +429,18 @@ function wrapWasmLinearExports(
       else if (a.kind === "bool") totalLen += 1;
       else totalLen += 4;
     }
+    if (totalLen > MAX_IO_BYTES) {
+      throw makeBridgeValidationError(
+        "E017",
+        "ResourceLimitExceeded",
+        `universal linear Wasm input frame (${totalLen} B) exceeds ${MAX_IO_BYTES} B limit`,
+      );
+    }
 
     let inPtr = 0;
     if (totalLen > 0) {
-      inPtr = raw.ll_alloc(totalLen);
-      if (inPtr <= 0) {
+      inPtr = raw.ll_alloc(totalLen) >>> 0;
+      if (inPtr === 0) {
         throw makeBridgeValidationError(
           "E017",
           "ResourceLimitExceeded",
@@ -438,17 +477,17 @@ function wrapWasmLinearExports(
       const u = BigInt.asUintN(64, packed);
       outPtr = Number(u >> 32n);
       outLen = Number(u & 0xffffffffn);
-      if (outLen === 0 || outPtr <= 0) {
+      if (outLen === 0 || outPtr === 0) {
         return "";
       }
       // Refresh buffer view AFTER ll_exec in case linear memory grew.
       const outView = new Uint8Array(raw.memory.buffer, outPtr, outLen);
       return decodeUtf8(outView);
     } finally {
-      if (inPtr > 0) {
+      if (inPtr !== 0) {
         raw.ll_free(inPtr, totalLen);
       }
-      if (outPtr > 0) {
+      if (outPtr !== 0) {
         raw.ll_free(outPtr, outLen);
       }
     }
@@ -552,6 +591,26 @@ function wrapWasmLinearExports(
   };
 }
 
+function assertZeroHostImports(
+  WA: WebAssemblyLinearGlobalLike,
+  mod: unknown,
+): void {
+  if (typeof WA.Module?.imports === "function") {
+    const imps = WA.Module.imports(mod);
+    if (imps.length !== 0) {
+      const sample = imps
+        .slice(0, 3)
+        .map((imp) => `${imp.module ?? "?"}.${imp.name ?? "?"}`)
+        .join(", ");
+      throw makeBridgeValidationError(
+        "E015",
+        "DecodeError",
+        `universal linear WebAssembly module requires ${imps.length} unsupported host import(s) (${sample})`,
+      );
+    }
+  }
+}
+
 export async function instantiateWasmLinearFromResolved(
   resolved: unknown,
 ): Promise<WasmLinearRuntime> {
@@ -564,21 +623,48 @@ export async function instantiateWasmLinearFromResolved(
     );
   }
   if (isCompiledWasmModule(resolved)) {
-    const instOrObj = await WA.instantiate(resolved, {});
-    const inst =
-      "instance" in instOrObj && instOrObj.instance
-        ? instOrObj.instance
-        : (instOrObj as { readonly exports: Record<string, unknown> });
-    return wrapWasmLinearExports(inst.exports);
+    assertZeroHostImports(WA, resolved);
+    try {
+      const instOrObj = await WA.instantiate(resolved, {});
+      const inst =
+        "instance" in instOrObj && instOrObj.instance
+          ? instOrObj.instance
+          : (instOrObj as { readonly exports: Record<string, unknown> });
+      return wrapWasmLinearExports(inst.exports);
+    } catch (err) {
+      if (DatalogError.isDatalogError(err)) throw err;
+      const detail = err instanceof Error ? err.message : String(err);
+      if (err instanceof TypeError) {
+        throw makeBridgeValidationError(
+          "E015",
+          "DecodeError",
+          `precompiled WebAssembly.Module requires unsupported host imports: ${detail}`,
+        );
+      }
+      throw err;
+    }
   }
   if (isBufferSource(resolved)) {
     const bytes = toUint8Array(resolved);
-    const res = await WA.instantiate(bytes, {});
-    const inst =
-      "instance" in res && res.instance
-        ? res.instance
-        : (res as { readonly exports: Record<string, unknown> });
-    return wrapWasmLinearExports(inst.exports);
+    try {
+      const res = await WA.instantiate(bytes, {});
+      const inst =
+        "instance" in res && res.instance
+          ? res.instance
+          : (res as { readonly exports: Record<string, unknown> });
+      return wrapWasmLinearExports(inst.exports);
+    } catch (err) {
+      if (DatalogError.isDatalogError(err)) throw err;
+      if (err instanceof TypeError) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw makeBridgeValidationError(
+          "E015",
+          "DecodeError",
+          `universal linear WebAssembly module failed to link without host imports: ${detail}`,
+        );
+      }
+      throw err;
+    }
   }
   throw makeBridgeValidationError(
     "E013",
@@ -592,9 +678,9 @@ export async function instantiateWasmLinearFromResponse(
 ): Promise<WasmLinearRuntime> {
   if (res.ok === false) {
     throw makeBridgeValidationError(
-      "E_WASM_FETCH",
-      "WasmFetchError",
-      `failed to fetch universal linear Wasm binary (HTTP ${String(res.status ?? "unknown")})`,
+      "E015",
+      "DecodeError",
+      `failed to fetch universal linear Wasm binary (HTTP ${String(res.status ?? "error")})`,
     );
   }
   const WA = getWebAssemblyGlobal();
@@ -605,16 +691,22 @@ export async function instantiateWasmLinearFromResponse(
       "WebAssembly global unavailable in current JS runtime",
     );
   }
-  if (typeof WA.instantiateStreaming === "function") {
+  if (
+    typeof WA.instantiateStreaming === "function" &&
+    isStreamableResponse(res) &&
+    !hasNonWasmContentType(res)
+  ) {
     const fallback = typeof res.clone === "function" ? res.clone() : null;
     try {
       const streamed = await WA.instantiateStreaming(res, {});
+      cancelResponseBodyQuietly(fallback);
       return wrapWasmLinearExports(streamed.instance.exports);
     } catch (streamErr) {
-      if (fallback) {
+      if (fallback !== null && streamErr instanceof TypeError) {
         const buf = await fallback.arrayBuffer();
         return instantiateWasmLinearFromResolved(buf);
       }
+      cancelResponseBodyQuietly(fallback);
       throw streamErr;
     }
   }

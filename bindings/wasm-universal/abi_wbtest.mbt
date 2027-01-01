@@ -65,6 +65,16 @@ test "utf8 codec round-trips ASCII, multibyte, emoji, and replaces invalid seque
   // Overlong 2-byte NUL (C0 80) and lone continuation byte (80) decode to U+FFFD
   let bad : FixedArray[Byte] = [b'\xC0', b'\x80', b'\x61', b'\x80']
   assert_eq(decode_utf8_slice(bad, 0, bad.length()), "\u{FFFD}\u{FFFD}a\u{FFFD}")
+
+  // WHATWG maximal-subpart U+FFFD replacement on truncated 3- and 4-byte sequences
+  let t3a : FixedArray[Byte] = [b'\xE2', b'\x82']
+  assert_eq(decode_utf8_slice(t3a, 0, t3a.length()), "\u{FFFD}")
+  let t3b : FixedArray[Byte] = [b'\xE2', b'\x82', b'\x41']
+  assert_eq(decode_utf8_slice(t3b, 0, t3b.length()), "\u{FFFD}A")
+  let t4a : FixedArray[Byte] = [b'\xF0', b'\x9F', b'\x98']
+  assert_eq(decode_utf8_slice(t4a, 0, t4a.length()), "\u{FFFD}")
+  let t4b : FixedArray[Byte] = [b'\xF0', b'\x9F', b'\x98', b'\x41']
+  assert_eq(decode_utf8_slice(t4b, 0, t4b.length()), "\u{FFFD}A")
 }
 
 ///|

@@ -20,7 +20,7 @@ interface engine {
   /// Handle-backed Lattice Datalog evaluation engine instance.
   resource instance {
     /// Constructs an engine from an optional JSON `EngineConfig` string.
-    constructor(config-json: string);
+    create: static func(config-json: string) -> result<instance, string>;
 
     /// Loads a Lattice Datalog program into this engine.
     load-program: func(src: string) -> string;
@@ -56,7 +56,7 @@ interface engine {
     explain: func(rel: string, key-json: string, strict-keys: bool) -> string;
 
     /// Forks an isolated deep copy of this engine for What-If simulation.
-    fork: func() -> instance;
+    fork: func() -> result<instance, string>;
 
     /// Clears derived IDB facts and aborted state while preserving EDB facts and program.
     clear-derived: func() -> string;

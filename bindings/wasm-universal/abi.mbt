@@ -136,11 +136,11 @@ pub fn ll_alloc(len : Int) -> Int {
 
 ///|
 /// Releases a previously pinned input (`ll_alloc`) or output (`ll_exec`) buffer.
-/// Safe no-op for `ptr <= 0` or already-freed pointers; `_len` is accepted for
+/// Safe no-op for `ptr == 0` or already-freed pointers; `_len` is accepted for
 /// standard C/Wasm allocator signature compatibility.
 #export_name("ll_free")
 pub fn ll_free(ptr : Int, _len : Int) -> Unit {
-  if ptr <= 0 {
+  if ptr == 0 {
     return
   }
   pinned_in.remove(ptr)
@@ -234,7 +234,7 @@ fn encode_utf8_bytes(s : String) -> Bytes {
 
 ///|
 /// Decodes UTF-8 bytes from `buf[start .. start + len)` into a MoonBit `String`,
-/// replacing ill-formed byte sequences with `U+FFFD` per WHATWG/Unicode rules.
+/// replacing each ill-formed maximal subpart with a single `U+FFFD` per WHATWG/Unicode rules.
 fn decode_utf8_slice(
   buf : FixedArray[Byte],
   start : Int,
@@ -261,9 +261,8 @@ fn decode_utf8_slice(
       sb.write_char('\u{FFFD}')
       i = i + 1
     } else if b0 >= 0xE0 && b0 <= 0xEF {
-      if i + 2 < end {
+      if i + 1 < end {
         let b1 = buf[i + 1].to_int()
-        let b2 = buf[i + 2].to_int()
         let valid_b1 = if b0 == 0xE0 {
           b1 >= 0xA0 && b1 <= 0xBF
         } else if b0 == 0xED {
@@ -271,20 +270,27 @@ fn decode_utf8_slice(
         } else {
           (b1 & 0xC0) == 0x80
         }
-        if valid_b1 && (b2 & 0xC0) == 0x80 {
-          let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-          sb.write_char(cp.unsafe_to_char())
-          i = i + 3
+        if valid_b1 {
+          if i + 2 < end {
+            let b2 = buf[i + 2].to_int()
+            if (b2 & 0xC0) == 0x80 {
+              let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+              sb.write_char(cp.unsafe_to_char())
+              i = i + 3
+              continue
+            }
+          }
+          // Maximal valid 2-byte prefix of an incomplete/broken 3-byte sequence
+          sb.write_char('\u{FFFD}')
+          i = i + 2
           continue
         }
       }
       sb.write_char('\u{FFFD}')
       i = i + 1
     } else if b0 >= 0xF0 && b0 <= 0xF4 {
-      if i + 3 < end {
+      if i + 1 < end {
         let b1 = buf[i + 1].to_int()
-        let b2 = buf[i + 2].to_int()
-        let b3 = buf[i + 3].to_int()
         let valid_b1 = if b0 == 0xF0 {
           b1 >= 0x90 && b1 <= 0xBF
         } else if b0 == 0xF4 {
@@ -292,13 +298,31 @@ fn decode_utf8_slice(
         } else {
           (b1 & 0xC0) == 0x80
         }
-        if valid_b1 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
-          let cp = ((b0 & 0x07) << 18) |
-            ((b1 & 0x3F) << 12) |
-            ((b2 & 0x3F) << 6) |
-            (b3 & 0x3F)
-          sb.write_char(cp.unsafe_to_char())
-          i = i + 4
+        if valid_b1 {
+          if i + 2 < end {
+            let b2 = buf[i + 2].to_int()
+            if (b2 & 0xC0) == 0x80 {
+              if i + 3 < end {
+                let b3 = buf[i + 3].to_int()
+                if (b3 & 0xC0) == 0x80 {
+                  let cp = ((b0 & 0x07) << 18) |
+                    ((b1 & 0x3F) << 12) |
+                    ((b2 & 0x3F) << 6) |
+                    (b3 & 0x3F)
+                  sb.write_char(cp.unsafe_to_char())
+                  i = i + 4
+                  continue
+                }
+              }
+              // Maximal valid 3-byte prefix of an incomplete/broken 4-byte sequence
+              sb.write_char('\u{FFFD}')
+              i = i + 3
+              continue
+            }
+          }
+          // Maximal valid 2-byte prefix of an incomplete/broken 4-byte sequence
+          sb.write_char('\u{FFFD}')
+          i = i + 2
           continue
         }
       }

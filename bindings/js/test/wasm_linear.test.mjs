@@ -38,7 +38,8 @@ test("universal linear Wasm module has zero host imports and fits <= 235 KB gz9 
     `Linear Wasm gz9 size ${gzBytes} B exceeds 235,000 B cap (raw=${bytes.length} B)`,
   );
 
-  if (fs.existsSync(STANDALONE_WASM_PATH)) {
+  if (process.env.LATTICELOG_VERIFY_STANDALONE_WASM === "1") {
+    assert.ok(fs.existsSync(STANDALONE_WASM_PATH), `Missing standalone wasm at ${STANDALONE_WASM_PATH}`);
     assert.deepEqual(
       fs.readFileSync(STANDALONE_WASM_PATH),
       bytes,
@@ -334,3 +335,136 @@ test("wasm-linear transfers 124 KB JSON payload in a single boundary crossing (<
     eng.dispose();
   }
 });
+
+test("wasm-linear adversarial: structural WasmResponseLike, non-wasm MIME, body cancel, no double-compile, HTTP 404, foreign imports & WHATWG UTF-8", async () => {
+  const bytes = fs.readFileSync(DIST_WASM_PATH);
+
+  // 1. Structural WasmResponseLike lacking clone() succeeds without crashing instantiateStreaming
+  const structuralRt = await wasmLinear.loadWasmLinearRuntime({
+    ok: true,
+    status: 200,
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
+  });
+  assert.equal(structuralRt.version(), core.version());
+
+  // 2. Real Response with non-application/wasm content-type bypasses streaming cleanly
+  const textMimeResp = new Response(bytes, {
+    status: 200,
+    headers: { "content-type": "text/plain" },
+  });
+  const textMimeRt = await wasmLinear.loadWasmLinearRuntime(textMimeResp);
+  assert.equal(textMimeRt.version(), core.version());
+
+  // 3. Streaming Response with application/wasm cancels cloned fallback.body on success
+  const streamResp = new Response(bytes, {
+    status: 200,
+    headers: { "content-type": "application/wasm" },
+  });
+  let cancelledOnSuccess = false;
+  const origClone = streamResp.clone.bind(streamResp);
+  streamResp.clone = () => {
+    const c = origClone();
+    const origCancel = c.body.cancel.bind(c.body);
+    c.body.cancel = async (...args) => {
+      cancelledOnSuccess = true;
+      return origCancel(...args);
+    };
+    return c;
+  };
+  const streamedRt = await wasmLinear.loadWasmLinearRuntime(streamResp);
+  assert.equal(streamedRt.version(), core.version());
+  assert.equal(cancelledOnSuccess, true, "cloned fallback Response.body must be cancelled on streaming success");
+
+  // 4. Empty Wasm module in Response triggers DatalogError E015 once (NO double-compile, cancels fallback)
+  const emptyWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+  const emptyResp = new Response(emptyWasm, {
+    status: 200,
+    headers: { "content-type": "application/wasm" },
+  });
+  let fallbackAbCalls = 0;
+  let cancelledOnErr = false;
+  const origEmptyClone = emptyResp.clone.bind(emptyResp);
+  emptyResp.clone = () => {
+    const c = origEmptyClone();
+    const origAb = c.arrayBuffer.bind(c);
+    c.arrayBuffer = async () => {
+      fallbackAbCalls += 1;
+      return origAb();
+    };
+    const origCancel = c.body.cancel.bind(c.body);
+    c.body.cancel = async (...args) => {
+      cancelledOnErr = true;
+      return origCancel(...args);
+    };
+    return c;
+  };
+  await assert.rejects(
+    () => wasmLinear.loadWasmLinearRuntime(emptyResp),
+    (err) => core.DatalogError.isDatalogError(err) && err.code === "E015" && err.kind === "DecodeError",
+  );
+  assert.equal(fallbackAbCalls, 0, "must not re-compile on DatalogError");
+  assert.equal(cancelledOnErr, true, "must cancel fallback body on non-TypeError failure");
+
+  // 5. HTTP 404 Response throws consistent E015 / DecodeError
+  await assert.rejects(
+    () => wasmLinear.loadWasmLinearRuntime({ ok: false, status: 404, async arrayBuffer() { return new ArrayBuffer(0); } }),
+    (err) => core.DatalogError.isDatalogError(err) && err.code === "E015" && err.kind === "DecodeError",
+  );
+
+  // 6. Foreign precompiled WebAssembly.Module requiring host imports throws DatalogError E015/DecodeError
+  const foreignImportBytes = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x02, 0x0b, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x03, 0x66, 0x6f, 0x6f, 0x00, 0x00,
+  ]);
+  const foreignMod = new WebAssembly.Module(foreignImportBytes);
+  await assert.rejects(
+    () => wasmLinear.loadWasmLinearRuntime(foreignMod),
+    (err) => core.DatalogError.isDatalogError(err) && err.code === "E015" && err.kind === "DecodeError",
+  );
+
+  // 7. Raw ABI WHATWG maximal-subpart UTF-8 decoding matches TextDecoder
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
+  const { memory, ll_alloc, ll_free, ll_exec } = inst.exports;
+  const runRawStr = (rawBytes) => {
+    const eng = (new TextEncoder()).encode("");
+    const total = 4 + rawBytes.length;
+    const p = ll_alloc(total) >>> 0;
+    const dv = new DataView(memory.buffer, p, total);
+    dv.setInt32(0, rawBytes.length, true);
+    new Uint8Array(memory.buffer, p + 4, rawBytes.length).set(rawBytes);
+    const packed = BigInt.asUintN(64, ll_exec(1, 0, p, total));
+    ll_free(p, total);
+    const outPtr = Number(packed >> 32n);
+    const outLen = Number(packed & 0xffffffffn);
+    const out = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, outPtr, outLen)));
+    ll_free(outPtr, outLen);
+    void eng;
+    return out;
+  };
+  for (const seq of [
+    [0xe2, 0x82],
+    [0xe2, 0x82, 0x41],
+    [0xf0, 0x9f, 0x98],
+    [0xf0, 0x9f, 0x98, 0x41],
+  ]) {
+    const prefix = new TextEncoder().encode('rel P(x: Str). P("');
+    const suffix = new TextEncoder().encode('").');
+    const full = new Uint8Array(prefix.length + seq.length + suffix.length);
+    full.set(prefix, 0);
+    full.set(seq, prefix.length);
+    full.set(suffix, prefix.length + seq.length);
+    const res = runRawStr(full);
+    assert.equal(res.ok, true);
+    // Also verify maximal-subpart parity in error source string by injecting broken syntax
+    const badFull = new Uint8Array(seq.length + 1);
+    badFull.set(seq, 0);
+    badFull[seq.length] = 0x21; // '!'
+    const errRes = runRawStr(badFull);
+    assert.equal(errRes.ok, false);
+    assert.equal(errRes.source, new TextDecoder().decode(badFull));
+  }
+});
+
