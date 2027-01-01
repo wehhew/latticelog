@@ -52,7 +52,8 @@ flowchart TB
 
 1. **21 导出薄句柄桥接（`bindings/js/bridge/`）**：用从 `1` 开始单调递增的 `Int32` 句柄表管理活跃 `@latticelog.Engine`（避免 Wasm 中 `ToInt32(undefined) == 0` 误命中，句柄触顶时返回 `E017`）。
 2. **严格数值与 JSON 无损往返**：`addFacts` 先按表结构整批校验并归一化，再单次原子调用 `load_json_rows`。整数列遇到不安全浮点（`9007199254740992.0`）或浮点列遇到超界 `BigInt` 会直接报 `E014`；`Int` 列传入 `float(42)` 报 `E004`；查询结果通过按列 `colEncodings` 无损还原 `BigInt` / `Float` / `Set` / `Interval`，孤立 UTF-16 代理统一替换为 `U+FFFD`。
-3. **可 Tree-Shake 的拆分打包**：`scripts/build_npm_core.mjs` 使用单遍 `esbuild --splitting` 产出 `index`、`proof`、`wasm-node`、`wasm-browser` 四入口，并设 `"sideEffects": ["./dist/index.js"]`。业务方仅写 `import { Engine } from "@latticelog/core"` 时，esbuild / Vite / Webpack 5 均能保留默认桥接注册；而引入 `@latticelog/core/wasm` 或 `@latticelog/core/proof` 的打包产物含 **0 字节** `bridge-js.js`。加载 `.wasm` 前，`assertWasmRuntimeSupported()` 先运行 50 字节零网络探针，在 Node 22 或 Safari 等不支持环境上直接以 `E017` 拒绝，绝不白下载 `.wasm`。
+3. **可 Tree-Shake 的拆分打包**：`scripts/build_npm_core.mjs` 使用单遍 `esbuild --splitting` 产出 `index`、`proof`、`sarif`、`wasm-node`、`wasm-browser` 五入口，并设 `"sideEffects": ["./dist/index.js"]`。业务方仅写 `import { Engine } from "@latticelog/core"` 时，esbuild / Vite / Webpack 5 均能保留默认桥接注册；而引入 `@latticelog/core/wasm`、`@latticelog/core/proof` 或 `@latticelog/core/sarif` 的打包产物含 **0 字节** `bridge-js.js`。加载 `.wasm` 前，`assertWasmRuntimeSupported()` 先运行 50 字节零网络探针，在 Node 22 或 Safari 等不支持环境上直接以 `E017` 拒绝，绝不白下载 `.wasm`。
+4. **OASIS SARIF 2.1.0 代码扫描集成（`@latticelog/core/sarif` 与 `ci_self_audit.py --sarif`）**：将 `explain()` Proof DAG 映射为有界多位置 `codeFlows`（严格遵守 OASIS SARIF 2.1.0 §3.38.8 标准 `threadFlowLocation.kinds` 词表、逐跳文件/行号解析器、确定性 SHA-256 `partialFingerprints`，原始 `proofDag` 默认 `includeRawProofDag: false` 按需开启）。已接入 `templates/01-github-action-sbom/cli.mjs`、`templates/04-ts-code-audit/cli.mjs` 以及带 `FnDef`/`FnCall`/`DocLink` 行号映射的 `scripts/ci_self_audit.py --sarif`，并在 CI 中以官方 OASIS `sarif-schema-2.1.0.json` 校验。
 
 ### `04-ts-code-audit`（直接分析 `.ts`/`.js` AST）
 

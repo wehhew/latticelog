@@ -43,23 +43,44 @@ export function formatProofValue(v: unknown): string {
 
 /** Returns all direct upstream dependency node IDs referenced by `node`. */
 export function getProofNodeDeps(node: ProofNode): number[] {
+  if (!node || typeof node !== "object") return [];
+  const pushNum = (out: number[], v: unknown): void => {
+    if (typeof v === "number" && Number.isInteger(v)) out.push(v);
+  };
+  const pushArr = (out: number[], arr: unknown): void => {
+    if (Array.isArray(arr)) {
+      for (const item of arr) pushNum(out, item);
+    }
+  };
   switch (node.type) {
     case "EdbFact":
     case "NegatedAbsence":
       return [];
     case "RuleDerivation": {
-      const out = [...node.premises];
-      if (node.negations) {
-        for (const n of node.negations) out.push(n);
-      }
+      const out: number[] = [];
+      pushArr(out, node.premises);
+      pushArr(out, node.negations);
       return out;
     }
-    case "LatticeJoin":
-      return [...node.inputs];
-    case "Widened":
-      return [node.prev_node, node.trigger_node];
-    case "Narrowed":
-      return [node.prior_node, node.rhs_node];
+    case "LatticeJoin": {
+      const out: number[] = [];
+      pushArr(out, node.inputs);
+      return out;
+    }
+    case "Widened": {
+      const out: number[] = [];
+      pushNum(out, node.prev_node);
+      pushNum(out, node.trigger_node);
+      return out;
+    }
+    case "Narrowed": {
+      const out: number[] = [];
+      pushNum(out, node.prior_node);
+      pushNum(out, node.rhs_node);
+      return out;
+    }
+    default:
+      return [];
   }
 }
 
@@ -118,40 +139,50 @@ export function findProofNodes(
 
 /** Formats one `ProofNode` into a concise single-line description. */
 export function formatProofNodeLine(id: number, node: ProofNode): string {
+  if (!node || typeof node !== "object") {
+    return `#${id} [Unknown]`;
+  }
+  const fmtList = (arr: unknown): string =>
+    Array.isArray(arr) ? arr.map(formatProofValue).join(", ") : "";
   switch (node.type) {
     case "EdbFact": {
-      const k = node.key.map(formatProofValue).join(", ");
+      const k = fmtList(node.key);
       const val =
         node.value !== undefined ? `; ${formatProofValue(node.value)}` : "";
-      return `#${id} [EdbFact] ${node.rel}(${k}${val})`;
+      return `#${id} [EdbFact] ${node.rel ?? "?"}(${k}${val})`;
     }
     case "RuleDerivation": {
-      const k = node.head.key.map(formatProofValue).join(", ");
+      const head = node.head && typeof node.head === "object" ? node.head : undefined;
+      const k = fmtList(head?.key);
       const val =
-        node.head.value !== undefined
-          ? `; ${formatProofValue(node.head.value)}`
+        head && head.value !== undefined
+          ? `; ${formatProofValue(head.value)}`
           : "";
-      return `#${id} [Rule #${node.rule_id}] ${node.head.rel}(${k}${val})`;
+      return `#${id} [Rule #${node.rule_id ?? "?"}] ${head?.rel ?? "?"}(${k}${val})`;
     }
     case "LatticeJoin": {
-      const k = node.key.map(formatProofValue).join(", ");
-      return `#${id} [LatticeJoin] ${node.rel}(${k}; ${formatProofValue(node.value)})`;
+      const k = fmtList(node.key);
+      return `#${id} [LatticeJoin] ${node.rel ?? "?"}(${k}; ${formatProofValue(node.value)})`;
     }
     case "Widened": {
-      const k = node.key.map(formatProofValue).join(", ");
-      return `#${id} [Widened] ${node.rel}(${k}): ${formatProofValue(node.prev_value)} -> ${formatProofValue(node.widened_value)}`;
+      const k = fmtList(node.key);
+      return `#${id} [Widened] ${node.rel ?? "?"}(${k}): ${formatProofValue(node.prev_value)} -> ${formatProofValue(node.widened_value)}`;
     }
     case "Narrowed": {
-      const k = node.key.map(formatProofValue).join(", ");
-      return `#${id} [Narrowed] ${node.rel}(${k}): ${formatProofValue(node.prior_value)} -> ${formatProofValue(node.narrowed_value)}`;
+      const k = fmtList(node.key);
+      return `#${id} [Narrowed] ${node.rel ?? "?"}(${k}): ${formatProofValue(node.prior_value)} -> ${formatProofValue(node.narrowed_value)}`;
     }
     case "NegatedAbsence": {
-      const p = node.key_pattern.map(formatProofValue).join(", ");
+      const p = fmtList(node.key_pattern);
       const val =
         node.val_pattern !== undefined
           ? `; ${formatProofValue(node.val_pattern)}`
           : "";
-      return `#${id} [NegatedAbsence] not ${node.rel}(${p}${val})`;
+      return `#${id} [NegatedAbsence] not ${node.rel ?? "?"}(${p}${val})`;
+    }
+    default: {
+      const t = (node as { readonly type?: unknown }).type;
+      return `#${id} [${typeof t === "string" && t.length > 0 ? t : "Unknown"}]`;
     }
   }
 }
