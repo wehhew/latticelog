@@ -19,8 +19,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 
-export const EXPECTED_VERSION = "0.2.2";
-export const EXPECTED_PACKAGE_VERSION = "0.2.4";
+export const EXPECTED_VERSION = "0.3.0";
+export const EXPECTED_PACKAGE_VERSION = "0.3.0";
 const ESBUILD_VERSION = "0.28.2";
 const TSC_VERSION = "5.9.3";
 

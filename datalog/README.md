@@ -275,9 +275,9 @@ Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core
 | **B7-narrow** | 50-var guarded `Interval` analysis (`narrow_iterations=4`) | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50-var guarded `Interval` (`widen_thresholds` + `narrow_iterations=4`) | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm binary size** (measured on **`v0.2.2`** via `python3 scripts/measure_wasm_size.py` with **`moonc v1.0.0-rc3`** on Linux `zlib 1.3.1`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
-- `wasm-gc --release --strip`: **473.5 KB raw / 181.8 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **467.2 KB raw / 178.2 KB gz9**
-- `wasm --release --strip`: **482.6 KB raw / 199.4 KB gz9** (down **`-19.4%`** gz9 from `moonc v1.0.0-rc2`: `555.4 KB / 247.5 KB`); without `Int64::from_json` (`no_i64_fromjson`): **474.0 KB raw / 195.9 KB gz9**
+**Release Wasm binary size** (measured on **`v0.3.0`** via `python3 scripts/measure_wasm_size.py` with **`moonc v1.0.0-rc3+59b6157b9`** on Linux `zlib 1.3.1`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
+- `wasm-gc --release --strip`: **474.8 KB raw / 182.4 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **465.2 KB raw / 178.8 KB gz9**
+- `wasm --release --strip`: **491.1 KB raw / 202.7 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **482.5 KB raw / 199.6 KB gz9**
 
 Reproduce locally:
 
@@ -303,7 +303,7 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 | **Provenance & data bridge** | Flat JSON Why-Provenance DAG (6 node kinds incl. `Narrowed`, Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `Coalesce`, `load_json_doc`) | None | None |
 | **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`, Linux + Windows 4-target CI), zero third-party deps, 64-bit Soufflé + pure-Python Lattice Oracle differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
 
-> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.3.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is not included in `v0.3.0` and remains deferred to `v1.1+` gated by real workload profiles.
 
 ---
 

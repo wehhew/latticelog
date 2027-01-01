@@ -1,6 +1,6 @@
 # `@latticelog/core`
 
-Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — package `0.2.4` (`VERSION`) compiled from pure MoonBit 1.0 kernel `wehhew/latticelog@0.2.2` (`version()`).
+Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — package `0.3.0` (`VERSION`) compiled from pure MoonBit 1.0 kernel `wehhew/latticelog@0.3.0` (`version()`).
 
 - **Monotone fixed-point evaluation** over 9 built-in lattices (`Min<Int>`, `Max<Int>`, `Min<Float>`, `Max<Float>`, `BoolOr`, `BoolAnd`, `SetUnion`, `Flat<T>`, `Interval` with threshold widening & bounded narrowing), stratified `not`, and 6 aggregates.
 - **Static `E006` loop-safety & multi-diagnostic checking** at program load time (`validateProgram` / `validateProgramWith` / `validateProgramDiagnostics` / `engine.loadProgram`).

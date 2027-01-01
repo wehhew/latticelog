@@ -62,7 +62,7 @@ const EXPECTED_EXPORTS = [
   'playground_explain',
 ];
 
-const EXPECTED_VERSION = '0.2.2';
+const EXPECTED_VERSION = '0.3.0';
 
 // Minimal 53-byte Wasm-GC probe verifying Wasm-GC struct + wasm:js-string + importedStringConstants
 const WASM_JS_STRING_PROBE = new Uint8Array([

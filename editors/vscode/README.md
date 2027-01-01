@@ -22,4 +22,4 @@ node scripts/build_npm_core.mjs
 node scripts/build_vscode_vsix.mjs --test
 ```
 
-The packaged extension is written to `editors/vscode/dist/latticelog-vscode-0.2.2.vsix` (with SHA-256 checksum) and can be installed via `code --install-extension editors/vscode/dist/latticelog-vscode-0.2.2.vsix`.
+The packaged extension is written to `editors/vscode/dist/latticelog-vscode-0.3.0.vsix` (with SHA-256 checksum) and can be installed via `code --install-extension editors/vscode/dist/latticelog-vscode-0.3.0.vsix`.

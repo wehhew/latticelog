@@ -788,7 +788,7 @@ export function buildSbomSarifReport(
     tool: {
       name: "latticelog-sbom-gate",
       fullName: "LatticeLog SBOM Policy Gate",
-      semanticVersion: "0.2.4",
+      semanticVersion: "0.3.0",
     },
     rules: [
       {

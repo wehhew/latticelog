@@ -5,7 +5,7 @@
 A standalone, zero-Python example combining two pure MoonBit 1.0 packages into a **single ~502 KB raw / ~195 KB gzip-9 Wasm-GC binary** (or minified JS ESM module), runnable both from Node.js CLI and **100% offline in the browser at [`https://wehhew.github.io/latticelog/k8s-audit/`](https://wehhew.github.io/latticelog/k8s-audit/?lang=en)**:
 
 - **[`yuxuan-fan/moonmark`](https://github.com/yuxuan-fan/moonmark) (`@0.36.3`, `src/config`)** — parses multi-document Kubernetes YAML 1.2 manifests directly via `yaml_parse_all` + `yaml_to_json`.
-- **[`wehhew/latticelog`](https://github.com/wehhew/latticelog) (`@0.2.2`)** — shreds the parsed manifests via `ShredSpec` + `ShredExpr::Coalesce`, evaluates declarative Lattice Datalog RBAC escalation rules (`HighRiskBinding`, `SubjectMaxRisk` over `Max<Int>`), resolves namespaced `Role`/`RoleBinding` default namespaces via `--namespace`, emits causal `explain()` Proof DAGs, and runs isolated `Engine::fork()` What-If exemption checks.
+- **[`wehhew/latticelog`](https://github.com/wehhew/latticelog) (`@0.3.0`)** — shreds the parsed manifests via `ShredSpec` + `ShredExpr::Coalesce`, evaluates declarative Lattice Datalog RBAC escalation rules (`HighRiskBinding`, `SubjectMaxRisk` over `Max<Int>`), resolves namespaced `Role`/`RoleBinding` default namespaces via `--namespace`, emits causal `explain()` Proof DAGs, and runs isolated `Engine::fork()` What-If exemption checks.
 
 > **Architecture isolation**: this example owns its own `moon.work` and `moon.mod` outside the root workspace, keeping `datalog/` (`wehhew/latticelog`) strictly at **zero external dependencies**.
 

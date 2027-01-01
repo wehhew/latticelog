@@ -2,7 +2,7 @@
   "name": "latticelog-vscode",
   "displayName": "LatticeLog (Lattice Datalog)",
   "description": "Zero-dependency in-process LSP (live E001–E019 diagnostics, hover, completion, go-to-definition, quick-fixes) and TextMate syntax highlighting for wehhew/latticelog (.llog, .latticelog, .dl).",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "publisher": "wehhew",
   "license": "Apache-2.0",
   "repository": {

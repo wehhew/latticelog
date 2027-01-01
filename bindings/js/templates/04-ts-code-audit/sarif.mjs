@@ -234,7 +234,7 @@ export function buildTsAuditSarifReport({
     tool: {
       name: "latticelog-ts-code-audit",
       fullName: "LatticeLog TypeScript Architecture & Taint Auditor",
-      semanticVersion: "0.2.4",
+      semanticVersion: "0.3.0",
     },
     rules: [
       {

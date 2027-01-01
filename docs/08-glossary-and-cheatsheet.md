@@ -87,7 +87,7 @@ Safe operations *inside a loop* depend on the lattice direction. Equality checks
 
 ## 4. Public API Cheat Sheet
 
-Frozen signatures live in `datalog/pkg.generated.mbti` and `datalog/lattice/pkg.generated.mbti`. The package guide is [`datalog/README.md`](../datalog/README.md). Current package version string: `@latticelog.version()` returns `"0.2.2"`.
+Frozen signatures live in `datalog/pkg.generated.mbti` and `datalog/lattice/pkg.generated.mbti`. The package guide is [`datalog/README.md`](../datalog/README.md). Current package version string: `@latticelog.version()` returns `"0.3.0"`.
 
 | Task | Call |
 | :--- | :--- |

@@ -2056,7 +2056,7 @@ def build_sarif_report(
                 res_obj["codeFlows"] = code_flows
             results.append(res_obj)
 
-    ver = str(report.get("engine_version", "0.2.2"))
+    ver = str(report.get("engine_version", "0.3.0"))
     driver: dict[str, Any] = {
         "name": "latticelog-ci-self-audit",
         "fullName": "latticelog Dogfooding CI Self-Audit",

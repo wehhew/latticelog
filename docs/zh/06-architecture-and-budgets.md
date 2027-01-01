@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena 证据池 (只追加 Int32 图 + 标记压缩回收 GC)"]
 ```
 
-- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`v0.2.2`，`python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc3`，十进制 `1 KB = 1,000 B`，Linux `zlib 1.3.1`：`wasm-gc --release --strip`：**473.5 KB raw / 181.8 KB gz9**；`wasm --release --strip`：**482.6 KB raw / 199.4 KB gz9**，gz9 体积较 `rc2` 下降 `-19.4%`）。
+- **零第三方依赖**：纯 MoonBit 1.0 实现（仅依赖 `moonbitlang/core`），Release 产物不含 `BigInt` 或测试/quickcheck 代码泄露（`v0.3.0`，`python3 scripts/measure_wasm_size.py`，`moonc v1.0.0-rc3+59b6157b9`，十进制 `1 KB = 1,000 B`，Linux `zlib 1.3.1`：`wasm-gc --release --strip`：**474.8 KB raw / 182.4 KB gz9**；`wasm --release --strip`：**491.1 KB raw / 202.7 KB gz9**）。
 - **零引用计数循环（Zero Perceus RC Cycles）**：所有内部图结构（`ValTable`、`Table`、`FlatHashIndex`、`ProofArena`）全部用紧凑的 `UInt32` / `Int32` 数组下标互指，绝不构造循环堆指针，在引用计数目标（`wasm` / `native`）上天然零内存泄漏。
 
 ---
