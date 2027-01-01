@@ -393,7 +393,7 @@ jobs:
           moon -C tools/cli test --target native
           moon -C tools/cli test --target wasm
           node scripts/package_npm_cli.mjs --check
-          LATTICELOG_SARIF_SCHEMA_PATH="${SCHEMA_PATH}" python -m unittest tests/test_cli.py -v
+          LATTICELOG_SARIF_SCHEMA_PATH="${SCHEMA_PATH}" LATTICELOG_REQUIRE_SARIF_SCHEMA=1 python -m unittest tests/test_cli.py -v
 
       - name: Strict check, test, and verify zero-import universal linear Wasm (<= 235 KB gz9)
         run: node scripts/build_wasm_universal.mjs --test --max-gz-kb 235

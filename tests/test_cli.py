@@ -123,6 +123,11 @@ class StandaloneCliContractTests(unittest.TestCase):
             platforms,
             ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"],
         )
+        # Verify Windows pwsh fail-closed error handling + unzip workaround + macOS codesign
+        self.assertIn("$PSNativeCommandUseErrorActionPreference = $true", wf_text)
+        self.assertIn("Ensure unzip is available on PATH", wf_text)
+        self.assertIn("codesign --force --sign -", wf_text)
+        self.assertIn("LC_ALL=C sha256sum", wf_text)
 
         # Optional @latticelog/cli npm launcher package metadata must also match 4 platforms only
         npm_pkg_path = CLI_DIR / "npm" / "cli" / "package.json"
@@ -512,10 +517,10 @@ class StandaloneCliE2ETests(unittest.TestCase):
             if proc.stderr is not None:
                 proc.stderr.close()
 
-        # Verify thin @latticelog/cli Node launcher forwards args & exit code via LATTICELOG_CLI_BIN
+        # Verify thin @latticelog/cli Node launcher forwards args & trims padded LATTICELOG_CLI_BIN
         if shutil.which("node"):
             env = os.environ.copy()
-            env["LATTICELOG_CLI_BIN"] = str(self.bin_path)
+            env["LATTICELOG_CLI_BIN"] = f"  {self.bin_path}  "
             res = subprocess.run(
                 ["node", str(CLI_DIR / "npm" / "cli" / "bin" / "latticelog.mjs"), "--version"],
                 cwd=REPO_ROOT,
@@ -527,6 +532,48 @@ class StandaloneCliE2ETests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("latticelog", res.stdout)
+
+        # Verify empty explain --format mermaid outputs valid Mermaid and malformed test spec fails
+        with tempfile.TemporaryDirectory(prefix="latticelog_cli_reg_") as tmp_str:
+            tmp = Path(tmp_str)
+            prog = tmp / "p.dl"
+            prog.write_text("rel P(x: Str).\nP(\"a\").\n", encoding="utf-8")
+            m_empty = self._run_cli(
+                ["explain", str(prog), "--rel", "P", "--key", '["missing"]', "--format", "mermaid"]
+            )
+            self.assertEqual(m_empty.returncode, 0, m_empty.stderr)
+            self.assertTrue(m_empty.stdout.startswith("flowchart TD\n"))
+            self.assertIn("%% No derivation found", m_empty.stdout)
+
+            # Duplicate --query flags deduplicate cleanly in table output
+            dup_q = self._run_cli(
+                ["eval", str(prog), "--query", "P", "--query", "P", "--format", "table"]
+            )
+            self.assertEqual(dup_q.returncode, 0, dup_q.stderr)
+            self.assertEqual(dup_q.stdout.count("== P (1 row(s)) =="), 1)
+
+            # Malformed expect_rows fails instead of silently passing
+            bad_suite = tmp / "bad.test.json"
+            bad_suite.write_text(
+                json.dumps(
+                    {
+                        "name": "bad-schema",
+                        "cases": [
+                            {
+                                "name": "wrong-type",
+                                "program_file": "p.dl",
+                                "expect_rows": ["not-an-object"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_res = self._run_cli(["test", str(bad_suite), "--format", "json"])
+            self.assertEqual(bad_res.returncode, 1)
+            bad_obj = json.loads(bad_res.stdout)
+            self.assertFalse(bad_obj["ok"])
+            self.assertEqual(bad_obj["failed"], 1)
 
 
 if __name__ == "__main__":

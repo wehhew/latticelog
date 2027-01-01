@@ -286,16 +286,26 @@ fn j_get_obj(m : Map[String, Json], key : String) -> Map[String, Json]? {
 
 ///|
 fn escape_mermaid_label(s : String) -> String {
-  let sb = StringBuilder(capacity=s.length() + 8)
+  let sb = StringBuilder(capacity=s.length() + 16)
   let n = s.length()
   for i = 0; i < n; i = i + 1 {
     let cu = s.unsafe_get(i)
-    if cu == '"' {
+    if cu == '&' {
+      sb.write_string("&amp;")
+    } else if cu == '#' {
+      sb.write_string("&#35;")
+    } else if cu == '"' {
       sb.write_string("&quot;")
     } else if cu == '<' {
       sb.write_string("&lt;")
     } else if cu == '>' {
       sb.write_string("&gt;")
+    } else if cu == '[' {
+      sb.write_string("&#91;")
+    } else if cu == ']' {
+      sb.write_string("&#93;")
+    } else if cu == '`' {
+      sb.write_string("&#96;")
     } else if cu == '\n' || cu == '\r' {
       sb.write_char(' ')
     } else {
@@ -526,12 +536,29 @@ fn is_unreserved_uri_byte(b : Int) -> Bool {
 }
 
 ///|
-fn encode_sarif_uri(raw : String) -> String {
-  let sb = StringBuilder(capacity=raw.length() + 16)
-  // Normalize backslashes and strip leading "./" or "/"
-  let norm = StringBuilder(capacity=raw.length())
-  for i = 0; i < raw.length(); i = i + 1 {
-    let cu = raw.unsafe_get(i)
+fn upper_hex_nibble(n : Int) -> Char {
+  if n < 10 {
+    (0x30 + n).unsafe_to_char()
+  } else {
+    (0x41 + (n - 10)).unsafe_to_char()
+  }
+}
+
+///|
+/// Normalizes a filesystem path into a canonical RFC 3986 / SARIF 2.1.0 §3.4.3
+/// relative URI: trims whitespace, normalizes `\` -> `/`, strips leading Windows
+/// drive letters (`C:`), collapses `.` and `..` segments with a stack, and
+/// percent-encodes non-unreserved UTF-8 bytes using uppercase hex (`%20`, `%3A`).
+/// Returns `None` when the normalized path has no segments.
+fn encode_sarif_uri_opt(raw : String) -> String? {
+  let trimmed = raw.trim().to_owned()
+  if trimmed.is_empty() {
+    return None
+  }
+  // Normalize backslashes to forward slashes
+  let norm = StringBuilder(capacity=trimmed.length())
+  for i = 0; i < trimmed.length(); i = i + 1 {
+    let cu = trimmed.unsafe_get(i)
     if cu == '\\' {
       norm.write_char('/')
     } else {
@@ -539,43 +566,63 @@ fn encode_sarif_uri(raw : String) -> String {
     }
   }
   let s = norm.to_string()
-  let mut start = 0
-  while start < s.length() {
-    if s.unsafe_get(start) == '/' {
-      start = start + 1
-    } else if start + 1 < s.length() &&
-      s.unsafe_get(start) == '.' &&
-      s.unsafe_get(start + 1) == '/' {
-      start = start + 2
-    } else {
-      break
-    }
-  }
-  let sliced = s[start:].to_owned()
-  let bytes = @utf8.encode(sliced)
-  for i = 0; i < bytes.length(); i = i + 1 {
-    let b = bytes[i].to_int()
-    if b == 0x2F || is_unreserved_uri_byte(b) {
-      sb.write_char(b.unsafe_to_char())
-    } else {
-      sb.write_char('%')
-      sb.write_char(hex_nibble((b >> 4) & 0x0F))
-      sb.write_char(hex_nibble(b & 0x0F))
-    }
-  }
-  let encoded = sb.to_string()
-  if encoded.is_empty() {
-    "program.dl"
+  // Strip leading Windows drive prefix (e.g. "C:" or "C:/")
+  let start = if s.length() >= 2 &&
+    ((s.unsafe_get(0) >= 'A' && s.unsafe_get(0) <= 'Z') ||
+    (s.unsafe_get(0) >= 'a' && s.unsafe_get(0) <= 'z')) &&
+    s.unsafe_get(1) == ':' {
+    2
   } else {
-    encoded
+    0
   }
+  let path_part = s[start:].to_owned()
+  // Stack-based dot-segment collapse (never emits leading/dangling `..` or `.`)
+  let segs : Array[String] = []
+  for seg_sv in path_part.split("/") {
+    let seg = seg_sv.to_owned()
+    if seg.is_empty() || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      if !segs.is_empty() {
+        let _ = segs.pop()
+      }
+      continue
+    }
+    segs.push(seg)
+  }
+  if segs.is_empty() {
+    return None
+  }
+  let sb = StringBuilder(capacity=path_part.length() + 16)
+  for idx = 0; idx < segs.length(); idx = idx + 1 {
+    if idx > 0 {
+      sb.write_char('/')
+    }
+    let bytes = @utf8.encode(segs[idx])
+    for i = 0; i < bytes.length(); i = i + 1 {
+      let b = bytes[i].to_int()
+      if is_unreserved_uri_byte(b) {
+        sb.write_char(b.unsafe_to_char())
+      } else {
+        sb.write_char('%')
+        sb.write_char(upper_hex_nibble((b >> 4) & 0x0F))
+        sb.write_char(upper_hex_nibble(b & 0x0F))
+      }
+    }
+  }
+  Some(sb.to_string())
 }
 
 ///|
 fn row_extract_uri(row : Map[String, Json], fallback_uri : String) -> String {
   for k in ["file", "path", "uri", "source_file", "location"] {
     match j_get_str(row, k) {
-      Some(s) if !s.is_empty() => return encode_sarif_uri(s)
+      Some(s) =>
+        match encode_sarif_uri_opt(s) {
+          Some(u) => return u
+          None => ()
+        }
       _ => ()
     }
   }
@@ -586,12 +633,14 @@ fn row_extract_uri(row : Map[String, Json], fallback_uri : String) -> String {
 fn row_extract_line(row : Map[String, Json]) -> Int? {
   for k in ["line", "start_line", "startLine"] {
     match row.get(k) {
-      Some(Number(d, ..)) => {
-        let n = d.to_int()
-        if n >= 1 {
-          return Some(n)
+      Some(Number(d, ..)) =>
+        if !d.is_nan() &&
+          !d.is_inf() &&
+          d == d.trunc() &&
+          d >= 1.0 &&
+          d <= 2147483647.0 {
+          return Some(d.to_int())
         }
-      }
       Some(String(s)) => {
         let n_opt : Int64? = Some(parse_strict_decimal_i64_str(s)) catch {
           _ => None
@@ -612,7 +661,7 @@ fn format_sarif_210(
   program_file : String,
   results_by_rel : Array[(String, Array[Json])],
 ) -> Json {
-  let fallback_uri = encode_sarif_uri(program_file)
+  let fallback_uri = encode_sarif_uri_opt(program_file).unwrap_or("program.dl")
   let rules : Array[Json] = []
   let results : Array[Json] = []
   let seen_rules : Map[String, Int] = Map([])

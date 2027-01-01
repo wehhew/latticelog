@@ -195,7 +195,7 @@ fn write_ts_encode_arg(kind : TsColKind, expr : String) -> String {
 ///|
 fn write_ts_decode_cell(kind : TsColKind, raw_expr : String) -> String {
   match kind {
-    TsFloat => "(isFloatValue(\{raw_expr}) ? \{raw_expr}.value : (\{raw_expr} as number))"
+    TsFloat => "((v) => (isFloatValue(v) ? v.value : (v as number)))(\{raw_expr})"
     _ => "\{raw_expr} as \{ts_type_for_kind(kind)}"
   }
 }

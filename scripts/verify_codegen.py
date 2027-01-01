@@ -420,6 +420,7 @@ def check_generated_typescript_modules(
 
     with tempfile.TemporaryDirectory(prefix="latticelog_ts_codegen_chk_") as tmp_str:
         tmp = Path(tmp_str)
+        (tmp / "package.json").write_text('{"type": "module"}\n', encoding="utf-8")
         # Provide a local node_modules/@latticelog/core package pointing at bindings/js/dist
         pkg_root = tmp / "node_modules" / "@latticelog" / "core"
         pkg_root.mkdir(parents=True, exist_ok=True)

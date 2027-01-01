@@ -457,10 +457,11 @@ fn is_abs_path(p : String) -> Bool {
   if c0 == '/' || c0 == '\\' {
     return true
   }
-  p.length() >= 3 &&
+  // Treat Windows drive-prefixed paths (`C:\...`, `C:/...`, and drive-relative `C:foo`)
+  // as non-joinable roots so `join_rel_path("dir", "C:foo")` never emits `"dir/C:foo"`.
+  p.length() >= 2 &&
   ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) &&
-  p.unsafe_get(1) == ':' &&
-  (p.unsafe_get(2) == '/' || p.unsafe_get(2) == '\\')
+  p.unsafe_get(1) == ':'
 }
 
 ///|
@@ -525,6 +526,7 @@ fn ingest_facts_into_engine(
   }
   // Otherwise parse as JSONL (one JSON object `{"rel": "...", "row": [...] | {...}}` per non-empty line)
   let mut total : Int32 = 0
+  let budget = new_node_budget(max_arena_cells)
   let norm = normalize_lf(facts_text)
   let lines = norm.split("\n")
   let mut line_no = 0
@@ -541,6 +543,11 @@ fn ingest_facts_into_engine(
         "facts JSONL line \{line_no} must be a JSON object {\"rel\", \"row\"}",
       )
     }
+    check_strict_keys_map(
+      obj,
+      ["rel", "row"],
+      "facts JSONL line \{line_no}",
+    )
     let rel = match j_get_str(obj, "rel") {
       Some(r) => r
       None =>
@@ -558,7 +565,6 @@ fn ingest_facts_into_engine(
         )
     }
     let sch = find_rel_schema(eng, rel)
-    let budget = new_node_budget(max_arena_cells)
     let vals = decode_full_tuple_values(sch, row_j, budget)
     if eng.add_fact(rel, vals) {
       total = total + 1
@@ -577,6 +583,7 @@ fn ingest_facts_map(
   map.each((k, _v) => keys.push(k))
   keys.sort_by((a, b) => a.lexical_compare(b))
   let mut total : Int32 = 0
+  let budget = new_node_budget(max_arena_cells)
   for rel in keys {
     let rows_j = map.get(rel).unwrap()
     guard rows_j is Array(rows_arr) else {
@@ -586,7 +593,6 @@ fn ingest_facts_map(
       )
     }
     let sch = find_rel_schema(eng, rel)
-    let budget = new_node_budget(max_arena_cells)
     let decoded : Array[Array[@latticelog.Value]] = Array(
       capacity=rows_arr.length(),
     )
@@ -615,7 +621,8 @@ fn generate_bindings_for_lang(
 }
 
 ///|
-/// Canonical JSON equality helper normalizing Int64 string/number representation
+/// Canonical JSON equality helper normalizing object key order and numeric
+/// representations (e.g., `1` vs `1.0`, `1.50` vs `1.5`, exact `Int64` > 2^53)
 /// when comparing declarative golden test rows.
 fn canonical_json_str(j : Json) -> String {
   match j {
@@ -648,6 +655,29 @@ fn canonical_json_str(j : Json) -> String {
       }
       sb.write_char(']')
       sb.to_string()
+    }
+    Number(d, repr~) => {
+      match repr {
+        Some(raw) => {
+          let exact_opt : Int64? = Some(parse_rfc8259_exact_i64(raw)) catch {
+            _ => None
+          }
+          match exact_opt {
+            Some(iv) => return iv.to_string()
+            None => ()
+          }
+        }
+        None => ()
+      }
+      if !d.is_nan() && !d.is_inf() {
+        if d == d.trunc() && d >= MIN_SAFE_JSON_F64 && d <= MAX_SAFE_JSON_F64 {
+          d.to_int64().to_string()
+        } else {
+          d.to_string()
+        }
+      } else {
+        j.stringify()
+      }
     }
     _ => j.stringify()
   }
@@ -689,7 +719,13 @@ priv struct TestCaseOutcome {
 }
 
 ///|
-/// Evaluates a single resolved declarative golden test case.
+fn fail_case(name : String, msg : String) -> TestCaseOutcome {
+  { name, passed: false, failure: Some(msg) }
+}
+
+///|
+/// Evaluates a single resolved declarative golden test case with strict schema
+/// validation on all test fields so malformed assertions never silently pass.
 fn evaluate_test_case(
   name : String,
   program : String,
@@ -697,10 +733,61 @@ fn evaluate_test_case(
   facts_file_text : String?,
   shred_spec_text : String?,
 ) -> TestCaseOutcome {
-  let expect_error = j_get_str(case_obj, "expect_error")
-  let need_prov = match case_obj.get("provenance") {
-    Some(True) => true
-    _ => case_obj.contains("expect_explain")
+  let expect_error : String? = match case_obj.get("expect_error") {
+    None => None
+    Some(String(s)) => Some(s)
+    Some(_) => return fail_case(name, "`expect_error` must be a string")
+  }
+  let prov_opt : Bool? = match case_obj.get("provenance") {
+    None => None
+    Some(True) => Some(true)
+    Some(False) => Some(false)
+    Some(_) => return fail_case(name, "`provenance` must be a boolean")
+  }
+  let enc_mode : String = match case_obj.get("int_encoding") {
+    None => "number"
+    Some(String(s)) => s
+    Some(_) => return fail_case(name, "`int_encoding` must be a string")
+  }
+  let facts_map_opt : Map[String, Json]? = match case_obj.get("facts") {
+    None => None
+    Some(Object(m)) => Some(m)
+    Some(_) => return fail_case(name, "`facts` must be a JSON object")
+  }
+  let shred_pair_opt : (Json, Json)? = match
+    (case_obj.get("shred_data"), case_obj.get("shred_spec")) {
+    (None, None) => None
+    (Some(sdata), Some(sspec)) => Some((sdata, sspec))
+    _ =>
+      return fail_case(
+        name,
+        "`shred_data` and `shred_spec` must be provided together",
+      )
+  }
+  if shred_spec_text is Some(_) && facts_file_text is None {
+    return fail_case(name, "`shred_file` requires `facts_file`")
+  }
+  let exp_rows_map_opt : Map[String, Json]? = match
+    case_obj.get("expect_rows") {
+    None => None
+    Some(Object(m)) => Some(m)
+    Some(_) => return fail_case(name, "`expect_rows` must be a JSON object")
+  }
+  let exp_absent_arr_opt : Array[Json]? = match case_obj.get("expect_absent") {
+    None => None
+    Some(Array(a)) => Some(a)
+    Some(_) => return fail_case(name, "`expect_absent` must be a JSON array")
+  }
+  let exp_explain_arr_opt : Array[Json]? = match
+    case_obj.get("expect_explain") {
+    None => None
+    Some(Array(a)) => Some(a)
+    Some(_) => return fail_case(name, "`expect_explain` must be a JSON array")
+  }
+
+  let need_prov = match prov_opt {
+    Some(b) => b
+    None => exp_explain_arr_opt is Some(_)
   }
   let def = @latticelog.EngineConfig::default()
   let cfg = @latticelog.EngineConfig::new(enable_provenance=need_prov)
@@ -708,9 +795,9 @@ fn evaluate_test_case(
 
   let run_err : @latticelog.DatalogError? = try {
     eng.load_program(program)
-    match case_obj.get("facts") {
-      Some(Object(fmap)) => ignore(ingest_facts_map(eng, fmap, def.max_arena_cells()))
-      _ => ()
+    match facts_map_opt {
+      Some(fmap) => ignore(ingest_facts_map(eng, fmap, def.max_arena_cells()))
+      None => ()
     }
     match facts_file_text {
       Some(ftxt) =>
@@ -724,13 +811,13 @@ fn evaluate_test_case(
         )
       None => ()
     }
-    match (case_obj.get("shred_data"), case_obj.get("shred_spec")) {
-      (Some(sdata), Some(sspec)) => {
+    match shred_pair_opt {
+      Some((sdata, sspec)) => {
         let budget = new_node_budget(def.max_arena_cells())
         let spec = decode_shred_spec_json(sspec, budget)
         ignore(eng.load_json_shred(sdata, spec))
       }
-      _ => ()
+      None => ()
     }
     ignore(eng.run())
     None
@@ -742,38 +829,33 @@ fn evaluate_test_case(
     Some(exp_code) =>
       match run_err {
         None =>
-          return {
+          return fail_case(
             name,
-            passed: false,
-            failure: Some("expected error `\{exp_code}`, but evaluation succeeded"),
-          }
+            "expected error `\{exp_code}`, but evaluation succeeded",
+          )
         Some(e) =>
           if e.code() == exp_code {
             return { name, passed: true, failure: None }
           } else {
-            return {
+            return fail_case(
               name,
-              passed: false,
-              failure: Some(
-                "expected error `\{exp_code}`, got `\{e.code()}`: \{e.message()}",
-              ),
-            }
+              "expected error `\{exp_code}`, got `\{e.code()}`: \{e.message()}",
+            )
           }
       }
     None =>
       match run_err {
         Some(e) =>
-          return {
+          return fail_case(
             name,
-            passed: false,
-            failure: Some("unexpected error `\{e.code()}`: \{e.message()}"),
-          }
+            "unexpected error `\{e.code()}`: \{e.message()}",
+          )
         None => ()
       }
   }
 
   // Verify expect_rows
-  match j_get_obj(case_obj, "expect_rows") {
+  match exp_rows_map_opt {
     Some(exp_map) => {
       let rels : Array[String] = []
       exp_map.each((k, _v) => rels.push(k))
@@ -781,16 +863,7 @@ fn evaluate_test_case(
       for rel in rels {
         let exp_rows = match exp_map.get(rel) {
           Some(Array(a)) => a
-          _ =>
-            return {
-              name,
-              passed: false,
-              failure: Some("expect_rows.`\{rel}` must be a JSON array"),
-            }
-        }
-        let enc_mode = match j_get_str(case_obj, "int_encoding") {
-          Some(s) => s
-          None => "number"
+          _ => return fail_case(name, "expect_rows.`\{rel}` must be a JSON array")
         }
         let got_j = query_rel_to_json(
           eng,
@@ -799,13 +872,10 @@ fn evaluate_test_case(
           def.max_arena_cells(),
         ) catch {
           e =>
-            return {
+            return fail_case(
               name,
-              passed: false,
-              failure: Some(
-                "querying `\{rel}` failed with `\{e.code()}`: \{e.message()}",
-              ),
-            }
+              "querying `\{rel}` failed with `\{e.code()}`: \{e.message()}",
+            )
         }
         let got_rows = match got_j {
           Array(a) => a
@@ -824,13 +894,10 @@ fn evaluate_test_case(
         if exp_strs != got_strs {
           let exp_disp = "[" + exp_strs.join(", ") + "]"
           let got_disp = "[" + got_strs.join(", ") + "]"
-          return {
+          return fail_case(
             name,
-            passed: false,
-            failure: Some(
-              "relation `\{rel}` mismatch:\n  expected: \{exp_disp}\n  actual:   \{got_disp}",
-            ),
-          }
+            "relation `\{rel}` mismatch:\n  expected: \{exp_disp}\n  actual:   \{got_disp}",
+          )
         }
       }
     }
@@ -838,33 +905,22 @@ fn evaluate_test_case(
   }
 
   // Verify expect_absent
-  match j_get_arr(case_obj, "expect_absent") {
+  match exp_absent_arr_opt {
     Some(abs_arr) =>
       for item in abs_arr {
         guard item is Object(am) else {
-          return {
+          return fail_case(
             name,
-            passed: false,
-            failure: Some("expect_absent entries must be objects {\"rel\", \"key\"}"),
-          }
+            "expect_absent entries must be objects {\"rel\", \"key\"}",
+          )
         }
-        let rel = match j_get_str(am, "rel") {
-          Some(r) => r
-          None =>
-            return {
-              name,
-              passed: false,
-              failure: Some("expect_absent entry missing `rel`"),
-            }
+        let rel = match am.get("rel") {
+          Some(String(r)) => r
+          _ => return fail_case(name, "expect_absent entry missing string `rel`")
         }
         let key_j = match am.get("key") {
           Some(k) => k
-          None =>
-            return {
-              name,
-              passed: false,
-              failure: Some("expect_absent entry missing `key`"),
-            }
+          None => return fail_case(name, "expect_absent entry missing `key`")
         }
         let present = try {
           let sch = find_rel_schema(eng, rel)
@@ -873,55 +929,57 @@ fn evaluate_test_case(
           eng.contains_key(rel, kvals)
         } catch {
           e =>
-            return {
+            return fail_case(
               name,
-              passed: false,
-              failure: Some(
-                "expect_absent check on `\{rel}` failed with `\{e.code()}`: \{e.message()}",
-              ),
-            }
+              "expect_absent check on `\{rel}` failed with `\{e.code()}`: \{e.message()}",
+            )
         }
         if present {
-          return {
+          return fail_case(
             name,
-            passed: false,
-            failure: Some(
-              "expected key \{key_j.stringify()} to be absent from `\{rel}`, but it was present",
-            ),
-          }
+            "expected key \{key_j.stringify()} to be absent from `\{rel}`, but it was present",
+          )
         }
       }
     None => ()
   }
 
   // Verify expect_explain
-  match j_get_arr(case_obj, "expect_explain") {
+  match exp_explain_arr_opt {
     Some(exp_arr) =>
       for item in exp_arr {
         guard item is Object(em) else {
-          return {
-            name,
-            passed: false,
-            failure: Some("expect_explain entries must be objects"),
-          }
+          return fail_case(name, "expect_explain entries must be objects")
         }
-        let rel = match j_get_str(em, "rel") {
-          Some(r) => r
-          None =>
-            return {
-              name,
-              passed: false,
-              failure: Some("expect_explain entry missing `rel`"),
-            }
+        let rel = match em.get("rel") {
+          Some(String(r)) => r
+          _ => return fail_case(name, "expect_explain entry missing string `rel`")
         }
         let key_j = match em.get("key") {
           Some(k) => k
-          None =>
-            return {
-              name,
-              passed: false,
-              failure: Some("expect_explain entry missing `key`"),
+          None => return fail_case(name, "expect_explain entry missing `key`")
+        }
+        let min_nodes_opt : Int32? = match em.get("min_nodes") {
+          None => None
+          Some(v) => {
+            let parsed = parse_nonneg_int32_json(v, "min_nodes") catch {
+              e =>
+                return fail_case(
+                  name,
+                  "expect_explain.`min_nodes` invalid: \{e.message()}",
+                )
             }
+            Some(parsed)
+          }
+        }
+        let contains_rule_opt : String? = match em.get("contains_rule") {
+          None => None
+          Some(String(rname)) => Some(rname)
+          Some(_) =>
+            return fail_case(
+              name,
+              "expect_explain.`contains_rule` must be a string",
+            )
         }
         let proof_opt = try {
           let sch = find_rel_schema(eng, rel)
@@ -930,50 +988,38 @@ fn evaluate_test_case(
           eng.explain(rel, kvals)
         } catch {
           e =>
-            return {
+            return fail_case(
               name,
-              passed: false,
-              failure: Some(
-                "expect_explain on `\{rel}` failed with `\{e.code()}`: \{e.message()}",
-              ),
-            }
+              "expect_explain on `\{rel}` failed with `\{e.code()}`: \{e.message()}",
+            )
         }
         let proof = match proof_opt {
           Some(p) => p
           None =>
-            return {
+            return fail_case(
               name,
-              passed: false,
-              failure: Some(
-                "expected provenance witness for `\{rel}` key \{key_j.stringify()}, got null",
-              ),
-            }
+              "expected provenance witness for `\{rel}` key \{key_j.stringify()}, got null",
+            )
         }
-        match j_get_int(em, "min_nodes") {
+        match min_nodes_opt {
           Some(min_n) => {
             let actual_n = proof_node_count(proof)
             if actual_n < min_n {
-              return {
+              return fail_case(
                 name,
-                passed: false,
-                failure: Some(
-                  "proof for `\{rel}` had \{actual_n} nodes (< min_nodes \{min_n})",
-                ),
-              }
+                "proof for `\{rel}` had \{actual_n} nodes (< min_nodes \{min_n})",
+              )
             }
           }
           None => ()
         }
-        match j_get_str(em, "contains_rule") {
+        match contains_rule_opt {
           Some(rname) =>
             if !proof_contains_rule(proof, rname) {
-              return {
+              return fail_case(
                 name,
-                passed: false,
-                failure: Some(
-                  "proof for `\{rel}` did not contain rule `\{rname}`",
-                ),
-              }
+                "proof for `\{rel}` did not contain rule `\{rname}`",
+              )
             }
           None => ()
         }

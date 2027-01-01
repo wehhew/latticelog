@@ -20,8 +20,8 @@ const PLATFORM_PACKAGES = Object.freeze({
 });
 
 function resolveBinary() {
-  const override = process.env.LATTICELOG_CLI_BIN;
-  if (override && override.trim().length > 0) {
+  const override = process.env.LATTICELOG_CLI_BIN?.trim();
+  if (override && override.length > 0) {
     if (!fs.existsSync(override)) {
       throw new Error(`LATTICELOG_CLI_BIN does not exist: ${override}`);
     }
@@ -33,7 +33,7 @@ function resolveBinary() {
     throw new Error(
       `Unsupported platform ${process.platform}-${process.arch}. ` +
         `Supported prebuilt targets: linux-x64, linux-arm64, darwin-arm64, win32-x64. ` +
-        `You can also run via MoonBit: \`moon run tools/cli --target native\`.`,
+        `You can also run via MoonBit: \`moon -C tools/cli run --target native .\`.`,
     );
   }
   const req = createRequire(import.meta.url);

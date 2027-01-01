@@ -167,7 +167,7 @@ async fn run_eval_cmd(args : EvalArgs) -> Int32 {
     None => None
   }
 
-  let need_prov = args.provenance || args.format == "sarif"
+  let need_prov = args.provenance
   let def = @latticelog.EngineConfig::default()
   let cfg = @latticelog.EngineConfig::new(enable_provenance=need_prov)
   let eng = @latticelog.Engine::new(config=cfg)
@@ -190,7 +190,15 @@ async fn run_eval_cmd(args : EvalArgs) -> Int32 {
       }
       all
     } else {
-      args.queries
+      let dedup : Array[String] = []
+      let seen : Map[String, Bool] = Map([])
+      for q in args.queries {
+        if !seen.contains(q) {
+          seen[q] = true
+          dedup.push(q)
+        }
+      }
+      dedup
     }
 
     let results_by_rel : Array[(String, Array[Json])] = []
@@ -325,6 +333,10 @@ async fn run_explain_cmd(args : ExplainArgs) -> Int32 {
           j_obj([("ok", j_bool(true)), ("found", j_bool(false)), ("proof", Json::null())]).stringify() +
           "\n",
         )
+      } else if args.format == "mermaid" {
+        write_stdout(
+          "flowchart TD\n  %% No derivation found for \{escape_mermaid_label(args.rel)}(\{escape_mermaid_label(args.key_json)})\n",
+        )
       } else {
         write_stdout("No derivation found for \{args.rel}(\{args.key_json})\n")
       }
@@ -447,11 +459,13 @@ async fn run_test_cmd(args : TestArgs) -> Int32 {
         continue
       }
       let cname = "\{suite_name}::" + j_get_str(cm, "name").unwrap_or("case_\{idx}")
-      let prog_res : Result[String, String] = match j_get_str(cm, "program") {
-        Some(p) => Ok(p)
+      let prog_res : Result[String, String] = match cm.get("program") {
+        Some(String(p)) => Ok(p)
+        Some(_) => Err("`program` must be a string")
         None =>
-          match j_get_str(cm, "program_file") {
-            Some(pf) => read_file_or_err(join_rel_path(base_dir, pf))
+          match cm.get("program_file") {
+            Some(String(pf)) => read_file_or_err(join_rel_path(base_dir, pf))
+            Some(_) => Err("`program_file` must be a string")
             None => Err("test case missing `program` or `program_file`")
           }
       }
@@ -463,8 +477,8 @@ async fn run_test_cmd(args : TestArgs) -> Int32 {
           continue
         }
       }
-      let facts_file_text : String? = match j_get_str(cm, "facts_file") {
-        Some(ff) =>
+      let facts_file_text : String? = match cm.get("facts_file") {
+        Some(String(ff)) =>
           match read_file_or_err(join_rel_path(base_dir, ff)) {
             Ok(s) => Some(s)
             Err(m) => {
@@ -473,18 +487,46 @@ async fn run_test_cmd(args : TestArgs) -> Int32 {
               continue
             }
           }
+        Some(_) => {
+          outcomes.push({
+            name: cname,
+            passed: false,
+            failure: Some("`facts_file` must be a string"),
+          })
+          failed = failed + 1
+          continue
+        }
         None => None
       }
-      let shred_spec_text : String? = match j_get_str(cm, "shred_file") {
-        Some(sf) =>
-          match read_file_or_err(join_rel_path(base_dir, sf)) {
-            Ok(s) => Some(s)
-            Err(m) => {
-              outcomes.push({ name: cname, passed: false, failure: Some(m) })
-              failed = failed + 1
-              continue
+      let shred_spec_text : String? = match cm.get("shred_file") {
+        Some(String(sf)) =>
+          if facts_file_text is None {
+            outcomes.push({
+              name: cname,
+              passed: false,
+              failure: Some("`shred_file` requires `facts_file`"),
+            })
+            failed = failed + 1
+            continue
+          } else {
+            match read_file_or_err(join_rel_path(base_dir, sf)) {
+              Ok(s) => Some(s)
+              Err(m) => {
+                outcomes.push({ name: cname, passed: false, failure: Some(m) })
+                failed = failed + 1
+                continue
+              }
             }
           }
+        Some(_) => {
+          outcomes.push({
+            name: cname,
+            passed: false,
+            failure: Some("`shred_file` must be a string"),
+          })
+          failed = failed + 1
+          continue
+        }
         None => None
       }
       let outcome = evaluate_test_case(

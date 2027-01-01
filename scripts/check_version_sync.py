@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _STRICT_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 _MOD_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
 _DATALOG_DEP_RE = re.compile(r'"wehhew/latticelog@([^"]+)"')
+_INTERNAL_DEP_RE = re.compile(r'"(wehhew/latticelog(?:_[a-z0-9_]+)?)@([^"]+)"')
 _TS_VERSION_RE = re.compile(
     r'^export\s+const\s+VERSION(?:\s*:\s*string)?\s*=\s*["\']([^"\']+)["\']',
     re.MULTILINE,
@@ -73,7 +74,7 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             "(must be canonical SemVer MAJOR.MINOR.PATCH with ASCII digits and no leading zeros)"
         ]
 
-    # 1. Standalone MoonBit modules (module version + wehhew/latticelog@<ver> dependency)
+    # 1. Standalone MoonBit modules (module version + all wehhew/latticelog*@<ver> dependencies)
     moon_modules: list[Path] = [
         repo_root / "playground" / "moon.mod",
         repo_root / "bindings" / "js" / "bridge" / "moon.mod",
@@ -100,6 +101,13 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             errors.append(
                 f"[dep-mismatch] {rel}: wehhew/latticelog@{dep or '<missing>'} (expected {expected!r})"
             )
+        for dep_pkg, dep_ver in _INTERNAL_DEP_RE.findall(text):
+            if dep_pkg == "wehhew/latticelog":
+                continue
+            if dep_ver != expected:
+                errors.append(
+                    f"[dep-mismatch] {rel}: {dep_pkg}@{dep_ver} (expected {expected!r})"
+                )
 
     # 2. Build scripts (`EXPECTED_VERSION` strictly matches core `datalog/moon.mod`)
     build_npm_text: str | None = None

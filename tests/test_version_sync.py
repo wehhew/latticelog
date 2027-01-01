@@ -33,9 +33,10 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
         "tools/codegen/moon.mod",
         "tools/souffle_diff/moon.mod",
     ):
+        extra_dep = f'  "wehhew/latticelog_codegen@{ver}",\n' if mod_rel == "tools/cli/moon.mod" else ""
         _write_lf(
             root / mod_rel,
-            f'name = "wehhew/mod"\nversion = "{ver}"\nimport {{\n  "wehhew/latticelog@{ver}",\n}}\n',
+            f'name = "wehhew/mod"\nversion = "{ver}"\nimport {{\n  "wehhew/latticelog@{ver}",\n{extra_dep}}}\n',
         )
     _write_lf(
         root / "tools/cli/npm/cli/package.json",
@@ -100,6 +101,12 @@ class VersionSyncTests(unittest.TestCase):
             (
                 "tools/cli/moon.mod",
                 lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"'),
+            ),
+            (
+                "tools/cli/moon.mod",
+                lambda s: s.replace(
+                    '"wehhew/latticelog_codegen@0.2.2"', '"wehhew/latticelog_codegen@0.2.1"'
+                ),
             ),
             (
                 "tools/cli/npm/cli/package.json",
