@@ -34,6 +34,7 @@ class JsBindingContractTests(unittest.TestCase):
         for pat in (
             "bindings/js/dist/*",
             "bindings/js/node_modules/*",
+            "bindings/wasm-universal/dist/*",
             "node_modules/*",
             "*/node_modules/*",
             "*.tgz",
@@ -48,6 +49,7 @@ class JsBindingContractTests(unittest.TestCase):
         for entry in (
             "bindings/js/dist/",
             "bindings/js/node_modules/",
+            "bindings/wasm-universal/dist/",
             "node_modules/",
             "*.tgz",
             "*.tsbuildinfo",
@@ -56,16 +58,26 @@ class JsBindingContractTests(unittest.TestCase):
 
     def test_bridge_workspace_isolation_and_version_sync(self) -> None:
         root_work = (REPO_ROOT / "moon.work").read_text(encoding="utf-8")
-        self.assertNotIn("bindings", root_work, "bindings/js/ must stay outside root moon.work")
+        self.assertNotIn("bindings", root_work, "bindings/ must stay outside root moon.work")
 
         bridge_work = (JS_DIR / "bridge" / "moon.work").read_text(encoding="utf-8")
         self.assertIn("../../../datalog", bridge_work)
         self.assertIn('"."', bridge_work)
 
+        univ_dir = REPO_ROOT / "bindings" / "wasm-universal"
+        univ_work = (univ_dir / "moon.work").read_text(encoding="utf-8")
+        self.assertIn("../../datalog", univ_work)
+        self.assertIn('"."', univ_work)
+
         bridge_mod = (JS_DIR / "bridge" / "moon.mod").read_text(encoding="utf-8")
         self.assertIn('name = "wehhew/latticelog_js_bridge"', bridge_mod)
         self.assertIn('license = "Apache-2.0"', bridge_mod)
         self.assertIn("+missing_doc", bridge_mod)
+
+        univ_mod = (univ_dir / "moon.mod").read_text(encoding="utf-8")
+        self.assertIn('name = "wehhew/latticelog_wasm_universal"', univ_mod)
+        self.assertIn('license = "Apache-2.0"', univ_mod)
+        self.assertIn("+missing_doc", univ_mod)
 
         datalog_mod = (REPO_ROOT / "datalog" / "moon.mod").read_text(encoding="utf-8")
         m_core = re.search(r'version\s*=\s*"([^"]+)"', datalog_mod)
@@ -75,6 +87,8 @@ class JsBindingContractTests(unittest.TestCase):
 
         self.assertIn(f'version = "{core_ver}"', bridge_mod)
         self.assertIn(f'"wehhew/latticelog@{core_ver}"', bridge_mod)
+        self.assertIn(f'version = "{core_ver}"', univ_mod)
+        self.assertIn(f'"wehhew/latticelog@{core_ver}"', univ_mod)
 
         pkg = json.loads((JS_DIR / "package.json").read_text(encoding="utf-8"))
         js_ver = pkg["version"]
@@ -109,7 +123,7 @@ class JsBindingContractTests(unittest.TestCase):
             self.assertIn(required, files)
 
         exports = pkg["exports"]
-        for subpath in (".", "./proof", "./sarif", "./wasm"):
+        for subpath in (".", "./proof", "./sarif", "./wasm", "./wasm-linear"):
             self.assertIn(subpath, exports, f"package.json exports missing {subpath}")
             cond = exports[subpath]
             self.assertIsInstance(cond, dict)
@@ -121,10 +135,16 @@ class JsBindingContractTests(unittest.TestCase):
                 keys.index("import"),
                 f"exports['{subpath}'] must list 'types' before 'import'",
             )
-        wasm_cond = exports["./wasm"]
-        for required_cond in ("types", "workerd", "browser", "node", "import", "default"):
-            self.assertIn(required_cond, wasm_cond)
+        for wasm_sub in ("./wasm", "./wasm-linear"):
+            wasm_cond = exports[wasm_sub]
+            for required_cond in ("types", "workerd", "browser", "node", "import", "default"):
+                self.assertIn(required_cond, wasm_cond)
         self.assertEqual(exports.get("./latticelog.wasm"), "./dist/latticelog_core.wasm")
+        self.assertEqual(
+            exports.get("./latticelog-universal.wasm"),
+            "./dist/latticelog_universal.wasm",
+        )
+        self.assertTrue((REPO_ROOT / "wit" / "latticelog.wit").is_file(), "missing wit/latticelog.wit")
 
         templates_dir = JS_DIR / "templates"
         for tpl in (

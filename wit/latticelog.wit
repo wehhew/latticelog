@@ -1,0 +1,80 @@
+// Draft WebAssembly Component Model interface definition for LatticeLog.
+//
+// Targets Component Model / WIT tooling (e.g., `wasmtime`, `wazero`, `jco`,
+// `wit-bindgen`) on top of the zero-import linear Wasm ABI exported by
+// `bindings/wasm-universal/`.
+
+package wehhew:latticelog@0.3.0;
+
+interface engine {
+  /// Returns the underlying `wehhew/latticelog` core SemVer string.
+  version: func() -> string;
+
+  /// Statically lexes, parses, typechecks, and E006-validates a `.dl` program.
+  /// Returns a JSON-encoded `PlanSummary` envelope (`{"ok":true,"plan":...}` or `{"ok":false,...}`).
+  validate-program: func(src: string) -> string;
+
+  /// Statically validates a `.dl` program with declared custom lattices and custom functions.
+  validate-program-with: func(src: string, options-json: string) -> string;
+
+  /// Handle-backed Lattice Datalog evaluation engine instance.
+  resource instance {
+    /// Constructs an engine from an optional JSON `EngineConfig` string.
+    constructor(config-json: string);
+
+    /// Loads a Lattice Datalog program into this engine.
+    load-program: func(src: string) -> string;
+
+    /// Atomically inserts one positional-array or named-object tuple into `rel`.
+    add-fact: func(rel: string, tuple-json: string) -> string;
+
+    /// Atomically inserts a JSON array of tuples into `rel`.
+    add-facts: func(rel: string, tuples-json: string) -> string;
+
+    /// Atomically loads JSON object rows into `rel` with strict numeric validation.
+    load-json-rows: func(rel: string, rows-json: string, strict-keys: bool) -> string;
+
+    /// Selectively shreds a nested JSON document using canonical `ShredSpec` v1 JSON.
+    load-json-shred: func(data-json: string, spec-json: string) -> string;
+
+    /// Losslessly ingests a JSON document into the 4-table document graph.
+    load-json-doc: func(data-json: string, prefix: string, max-depth: s32) -> string;
+
+    /// Retracts an exact EDB tuple from `rel`.
+    retract: func(rel: string, tuple-json: string) -> string;
+
+    /// Retracts EDB facts matching a primary key from `rel`.
+    retract-key: func(rel: string, key-json: string, strict-keys: bool) -> string;
+
+    /// Runs semi-naive monotone fixed-point evaluation to convergence.
+    run: func() -> string;
+
+    /// Queries all live rows of `rel` using `int-encoding` (`number` | `string` | `tagged`).
+    query: func(rel: string, int-encoding: string, col-encodings-json: string) -> string;
+
+    /// Exports the Why-Provenance Proof DAG JSON for a primary key in `rel`.
+    explain: func(rel: string, key-json: string, strict-keys: bool) -> string;
+
+    /// Forks an isolated deep copy of this engine for What-If simulation.
+    fork: func() -> instance;
+
+    /// Clears derived IDB facts and aborted state while preserving EDB facts and program.
+    clear-derived: func() -> string;
+
+    /// Resets all loaded program schemas/rules, facts, provenance, and aborted state.
+    reset: func() -> string;
+
+    /// Returns the latest `RunStats` snapshot JSON.
+    stats: func() -> string;
+
+    /// Returns the compiled `PlanSummary` JSON.
+    explain-plan: func() -> string;
+
+    /// Reports whether the engine is currently in the aborted state.
+    is-aborted: func() -> bool;
+  }
+}
+
+world latticelog-engine {
+  export engine;
+}

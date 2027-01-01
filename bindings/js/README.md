@@ -18,9 +18,11 @@ Measured on `@latticelog/core@0.2.4` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-
 | :--- | :--- | :--- | :---: |
 | `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601,906 B` (`587.8 KiB`) raw / **`154.9 KiB` gz9** | Uses JS bridge |
 | `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `472,979 B` (`461.9 KiB`) raw / **`184.4 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
+| `@latticelog/core/wasm-linear` | Universal zero-import linear Wasm 1.0 MVP runtime (`supportsWasmLinearRuntime`, `loadWasmLinearRuntime`, `createWasmLinearEngine`) for Node 20/22/24, Cloudflare Workers, Safari, Bun, Deno | `dist/latticelog_universal.wasm` `543.6 KB` raw / **`220.9 KB` gz9** (`imports: []`) | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.7–3.6 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
-| `@latticelog/core/sarif` | Zero-dep OASIS SARIF 2.1.0 exporter mapping bounded `ProofDag`s to multi-location `codeFlows` (strict §3.38.8 `kinds`, SHA-256 `partialFingerprints`, opt-in raw `proofDag`) | `~12.3–17.0 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
-| `@latticelog/core/latticelog.wasm` | Raw `.wasm` asset export for custom bundlers or explicit byte loading (`ArrayBuffer` / `Response` / `URL`; see Workers caveat below) | `472,979 B` (`461.9 KiB`) | Asset only |
+| `@latticelog/core/sarif` | Zero-dep OASIS SARIF 2.1.0 exporter mapping bounded `ProofDag`s to multi-location `codeFlows` (strict §3.38.8 `kinds`, SHA-256 `partialFingerprints`, opt-in raw `proofDag`) | `~14.6–20.9 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
+| `@latticelog/core/latticelog.wasm` | Raw Wasm-GC `.wasm` asset export for custom bundlers or explicit byte loading (`ArrayBuffer` / `Response` / `URL`; see Workers caveat below) | `472,979 B` (`461.9 KiB`) | Asset only |
+| `@latticelog/core/latticelog-universal.wasm` | Zero-import (`imports: []`) linear Wasm 1.0 asset export (`ll_abi_version` / `ll_alloc` / `ll_free` / `ll_exec`) for Cloudflare Workers, Safari, Python (`wasmtime`), Go (`wazero`), and Rust | `543.6 KB` raw / `220.9 KB` gz9 | Asset only |
 
 ---
 
@@ -122,7 +124,27 @@ On browsers or edge runtimes (where the `browser` / `workerd` export condition r
 
 - Passing `ArrayBuffer`, `Uint8Array`, `Response`, `Promise<Response>`, or `URL` compiles the `.wasm` bytes with `{ builtins: ["js-string"], importedStringConstants: "_" }` automatically (using `WebAssembly.instantiateStreaming` for streamable `Response` objects with automatic `arrayBuffer()` fallback).
 - `createWasmEngine(config)` caches the default compiled `WasmRuntime` when no explicit `source` is provided, avoiding repeated Wasm compilation across requests.
-- **Strict-CSP & pre-compiled `WebAssembly.Module`**: passing a pre-compiled `WebAssembly.Module` bypasses the dynamic `supportsWasmRuntime()` probe (and CSP `CompileError`s never poison `cachedSupport`), enabling strict-CSP hosts without `'wasm-unsafe-eval'`. Pre-compiled modules must still have been compiled with `{ builtins: ["js-string"], importedStringConstants: "_" }`; otherwise `loadWasmRuntime()` rejects with `DatalogError` (`code: "E_WASM_UNSUPPORTED"`, `kind: "WasmUnsupported"`). Calling `new Engine()` from `@latticelog/core/wasm` without async initialization throws `code: "E_WASM_INIT_REQUIRED"` (`kind: "WasmInitRequired"`). Where static `.wasm` imports do not support `js-string` builtins (such as current Cloudflare Workers), use the default synchronous `@latticelog/core` JS ESM entrypoint.
+- **Strict-CSP & pre-compiled `WebAssembly.Module`**: passing a pre-compiled `WebAssembly.Module` bypasses the dynamic `supportsWasmRuntime()` probe (and CSP `CompileError`s never poison `cachedSupport`), enabling strict-CSP hosts without `'wasm-unsafe-eval'`. Pre-compiled modules must still have been compiled with `{ builtins: ["js-string"], importedStringConstants: "_" }`; otherwise `loadWasmRuntime()` rejects with `DatalogError` (`code: "E_WASM_UNSUPPORTED"`, `kind: "WasmUnsupported"`). Calling `new Engine()` from `@latticelog/core/wasm` without async initialization throws `code: "E_WASM_INIT_REQUIRED"` (`kind: "WasmInitRequired"`). Where static `.wasm` imports do not support `js-string` builtins (such as current Cloudflare Workers or Safari), use `@latticelog/core/wasm-linear` or the synchronous `@latticelog/core` JS ESM entrypoint.
+
+## Universal Zero-Import Linear Wasm (`@latticelog/core/wasm-linear`)
+
+`@latticelog/core/wasm-linear` runs standard WebAssembly 1.0 MVP (`imports: []`, compiled from `bindings/wasm-universal/` with `--target wasm --release --strip`, `<= 235 KB` gz9) — requiring **zero `js-string` builtins** and working identically across **Node.js 20/22/24, Cloudflare Workers (`workerd`), Safari, Chrome, Firefox, Bun, and Deno** with 100% byte-exact parity against JS ESM and Wasm-GC:
+
+```ts
+import { createWasmLinearEngine, loadWasmLinearRuntime } from "@latticelog/core/wasm-linear";
+
+const engine = await createWasmLinearEngine({ enableProvenance: true });
+try {
+  engine.loadProgram("rel Edge(a: Str, b: Str). rel Reach(a: Str, b: Str). Reach(a, b) :- Edge(a, b). Reach(a, c) :- Reach(a, b), Edge(b, c).");
+  engine.addFacts("Edge", [["a", "b"], ["b", "c"]]);
+  engine.run();
+  console.log(engine.query("Reach"));
+} finally {
+  engine.dispose();
+}
+```
+
+On Cloudflare Workers or strict-CSP hosts, pass a static `WebAssembly.Module` import (`import wasmMod from "@latticelog/core/latticelog-universal.wasm"`) directly to `loadWasmLinearRuntime(wasmMod)` or `createWasmLinearEngine(config, wasmMod)`.
 
 ---
 

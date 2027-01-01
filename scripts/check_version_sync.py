@@ -77,6 +77,7 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
     moon_modules: list[Path] = [
         repo_root / "playground" / "moon.mod",
         repo_root / "bindings" / "js" / "bridge" / "moon.mod",
+        repo_root / "bindings" / "wasm-universal" / "moon.mod",
     ]
     tools_dir = repo_root / "tools"
     if tools_dir.is_dir():

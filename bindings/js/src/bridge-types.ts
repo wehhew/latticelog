@@ -57,7 +57,7 @@ export interface RawBridgeExports {
   ll_engine_is_aborted(handle: number): string;
 }
 
-export type BridgeBackendKind = "js" | "wasm-gc";
+export type BridgeBackendKind = "js" | "wasm-gc" | "wasm-linear";
 
 export interface BridgeAdapter {
   readonly backend: BridgeBackendKind;
