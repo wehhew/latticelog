@@ -1899,7 +1899,7 @@ fn RefOracle::load_program(
         _ => ()
       }
     }
-    resolved_rules.push({ head: r.head, body, span: r.span, })
+    resolved_rules.push({ name: r.name, head: r.head, body, span: r.span, })
   }
   // Stage ground facts (FactStmt `Skip` silently skipped; hard error aborts commit!)
   let empty_env : Map[String, Value] = Map([])

@@ -1,6 +1,6 @@
-# Industrial Cookbook: Four End-to-End Recipes
+# Industrial Cookbook: Five End-to-End Recipes
 
-Four complete, copy-pasteable recipes built strictly on the public `wehhew/latticelog` API (distilled from the `T01`–`T15` end-to-end verification suite). Every snippet uses MoonBit 1.0 syntax and passes `@latticelog.validate_program(...)` with zero E003/E006 warnings.
+Five complete, copy-pasteable recipes built strictly on the public `wehhew/latticelog` API (distilled from the `T01`–`T15` end-to-end verification suite). Every snippet uses MoonBit 1.0 syntax and passes `@latticelog.validate_program(...)` with zero E003/E006 warnings.
 
 ---
 
@@ -322,6 +322,62 @@ let findings = cfg_eng.query("ConfigFinding")
 
 ---
 
+## Recipe 5: Isolated What-If Outage Simulation with `fork()`
+
+**The real-world problem**: A live shortest-path engine is already serving `Dist("api", "db") == 9` through `auth`. On-call wants to ask two What-If questions — "what if the `auth -> db` hop dies?" and "what if we then add a cheaper `api -> db` bypass?" — without mutating the live engine that other requests are still querying.
+
+`Engine::fork()` makes an isolated deep copy. Mutations on a child (`retract`, `add_fact`, `run()`) never write back to the parent. Recipe 3 applies `retract` on the live engine and fails over in place. This recipe keeps those live answers frozen and explores alternatives on disposable copies.
+
+```moonbit
+let live = @latticelog.Engine::new(
+  config=@latticelog.EngineConfig::new(enable_provenance=true),
+)
+live.load_program(
+  (
+    #|rel Link(u: Str, v: Str, w: Int).
+    #|lat Dist(u: Str, v: Str; cost: Min<Int>).
+    #|Link("api", "auth", 5).
+    #|Link("auth", "db", 4).
+    #|Link("api", "db", 20).
+    #|Dist(u, v; w) :- Link(u, v, w).
+    #|Dist(u, z; d + w) :- Dist(u, v; d), Link(v, z, w).
+  ),
+)
+ignore(live.run())
+// Dist: api->auth=5, api->db=9 (via auth), auth->db=4
+let live_paths = live.query("Dist")
+// Live proof for Dist("api", "db"): RuleDerivation value "9"
+//   premises: Dist("api", "auth")=5 + Link("auth", "db", 4)
+let live_proof = live.explain("Dist", [Str("api"), Str("db")])
+
+// What-If 1: drop the auth -> db hop on an isolated child
+let outage = live.fork()
+ignore(outage.retract("Link", [Str("auth"), Str("db"), Int(4L)]))
+ignore(outage.run())
+// Child Dist: api->auth=5, api->db=20 (direct Link). auth->db is gone.
+let outage_paths = outage.query("Dist")
+// Child proof for Dist("api", "db"): RuleDerivation value "20"
+//   premise: EdbFact Link("api", "db", 20)
+let outage_proof = outage.explain("Dist", [Str("api"), Str("db")])
+// Parent is untouched: Dist("api", "db") is still 9
+let live_after_outage = live.query("Dist")
+
+// What-If 2: chained fork adds a cheaper bypass; outage and live stay frozen
+let bypass = outage.fork()
+ignore(bypass.add_fact("Link", [Str("api"), Str("db"), Int(3L)]))
+ignore(bypass.run())
+// Grandchild Dist("api", "db") == 3; outage still 20; live still 9
+let bypass_paths = bypass.query("Dist")
+```
+
+**Why this pattern works cleanly**:
+- `fork()` deep-copies tables, indexes, `ValTable`, `ProofArena`, schemas, and rules. After the child retracts `Link("auth", "db", 4)` and re-runs, the parent still returns the original three `Dist` rows, including `api -> db = 9`.
+- `explain("Dist", [Str("api"), Str("db")])` on the live engine walks `api -> auth -> db` and records value `"9"`. The same call on the outage child records value `"20"` from the surviving direct `Link`. Pass only the two key columns.
+- A second `fork()` from the outage child can `add_fact` a cost-`3` bypass. The grandchild converges to `3`; the outage child stays at `20`; the live parent stays at `9`.
+- `fork()` raises `E018` if the source engine is aborted. Call it on a healthy engine after a successful `run()`. See [Guide 06](06-architecture-and-budgets.md) for the abort/recovery playbook.
+
+---
+
 ### Guide Navigation
 
 - **01** · [Getting Started & 10-Minute Mental Model](01-getting-started.md)
@@ -331,4 +387,5 @@ let findings = cfg_eng.query("ConfigFinding")
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md) *(you are here)*
 - **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md)
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

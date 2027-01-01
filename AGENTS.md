@@ -18,10 +18,10 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 - `tools/analysis_kit/` — standalone static-analysis rule templates (taint, constant propagation, interval bounds).
 - `tools/codegen/` — deterministic MoonBit `FromRow` struct and wrapper generator consuming `validate_program_with`.
 - `playground/` — standalone browser Offline SBOM Auditor & Lattice Datalog Playground (Wasm-GC + minified JS ESM `foreign_library`; `playground/web/dist/` is gitignored and built by `scripts/build_playground.mjs`).
-- `bindings/js/` — zero-runtime-dependency npm package `@latticelog/core` (MoonBit `bindings/js/bridge/` 21-export handle-table `foreign_library` + sync JS ESM, `/proof`, & tree-shakable Wasm-GC TypeScript SDK + 4 production templates; `bindings/js/dist/` and `bindings/js/node_modules/` are gitignored and built by `scripts/build_npm_core.mjs`).
-- `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Playground and JS binding builders, Wasm size probe, mutation & diff harnesses.
-- `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, Playground/JS binding CI contracts, and VS Code grammar parity.
-- `editors/vscode/` — static TextMate grammar (`editors/vscode/syntaxes/latticelog.tmLanguage.json`).
+- `bindings/js/` — zero-runtime-dependency npm package `@latticelog/core` (MoonBit `bindings/js/bridge/` 23-export handle-table `foreign_library` + sync JS ESM, `/proof`, `/sarif`, & tree-shakable `/wasm` & `/wasm-linear` TypeScript SDK + 4 production templates; `bindings/js/dist/` and `bindings/js/node_modules/` are gitignored and built by `scripts/build_npm_core.mjs`).
+- `tools/lsp/` & `editors/vscode/` — zero-dependency in-process JSON-RPC 2.0 LSP (`@latticelog/lsp`) and VS Code / Open VSX extension + TextMate grammar (`scripts/build_vscode_vsix.mjs`; `dist/`, `node_modules/`, `*.vsix` gitignored).
+- `scripts/` — Python/Node CI gates, hygiene, MkDocs site assembly, Playground, JS binding, CLI, and VSIX builders, Wasm size probe, mutation & diff harnesses.
+- `tests/` — Python `unittest` suites covering scripts, SQLite ground truth, Playground/JS binding/CLI/LSP CI contracts, and VS Code grammar parity.
 - `docs/`, `docs/zh/`, `mkdocs.yml` — bilingual user guides assembled into MkDocs Material.
 
 ## 2. Non-Negotiable Repository Invariants
@@ -56,18 +56,18 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | If you are modifying... | Read first | Key coupling / also check | Fast verification |
 | :--- | :--- | :--- | :--- |
 | Built-in lattices, `Interval` math, `laws.mbt`, `laws.mbtp` | [01-lattice.md](agent-docs/01-lattice.md) | `datalog/value_ops.mbt`, `datalog/arith.mbt`, `datalog/lattice/extends.mbt` | `moon test test/lattice_test.mbt --target wasm-gc` |
-| Lexer, parser, AST, builtins, type checker, E006 | [02-frontend-checker.md](agent-docs/02-frontend-checker.md) | `datalog/eval.mbt`, `editors/vscode/`, `tests/test_vscode_grammar.py` | `moon test test/frontend_test.mbt --target wasm-gc` |
+| Lexer, parser, AST, builtins, type checker, E006 | [02-frontend-checker.md](agent-docs/02-frontend-checker.md) | `datalog/eval.mbt`, `editors/vscode/`, `tools/lsp/`, `tests/test_vscode_grammar.py` | `moon test test/frontend_test.mbt --target wasm-gc` |
 | `ValId`/`ValTable`, SoA `Table`, Zone Map, `FlatHashIndex`, `PlanOp`, `eval.mbt` | [03-storage-index-plan.md](agent-docs/03-storage-index-plan.md) | `datalog/exec.mbt`, `datalog/engine.mbt`, `datalog/stage8_wbtest.mbt` | `moon test datalog/value_wbtest.mbt --target wasm-gc` |
 | `Engine`, `fork()`, `EpochWindow`, `narrow.mbt`, `ProofArena`, JSON bridge, `.mbti` | [04-engine-exec-provenance-json.md](agent-docs/04-engine-exec-provenance-json.md) | `datalog/extends.mbt`, `test/stage5_test.mbt`, `test/stage9_test.mbt` | `moon test test/engine_test.mbt --target wasm-gc` |
 | Blackbox/whitebox tests, `RefOracle`, fuzzing, diff oracles | [05-testing-and-oracles.md](agent-docs/05-testing-and-oracles.md) | `scripts/lattice_diff.py`, `scripts/souffle_diff.py`, `scripts/verify_mutations.py` | `moon test --target wasm-gc` |
-| `tools/*`, `playground/*`, `bindings/js/*`, `scripts/*`, CI workflows, MkDocs, VS Code grammar | [06-tooling-ci-and-docs.md](agent-docs/06-tooling-ci-and-docs.md) | `mkdocs.yml`, `docs/` <-> `docs/zh/`, `tests/test_*.py` | `python3 scripts/ci_self_audit.py` |
+| `tools/*`, `playground/*`, `bindings/js/*`, `scripts/*`, CI workflows, MkDocs, VS Code / LSP | [06-tooling-ci-and-docs.md](agent-docs/06-tooling-ci-and-docs.md) | `mkdocs.yml`, `docs/` <-> `docs/zh/`, `tests/test_*.py` | `python3 scripts/ci_self_audit.py` |
 
 ## 4. High-Risk Cross-File Coupling Matrix
 
 | When you change... | You MUST also update / check... |
 | :--- | :--- |
 | Add, rename, or move a `datalog/*.mbt` prod file | Update `FILE_LAYER_RANKS` in `scripts/ci_self_audit.py` and re-run `python3 scripts/ci_self_audit.py`. |
-| Add or rename a DSL builtin in `datalog/builtins.mbt` | Update `all_builtin_fn_names()`, `datalog/e006.mbt`, `datalog/eval.mbt`, `datalog/oracle_wbtest.mbt`, and `editors/vscode/syntaxes/latticelog.tmLanguage.json` (longest-first; enforced by `tests/test_vscode_grammar.py`). |
+| Add or rename a DSL builtin in `datalog/builtins.mbt` | Update `all_builtin_fn_names()`, `datalog/e006.mbt`, `datalog/eval.mbt`, `datalog/oracle_wbtest.mbt`, `editors/vscode/syntaxes/latticelog.tmLanguage.json` (longest-first; `tests/test_vscode_grammar.py`), and `tools/lsp/src/builtins.ts` (`tests/test_lsp_vscode.py`). |
 | Add a `Skip`-producing builtin | Update `expr_can_skip` (`datalog/builtins.mbt`), Kleene 3VL checks in `datalog/e006.mbt`, and error/noalloc predicates in `datalog/plan.mbt`. |
 | Add mutable state to `Engine`, `Table`, `ValTable`, `FlatHashIndex`, or `ProofArena` | Update `Engine::fork()` / `::clone()`, `Engine::clear_derived()`, `Engine::reset()`, `ValTable::snapshot()` / `rollback_to()`, and verify `datalog/stage7b_wbtest.mbt`. |
 | Change `Interval` semantics in `datalog/lattice/builtins.mbt` | Mirror exact behavior in `datalog/arith.mbt`, `datalog/value_ops.mbt`, `datalog/oracle_wbtest.mbt`, and `scripts/lattice_diff.py`. |
@@ -75,7 +75,8 @@ Standalone modules and support directories (outside root `moon.work`, never bund
 | Change `ProofNode` / `ProofAggregate` JSON export in `datalog/provenance.mbt` | Update `bindings/js/src/types.ts`, `bindings/js/src/proof.ts`, `bindings/js/test/core.test.mjs`, and isolated `tsc` assertions in `scripts/build_npm_core.mjs`. |
 | Change `PlanOp` or join/optimizer behavior | Update `datalog/plan.mbt`, `datalog/exec.mbt`, `datalog/stage8_wbtest.mbt`, and `test/stage8_test.mbt`. |
 | Change public APIs or trait `extend`s | Update `datalog/extends.mbt` / `datalog/lattice/extends.mbt`, regenerate `.mbti` via `moon -C datalog info`, and run `moon check --deny-warn`. |
-| Bump `wehhew/latticelog` or `@latticelog/core` version | Synchronize all MoonBit `moon.mod` files (`playground/`, `bindings/js/bridge/`, `tools/*/`) and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs` to `datalog/moon.mod`; keep `@latticelog/core` (`bindings/js/package.json`, `bindings/js/src/index.ts` `VERSION`, and `scripts/build_npm_core.mjs` `EXPECTED_PACKAGE_VERSION`) 3-way equal with same `major.minor` and `js_patch >= core_patch` (`scripts/check_version_sync.py`). |
+| Change `bindings/js/bridge/` (`bridge.mbt`, `value_codec.mbt`, `shred_codec.mbt`) or `bindings/wasm-universal/abi.mbt` | Keep `bindings/wasm-universal/` and `tools/cli/` byte-identical on `value_codec.mbt`/`shred_codec.mbt`, mirror all 23 `ll_*` <-> `op_*` opcodes in `abi.mbt` & `wasm-linear-shared.ts`, update `wit/latticelog.wit` & docs, and run `tests/test_js_binding.py`, `tests/test_cli.py`, and `tests/test_pr_governance.py`. |
+| Bump `wehhew/latticelog` or `@latticelog/core` version | Synchronize all MoonBit `moon.mod` files (`playground/`, `bindings/js/bridge/`, `bindings/wasm-universal/`, `tools/*/`), `tools/cli/npm/cli/package.json`, `tools/lsp/package.json`, `editors/vscode/package.json`, and `EXPECTED_VERSION` in `scripts/build_playground.mjs` & `scripts/build_npm_core.mjs` to `datalog/moon.mod`; keep `@latticelog/core` (`bindings/js/package.json`, `bindings/js/src/index.ts` `VERSION`, and `scripts/build_npm_core.mjs` `EXPECTED_PACKAGE_VERSION`) 3-way equal with same `major.minor` and `js_patch >= core_patch` (`scripts/check_version_sync.py`). |
 | Edit `docs/`, `docs/zh/`, `README*.md`, or `datalog/*/README.md` | Keep EN/ZH doc parity (`BilingualDrift`), reachability from home/`mkdocs.yml` nav (`OrphanDoc`), and `scripts/prepare_docs_site.py`. Never put relative links escaping `datalog/` in `datalog/README.md` or `datalog/lattice/README.md` (`BrokenPackageReadmeLink`), and always use absolute HTTPS URLs for the GitHub Pages Playground. |
 
 ## 5. Standard Local Verification Gate

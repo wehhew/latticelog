@@ -20,6 +20,29 @@ fn ValTable::set_len(self : ValTable, id : ValId) -> Int32 {
 }
 
 ///|
+fn ValTable::set_bsearch_pos(
+  self : ValTable,
+  lo0 : Int32,
+  hi0 : Int32,
+  target : UInt32,
+) -> Int32 {
+  let mut l = lo0
+  let mut r = hi0
+  while l < r {
+    let mid = l + ((r - l) >> 1)
+    let cur = self.set_elems[mid].0
+    if cur == target {
+      return mid
+    } else if cur < target {
+      l = mid + 1
+    } else {
+      r = mid
+    }
+  }
+  -1
+}
+
+///|
 fn ValTable::set_contains(
   self : ValTable,
   set_id : ValId,
@@ -27,40 +50,40 @@ fn ValTable::set_contains(
 ) -> Bool {
   assert_set_tag(set_id)
   let idx = set_id.payload()
-  let mut lo = self.set_offsets[idx]
-  let mut hi = self.set_offsets[idx + 1]
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    let cur = self.set_elems[mid]
-    if cur == elem {
-      return true
-    } else if cur.0 < elem.0 {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  false
+  self.set_bsearch_pos(self.set_offsets[idx], self.set_offsets[idx + 1], elem.0) >=
+  0
 }
 
 ///|
-/// Fast-path subset test `a <= b` in O(|a| + |b|) with zero allocation.
-fn ValTable::set_is_subset(self : ValTable, a : ValId, b : ValId) -> Bool {
-  assert_set_tag(a)
-  assert_set_tag(b)
-  if a == b || a == val_empty_set {
-    return true
-  }
-  let ia = a.payload()
-  let ib = b.payload()
-  let mut i = self.set_offsets[ia]
-  let end_a = self.set_offsets[ia + 1]
-  let mut j = self.set_offsets[ib]
-  let end_b = self.set_offsets[ib + 1]
-  if end_a - i > end_b - j {
+/// Zero-alloc subset check on sorted `set_elems` ranges `small <= big`.
+/// Uses narrowing binary search (`O(|small| log |big|)`) when `|small| * 8 <= |big|`,
+/// otherwise a linear two-pointer scan (`O(|small| + |big|)`).
+fn ValTable::set_range_is_subset(
+  self : ValTable,
+  s_lo : Int32,
+  s_hi : Int32,
+  b_lo : Int32,
+  b_hi : Int32,
+) -> Bool {
+  let len_s = s_hi - s_lo
+  let len_b = b_hi - b_lo
+  if len_s > len_b {
     return false
   }
-  while i < end_a && j < end_b {
+  if len_s <= len_b >> 3 {
+    let mut lo = b_lo
+    for i = s_lo; i < s_hi; i = i + 1 {
+      let pos = self.set_bsearch_pos(lo, b_hi, self.set_elems[i].0)
+      if pos < 0 {
+        return false
+      }
+      lo = pos + 1
+    }
+    return true
+  }
+  let mut i = s_lo
+  let mut j = b_lo
+  while i < s_hi && j < b_hi {
     let va = self.set_elems[i].0
     let vb = self.set_elems[j].0
     if va == vb {
@@ -72,12 +95,30 @@ fn ValTable::set_is_subset(self : ValTable, a : ValId, b : ValId) -> Bool {
       return false
     }
   }
-  i == end_a
+  i == s_hi
 }
 
 ///|
-/// Single-pass O(m + n) CSR two-pointer set union; returns `a` or `b` directly
-/// without interning when one set already subsumes the other.
+/// Fast-path subset test `a <= b` with zero allocation.
+fn ValTable::set_is_subset(self : ValTable, a : ValId, b : ValId) -> Bool {
+  assert_set_tag(a)
+  assert_set_tag(b)
+  if a == b || a == val_empty_set {
+    return true
+  }
+  let ia = a.payload()
+  let ib = b.payload()
+  self.set_range_is_subset(
+    self.set_offsets[ia],
+    self.set_offsets[ia + 1],
+    self.set_offsets[ib],
+    self.set_offsets[ib + 1],
+  )
+}
+
+///|
+/// Single-pass CSR set union with zero-alloc `b <= a` and `a <= b` fast paths;
+/// allocates and interns ONLY when neither operand subsumes the other.
 fn ValTable::set_union(
   self : ValTable,
   a : ValId,
@@ -93,12 +134,20 @@ fn ValTable::set_union(
   }
   let ia = a.payload()
   let ib = b.payload()
-  let mut i = self.set_offsets[ia]
+  let start_a = self.set_offsets[ia]
   let end_a = self.set_offsets[ia + 1]
-  let mut j = self.set_offsets[ib]
+  let start_b = self.set_offsets[ib]
   let end_b = self.set_offsets[ib + 1]
-  let len_a = end_a - i
-  let len_b = end_b - j
+  let len_a = end_a - start_a
+  let len_b = end_b - start_b
+  if len_b <= len_a && self.set_range_is_subset(start_b, end_b, start_a, end_a) {
+    return a
+  }
+  if len_a < len_b && self.set_range_is_subset(start_a, end_a, start_b, end_b) {
+    return b
+  }
+  let mut i = start_a
+  let mut j = start_b
   let out : Array[ValId] = Array(capacity=len_a + len_b)
   while i < end_a && j < end_b {
     let va = self.set_elems[i]
@@ -123,13 +172,7 @@ fn ValTable::set_union(
     out.push(self.set_elems[j])
     j += 1
   }
-  if out.length() == len_a {
-    a
-  } else if out.length() == len_b {
-    b
-  } else {
-    self.intern_sorted_set(out)
-  }
+  self.intern_sorted_set(out)
 }
 
 ///|
@@ -884,7 +927,7 @@ priv struct SetSortMemo {
 
 ///|
 fn SetSortMemo::new() -> SetSortMemo {
-  { slots: [], keys: [], vals: [] }
+  { slots: [], keys: [], vals: [], }
 }
 
 ///|
@@ -1024,11 +1067,7 @@ fn ValTable::sorted_set_semantic_memo(
     order.push(start + i)
   }
   order.sort_by((a, b) => {
-    self.semantic_compare_memo(
-      self.set_elems[a],
-      self.set_elems[b],
-      memo,
-    )
+    self.semantic_compare_memo(self.set_elems[a], self.set_elems[b], memo)
   })
   let out : Array[ValId] = Array(capacity=len)
   for i = 0; i < len; i = i + 1 {
@@ -1242,7 +1281,8 @@ fn ValTable::format_val(self : ValTable, id : ValId) -> String {
 /// Streams a deterministic human-readable representation of `Value` to `logger`
 /// using an explicit stack for nested `Set`s (Wasm32 stack-safe, zero O(depth^2) copies).
 fn write_public_value(v : Value, logger : &Logger) -> Unit {
-  let stack : Array[(Array[Value], Int32)] = []
+  let stack_arrs : Array[Array[Value]] = []
+  let stack_pos : Array[Int32] = []
   let write_leaf = fn(item : Value) -> Array[Value]? {
     match item {
       Int(i) => {
@@ -1303,23 +1343,31 @@ fn write_public_value(v : Value, logger : &Logger) -> Unit {
   }
   match write_leaf(v) {
     None => return
-    Some(xs) => stack.push((xs, 0))
+    Some(xs) => {
+      stack_arrs.push(xs)
+      stack_pos.push(0)
+    }
   }
-  while stack.length() > 0 {
-    let top_idx = stack.length() - 1
-    let (elems, pos) = stack[top_idx]
+  while stack_arrs.length() > 0 {
+    let top_idx = stack_arrs.length() - 1
+    let elems = stack_arrs[top_idx]
+    let pos = stack_pos[top_idx]
     if pos < elems.length() {
       if pos > 0 {
         logger.write_string(", ")
       }
-      stack[top_idx] = (elems, pos + 1)
+      stack_pos[top_idx] = pos + 1
       match write_leaf(elems[pos]) {
         None => ()
-        Some(sub) => stack.push((sub, 0))
+        Some(sub) => {
+          stack_arrs.push(sub)
+          stack_pos.push(0)
+        }
       }
     } else {
       logger.write_char(']')
-      ignore(stack.pop())
+      ignore(stack_arrs.pop())
+      ignore(stack_pos.pop())
     }
   }
 }
@@ -1525,11 +1573,7 @@ fn ValTable::str_split_set(
     if ids.length() >= next_compact {
       sort_dedup_valids_inplace(ids)
       let cur = ids.length()
-      let doubled = if cur >= 1_073_741_823 {
-        2_147_483_647
-      } else {
-        cur * 2
-      }
+      let doubled = if cur >= 1_073_741_823 { 2_147_483_647 } else { cur * 2 }
       next_compact = if doubled > 256 { doubled } else { 256 }
     }
   }
@@ -1723,7 +1767,8 @@ fn ValTable::val_to_str(
     written: 0,
   }
   let memo = SetSortMemo::new()
-  let stack : Array[(Array[ValId], Int32)] = []
+  let stack_arrs : Array[Array[ValId]] = []
+  let stack_pos : Array[Int32] = []
   let write_vid_leaf = fn(vid : ValId) -> Array[ValId]? raise DatalogError {
     let vt = vid.tag()
     if vt == TAG_INLINE_INT {
@@ -1782,23 +1827,31 @@ fn ValTable::val_to_str(
   }
   match write_vid_leaf(id) {
     None => ()
-    Some(xs) => stack.push((xs, 0))
+    Some(xs) => {
+      stack_arrs.push(xs)
+      stack_pos.push(0)
+    }
   }
-  while stack.length() > 0 {
-    let top_idx = stack.length() - 1
-    let (elems, pos) = stack[top_idx]
+  while stack_arrs.length() > 0 {
+    let top_idx = stack_arrs.length() - 1
+    let elems = stack_arrs[top_idx]
+    let pos = stack_pos[top_idx]
     if pos < elems.length() {
       if pos > 0 {
         w.bwrite_str(", ")
       }
-      stack[top_idx] = (elems, pos + 1)
+      stack_pos[top_idx] = pos + 1
       match write_vid_leaf(elems[pos]) {
         None => ()
-        Some(sub) => stack.push((sub, 0))
+        Some(sub) => {
+          stack_arrs.push(sub)
+          stack_pos.push(0)
+        }
       }
     } else {
       w.bwrite_ascii_char(']')
-      ignore(stack.pop())
+      ignore(stack_arrs.pop())
+      ignore(stack_pos.pop())
     }
   }
   self.intern_str(w.buf.to_string())

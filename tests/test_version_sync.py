@@ -23,18 +23,56 @@ def _write_lf(path: Path, content: str) -> None:
 def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = None) -> None:
     pkg_ver = ver if js_ver is None else js_ver
     _write_lf(root / "datalog" / "moon.mod", f'name = "wehhew/latticelog"\nversion = "{ver}"\n')
+    _write_lf(
+        root / "datalog" / "lib.mbt",
+        f'pub fn version() -> String {{\n  "{ver}"\n}}\n',
+    )
+    _write_lf(
+        root / "wit" / "latticelog.wit",
+        f"package wehhew:latticelog@{ver};\n",
+    )
     for mod_rel in (
+        "test/moon.mod",
         "playground/moon.mod",
         "bindings/js/bridge/moon.mod",
+        "bindings/wasm-universal/moon.mod",
+        "examples/k8s_yaml_audit/moon.mod",
         "tools/analysis_kit/moon.mod",
         "tools/ci_audit/moon.mod",
+        "tools/cli/moon.mod",
         "tools/codegen/moon.mod",
         "tools/souffle_diff/moon.mod",
     ):
+        extra_dep = f'  "wehhew/latticelog_codegen@{ver}",\n' if mod_rel == "tools/cli/moon.mod" else ""
         _write_lf(
             root / mod_rel,
-            f'name = "wehhew/mod"\nversion = "{ver}"\nimport {{\n  "wehhew/latticelog@{ver}",\n}}\n',
+            f'name = "wehhew/mod"\nversion = "{ver}"\nimport {{\n  "wehhew/latticelog@{ver}",\n{extra_dep}}}\n',
         )
+    _write_lf(
+        root / "tools/cli/npm/cli/package.json",
+        json.dumps(
+            {
+                "name": "@latticelog/cli",
+                "version": ver,
+                "optionalDependencies": {
+                    "@latticelog/cli-linux-x64": ver,
+                    "@latticelog/cli-linux-arm64": ver,
+                    "@latticelog/cli-darwin-arm64": ver,
+                    "@latticelog/cli-win32-x64": ver,
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+    )
+    _write_lf(
+        root / "tools/lsp/package.json",
+        json.dumps({"name": "@latticelog/lsp", "version": ver}, indent=2) + "\n",
+    )
+    _write_lf(
+        root / "editors/vscode/package.json",
+        json.dumps({"name": "latticelog-vscode", "version": ver}, indent=2) + "\n",
+    )
     _write_lf(
         root / "bindings/js/package.json",
         json.dumps({"name": "@latticelog/core", "version": pkg_ver}, indent=2) + "\n",
@@ -55,8 +93,13 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
 
 class VersionSyncTests(unittest.TestCase):
     def test_real_repo_passes(self) -> None:
+        live_mod = (REPO_ROOT / "datalog" / "moon.mod").read_text(encoding="utf-8")
+        live_ver = check_version_sync._extract_single(check_version_sync._MOD_VERSION_RE, live_mod)
+        self.assertIsNotNone(live_ver, "failed to extract live version from datalog/moon.mod")
+        assert live_ver is not None
+        self.assertIsNotNone(check_version_sync._parse_strict_semver(live_ver))
         expected, errors = check_version_sync.check_version_sync(REPO_ROOT)
-        self.assertEqual(expected, "0.2.2")
+        self.assertEqual(expected, live_ver)
         self.assertEqual(errors, [])
         self.assertEqual(check_version_sync.main(["--repo-root", str(REPO_ROOT)]), 0)
 
@@ -73,13 +116,46 @@ class VersionSyncTests(unittest.TestCase):
 
     def test_tampering_each_target_triggers_nonzero_and_exact_path(self) -> None:
         tamper_cases = [
+            ("datalog/lib.mbt", lambda s: s.replace('"0.2.2"', '"0.2.1"')),
+            ("wit/latticelog.wit", lambda s: s.replace("@0.2.2;", "@0.2.1;")),
+            ("test/moon.mod", lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"')),
+            (
+                "examples/k8s_yaml_audit/moon.mod",
+                lambda s: s.replace('"wehhew/latticelog@0.2.2"', '"wehhew/latticelog@0.2.1"'),
+            ),
             ("playground/moon.mod", lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"')),
             (
                 "tools/ci_audit/moon.mod",
                 lambda s: s.replace('"wehhew/latticelog@0.2.2"', '"wehhew/latticelog@0.2.0"'),
             ),
             (
+                "tools/cli/moon.mod",
+                lambda s: s.replace('version = "0.2.2"', 'version = "0.2.1"'),
+            ),
+            (
+                "tools/cli/moon.mod",
+                lambda s: s.replace(
+                    '"wehhew/latticelog_codegen@0.2.2"', '"wehhew/latticelog_codegen@0.2.1"'
+                ),
+            ),
+            (
+                "tools/cli/npm/cli/package.json",
+                lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
+            ),
+            (
+                "tools/lsp/package.json",
+                lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
+            ),
+            (
+                "editors/vscode/package.json",
+                lambda s: s.replace('"version": "0.2.2"', '"version": "0.2.1"'),
+            ),
+            (
                 "bindings/js/bridge/moon.mod",
+                lambda s: s.replace('version = "0.2.2"', 'version = "0.9.9"'),
+            ),
+            (
+                "bindings/wasm-universal/moon.mod",
                 lambda s: s.replace('version = "0.2.2"', 'version = "0.9.9"'),
             ),
             ("bindings/js/package.json", lambda s: s.replace('"0.2.3"', '"0.2.4"')),

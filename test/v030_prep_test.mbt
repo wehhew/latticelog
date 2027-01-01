@@ -672,3 +672,255 @@ test "v0.3.0 prep: 50-round add/retract stability with provenance off" {
 test "v0.3.0 prep: 50-round add/retract stability with provenance on" {
   v030_run_stability(true)
 }
+
+///|
+test "v0.3.0 prep (#96): 1000-round flat-memory soak with compact_values (S1 strings, S2b SetUnion, S3 Custom)" {
+  let cfg = @latticelog.EngineConfig::new(
+    max_arena_cells=25_000,
+    max_string_bytes=64_000,
+    enable_provenance=true,
+  )
+  let eng = @latticelog.Engine::new(config=cfg)
+  eng.register_lattice(
+    "LastBlob",
+    @latticelog.LatticeOps::new(join=(a, b) => {
+      match (a, b) {
+        (Custom(tag=t1, ..), Custom(tag=t2, ..)) => if t2 >= t1 { b } else { a }
+        _ => b
+      }
+    }),
+  )
+  eng.load_program(
+    (
+      #|rel S1(k: Str, v: Str).
+      #|rel S1Out(k: Str, msg: Str).
+      #|lat S2(k: Int; s: SetUnion).
+      #|lat S3(k: Int; b: LastBlob).
+      #|S1Out(k, str_concat(v, "!")) :- S1(k, v).
+    ),
+  )
+  let mut baseline_cells = 0
+  let mut baseline_bytes = 0
+  for r = 0; r < 1000; r = r + 1 {
+    let k = "k_\{r}"
+    let v = "payload_string_round_\{r}_0123456789abcdef"
+    assert_true(eng.add_fact("S1", [Str(k), Str(v)]))
+    assert_true(
+      eng.add_fact("S2", [
+        Int(1L),
+        Set([Str("tag_\{r}"), Int(r.to_int64())]),
+      ]),
+    )
+    assert_true(
+      eng.add_fact("S3", [
+        Int(1L),
+        Custom(tag=r, payload=Bytes::make(48, (r % 251).to_byte())),
+      ]),
+    )
+    ignore(eng.run())
+    assert_eq(eng.query("S1Out"), [[Str(k), Str("\{v}!")]])
+    assert_true(eng.retract("S1", [Str(k), Str(v)]))
+    assert_true(eng.retract_key("S2", [Int(1L)]))
+    assert_true(eng.retract_key("S3", [Int(1L)]))
+    ignore(eng.run())
+    if r % 20 == 19 {
+      eng.compact_values()
+      let st = eng.stats()
+      if r == 19 {
+        baseline_cells = st.arena_cells()
+        baseline_bytes = st.string_bytes()
+      } else {
+        assert_eq(st.arena_cells(), baseline_cells)
+        assert_eq(st.string_bytes(), baseline_bytes)
+      }
+    }
+  }
+  assert_eq(eng.query("S1Out").length(), 0)
+  assert_eq(eng.query("S2").length(), 0)
+  assert_eq(eng.query("S3").length(), 0)
+}
+
+///|
+test "v0.3.0 prep (#96): public max_join_steps, join_steps telemetry, resource_limit_i64 & fork-safe compact_values" {
+  let cfg = @latticelog.EngineConfig::new(enable_provenance=true).with_max_join_steps(
+    200L,
+  )
+  assert_eq(cfg.max_join_steps(), 200L)
+  let eng = @latticelog.Engine::new(config=cfg)
+  eng.load_program(
+    (
+      #|rel A(x: Int).
+      #|rel B(y: Int).
+      #|rel Hit(x: Int, y: Int).
+      #|Hit(x, y) :- A(x), B(y), x + y == -999.
+    ),
+  )
+  for i = 0; i < 30; i = i + 1 {
+    ignore(eng.add_fact("A", [Int(i.to_int64())]))
+    ignore(eng.add_fact("B", [Int(i.to_int64())]))
+  }
+  let tripped = try {
+    ignore(eng.run())
+    false
+  } catch {
+    err => {
+      assert_eq(err.kind(), ResourceLimitExceeded)
+      assert_eq(err.code(), "E017")
+      true
+    }
+  }
+  assert_true(tripped)
+  assert_true(eng.is_aborted())
+  assert_true(eng.stats().join_steps() > 200L)
+  eng.clear_derived()
+  assert_false(eng.is_aborted())
+
+  let e64 = @latticelog.DatalogError::resource_limit_i64(
+    "max_join_steps", 123_456_789_012L,
+  )
+  assert_eq(e64.code(), "E017")
+  assert_true(e64.message().contains("123456789012"))
+
+  // Fork + escaped RowView + compact_values public contract
+  let live = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  live.load_program(
+    (
+      #|rel Msg(k: Str, s: Str).
+      #|rel Tagged(k: Str, out: Str).
+      #|Tagged(k, str_concat(s, "_v1")) :- Msg(k, s), s != "skip_me".
+    ),
+  )
+  for i = 0; i < 30; i = i + 1 {
+    ignore(live.add_fact("Msg", [Str("tmp_\{i}"), Str("dead_str_\{i}")]))
+  }
+  ignore(live.add_fact("Msg", [Str("ok"), Str("hello")]))
+  ignore(live.run())
+  for i = 0; i < 30; i = i + 1 {
+    ignore(live.retract("Msg", [Str("tmp_\{i}"), Str("dead_str_\{i}")]))
+  }
+  ignore(live.run())
+  let before_exp = live.explain("Tagged", [Str("ok"), Str("hello_v1")])
+  let forked = live.fork()
+  let saved : Array[@latticelog.RowView] = []
+  live.query_rows("Tagged", rv => saved.push(rv))
+  let before_bytes = live.stats().string_bytes()
+  live.compact_values()
+  assert_true(live.stats().string_bytes() < before_bytes)
+  assert_eq(live.explain("Tagged", [Str("ok"), Str("hello_v1")]), before_exp)
+  assert_eq(saved[0].get_str(1), "hello_v1")
+  assert_eq(forked.explain("Tagged", [Str("ok"), Str("hello_v1")]), before_exp)
+  assert_true(forked.add_fact("Msg", [Str("ok2"), Str("world")]))
+  ignore(forked.run())
+  assert_true(forked.query("Tagged").contains([Str("ok2"), Str("world_v1")]))
+  assert_false(live.query("Tagged").contains([Str("ok2"), Str("world_v1")]))
+}
+
+///|
+test "issue97 public API: O(1) point lookups, atomic add_facts, needs_run, RowView & empty-name E004" {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+
+  // C1: empty-name E004 parity with validate_program_with
+  let bad_lat : Result[Unit, @latticelog.DatalogError] = try
+    Ok(eng.register_lattice("", @latticelog.LatticeOps::new(join=(a, _b) => a)))
+  catch {
+    e => Err(e)
+  }
+  assert_eq(bad_lat.unwrap_err().code(), "E004")
+
+  let bad_fn : Result[Unit, @latticelog.DatalogError] = try
+    Ok(eng.register_fn("", 1, _args => Int(0L)))
+  catch {
+    e => Err(e)
+  }
+  assert_eq(bad_fn.unwrap_err().code(), "E004")
+
+  eng.register_lattice(
+    "KeepFirst",
+    @latticelog.LatticeOps::new(join=(a, _b) => a),
+  )
+  assert_false(eng.needs_run())
+
+  eng.load_program(
+    (
+      #|rel Edge(u: Str, v: Str).
+      #|rel Reach(u: Str, v: Str).
+      #|lat Tags(k: Str; s: SetUnion).
+      #|lat Win(k: Str; r: Interval).
+      #|lat Blob(k: Str; b: KeepFirst).
+      #|Reach(u, v) :- Edge(u, v).
+      #|Reach(u, w) :- Reach(u, v), Edge(v, w).
+      #|Win(k; iv_add(iv_meet(r, iv_le(5)), iv(1, 1))) :- Win(k; r).
+    ),
+  )
+  assert_true(eng.needs_run())
+
+  // Atomic batch add_facts + rollback on bad row
+  let added = eng.add_facts("Edge", [
+    [Str("a"), Str("b")],
+    [Str("b"), Str("c")],
+    [Str("a"), Str("b")],
+  ])
+  assert_eq(added, 2)
+  assert_eq(eng.count_rows("Edge"), 2)
+
+  let cells_before = eng.stats().arena_cells()
+  let bad_batch : Result[Int32, @latticelog.DatalogError] = try
+    Ok(
+      eng.add_facts("Edge", [
+        [Str("c"), Str("d")],
+        [Str("bad_type"), Int(1L)],
+      ]),
+    )
+  catch {
+    e => Err(e)
+  }
+  assert_eq(bad_batch.unwrap_err().code(), "E004")
+  assert_eq(eng.count_rows("Edge"), 2)
+  assert_eq(eng.stats().arena_cells(), cells_before)
+  assert_false(eng.is_aborted())
+
+  ignore(eng.add_fact("Tags", [Str("k1"), Set([Str("y"), Str("x")])]))
+  ignore(eng.add_fact("Blob", [Str("b1"), Custom(tag=42, payload=b"\xAB\xCD")]))
+  ignore(eng.run())
+  assert_false(eng.needs_run())
+  assert_eq(eng.count_rows("Reach"), 3)
+
+  // Zero-alloc point lookup verification via public Engine::stats()
+  let st0 = eng.stats()
+  assert_true(eng.contains_key("Reach", [Str("a"), Str("c")]))
+  assert_false(eng.contains_key("Reach", [Str("never_seen_u"), Str("never_seen_v")]))
+  assert_eq(
+    eng.query_key("Tags", [Str("k1")]),
+    Some([Str("k1"), Set([Str("x"), Str("y")])]),
+  )
+  assert_eq(eng.query_key("Tags", [Str("never_seen_tag_key")]), None)
+  assert_true(eng.query_key_row("Reach", [Str("never_seen_1"), Str("never_seen_2")]) is None)
+  let st1 = eng.stats()
+  assert_eq(st1.arena_cells(), st0.arena_cells())
+  assert_eq(st1.string_bytes(), st0.string_bytes())
+
+  // C3: widenable recursive Interval staged visibility + needs_run()
+  assert_true(eng.add_fact("Win", [Str("w1"), Interval(lo=Some(0L), hi=Some(0L))]))
+  assert_false(eng.contains_key("Win", [Str("w1")]))
+  assert_true(eng.needs_run())
+  ignore(eng.run())
+  assert_false(eng.needs_run())
+  let rv_win = eng.query_key_row("Win", [Str("w1")]).unwrap()
+  assert_eq(rv_win.col_name(0), Some("k"))
+  assert_eq(rv_win.col_name(1), Some("r"))
+  assert_eq(rv_win.col_name(2), None)
+  assert_eq(rv_win.col_names(), ["k", "r"])
+  assert_true(rv_win.get_interval(1) is Some(_))
+
+  let rv_tags = eng.query_key_row("Tags", [Str("k1")]).unwrap()
+  assert_eq(rv_tags.get_set(1), [Str("x"), Str("y")])
+  assert_eq(rv_tags.to_values(), [Str("k1"), Set([Str("x"), Str("y")])])
+
+  let rv_blob = eng.query_key_row("Blob", [Str("b1")]).unwrap()
+  assert_eq(rv_blob.get_custom(1), (42, b"\xAB\xCD"))
+}
+

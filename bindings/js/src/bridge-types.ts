@@ -7,6 +7,7 @@ export interface RawBridgeExports {
   ll_version(): string;
   ll_validate_program(src: string): string;
   ll_validate_program_with(src: string, options_json: string): string;
+  ll_validate_program_diagnostics(src: string, options_json: string): string;
   ll_engine_new(config_json: string): string;
   ll_engine_dispose(handle: number): void;
   ll_engine_load_program(handle: number, src: string): string;
@@ -57,13 +58,14 @@ export interface RawBridgeExports {
   ll_engine_is_aborted(handle: number): string;
 }
 
-export type BridgeBackendKind = "js" | "wasm-gc";
+export type BridgeBackendKind = "js" | "wasm-gc" | "wasm-linear";
 
 export interface BridgeAdapter {
   readonly backend: BridgeBackendKind;
   version(): string;
   validateProgram(src: string): string;
   validateProgramWith(src: string, optionsJson: string): string;
+  validateProgramDiagnostics(src: string, optionsJson: string): string;
   engineNew(configJson: string): string;
   engineDispose(handle: number): void;
   engineLoadProgram(handle: number, src: string): string;
@@ -154,6 +156,11 @@ export function createBridgeAdapter(
     validateProgram: (src) => raw.ll_validate_program(assertStringArg(src, "src")),
     validateProgramWith: (src, optionsJson) =>
       raw.ll_validate_program_with(
+        assertStringArg(src, "src"),
+        assertStringArg(optionsJson, "options"),
+      ),
+    validateProgramDiagnostics: (src, optionsJson) =>
+      raw.ll_validate_program_diagnostics(
         assertStringArg(src, "src"),
         assertStringArg(optionsJson, "options"),
       ),

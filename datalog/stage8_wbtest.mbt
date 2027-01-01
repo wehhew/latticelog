@@ -496,6 +496,7 @@ test "stage8: ProbeIntersectMin enforces EpochWindow on BOTH sides in recursive 
     enable_provenance: false,
     isolated_rhs: false,
     dedup_sets: [],
+    dedup_base: 0,
     staged_novel: 0,
   }
   eng.exec_ops(br1.ops, 0, regs, ctx)

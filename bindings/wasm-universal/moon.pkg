@@ -1,0 +1,15 @@
+import {
+  "moonbitlang/core/int64",
+  "moonbitlang/core/json",
+  "wehhew/latticelog",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "wasm": {
+      "export-memory-name": "memory",
+    },
+  },
+)

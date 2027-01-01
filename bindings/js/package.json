@@ -1,6 +1,6 @@
 {
   "name": "@latticelog/core",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Zero-dependency Lattice Datalog engine with monotone fixed-point evaluation, static E006 loop-safety checking, and Why-Provenance Proof DAGs for Node.js, Edge Workers, and Browsers.",
   "license": "Apache-2.0",
   "author": "wehhew",
@@ -42,6 +42,11 @@
       "import": "./dist/proof.js",
       "default": "./dist/proof.js"
     },
+    "./sarif": {
+      "types": "./dist/sarif.d.ts",
+      "import": "./dist/sarif.js",
+      "default": "./dist/sarif.js"
+    },
     "./wasm": {
       "types": "./dist/wasm.d.ts",
       "workerd": "./dist/wasm-browser.js",
@@ -50,7 +55,16 @@
       "import": "./dist/wasm-browser.js",
       "default": "./dist/wasm-browser.js"
     },
-    "./latticelog.wasm": "./dist/latticelog_core.wasm"
+    "./wasm-linear": {
+      "types": "./dist/wasm-linear.d.ts",
+      "workerd": "./dist/wasm-linear-browser.js",
+      "browser": "./dist/wasm-linear-browser.js",
+      "node": "./dist/wasm-linear-node.js",
+      "import": "./dist/wasm-linear-browser.js",
+      "default": "./dist/wasm-linear-browser.js"
+    },
+    "./latticelog.wasm": "./dist/latticelog_core.wasm",
+    "./latticelog-universal.wasm": "./dist/latticelog_universal.wasm"
   },
   "files": [
     "dist/",

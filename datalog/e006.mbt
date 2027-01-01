@@ -21,7 +21,7 @@ priv struct ValToneEnv {
 
 ///|
 fn ValToneEnv::new() -> ValToneEnv {
-  { idx: Map([]), vals: [] }
+  { idx: Map([]), vals: [], }
 }
 
 ///|
@@ -49,6 +49,119 @@ fn is_non_discrete(active_tone : ValToneEnv, vname : String) -> Bool {
   match active_tone.get(vname) {
     Some(Discrete) | None => false
     Some(_) => true
+  }
+}
+
+///|
+fn lattice_kind_name(lat : LatticeKind) -> String {
+  match lat {
+    MinInt => "Min<Int>"
+    MaxInt => "Max<Int>"
+    MinFloat => "Min<Float>"
+    MaxFloat => "Max<Float>"
+    BoolOr => "BoolOr"
+    BoolAnd => "BoolAnd"
+    SetUnion => "SetUnion"
+    Flat(c) => "Flat<\{col_type_name(c)}>"
+    Interval => "Interval"
+    Custom(n) => n
+  }
+}
+
+///|
+fn val_tone_name(t : ValTone) -> String {
+  match t {
+    Mono(lat) => "Mono(\{lattice_kind_name(lat)})"
+    _ => "NonMono"
+  }
+}
+
+///|
+fn var_tone_desc(active_tone : ValToneEnv, vname : String) -> String {
+  if vname == "" {
+    return "lattice variable"
+  }
+  match active_tone.get(vname) {
+    Some(Mono(lat)) => "`\{vname}` (\{lattice_kind_name(lat)})"
+    _ => "`\{vname}`"
+  }
+}
+
+///|
+fn e006_var_err(
+  active_tone : ValToneEnv,
+  prefix : String,
+  vname : String,
+  mid : String,
+  rel : String,
+  sp : Span,
+) -> (String, Span)? {
+  Some(("\{prefix}\{var_tone_desc(active_tone, vname)}\{mid}\{rel}`", sp))
+}
+
+///|
+fn first_non_discrete_pat(
+  pats : Array[Pattern],
+  lat_val : Pattern?,
+  active_tone : ValToneEnv,
+) -> (String, Span)? {
+  for kp in pats {
+    if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
+      return Some((vname, vsp))
+    }
+  }
+  if lat_val is Some(Var(vname, vsp)) && is_non_discrete(active_tone, vname) {
+    return Some((vname, vsp))
+  }
+  None
+}
+
+///|
+fn find_expr_var(
+  expr : Expr,
+  active_tone : ValToneEnv?,
+  dep_owner : Map[String, Int32]?,
+  want_u : Int32,
+) -> (String, Span)? {
+  match expr {
+    Var(name, sp) => {
+      let matched = match active_tone {
+        Some(at) => is_non_discrete(at, name)
+        None =>
+          match dep_owner {
+            Some(dm) => dm.get(name) == Some(want_u)
+            None => false
+          }
+      }
+      if matched {
+        Some((name, sp))
+      } else {
+        None
+      }
+    }
+    Unary(_, inner, _) => find_expr_var(inner, active_tone, dep_owner, want_u)
+    Binary(_, l, r, _) =>
+      match find_expr_var(l, active_tone, dep_owner, want_u) {
+        Some(res) => Some(res)
+        None => find_expr_var(r, active_tone, dep_owner, want_u)
+      }
+    LitSet(elems, _) | Call(_, elems, _) => {
+      for e in elems {
+        if find_expr_var(e, active_tone, dep_owner, want_u) is Some(res) {
+          return Some(res)
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+///|
+fn find_non_discrete_expr_var(expr : Expr, active_tone : ValToneEnv) -> String {
+  match find_expr_var(expr, Some(active_tone), None, 0) {
+    Some((v, _)) => v
+    None => ""
   }
 }
 
@@ -297,19 +410,9 @@ fn eval_expr_tone(
           } else {
             NonMono
           }
-        Size =>
-          if tones[0] == Mono(SetUnion) {
-            Mono(MaxInt)
-          } else {
-            NonMono
-          }
+        Size => if tones[0] == Mono(SetUnion) { Mono(MaxInt) } else { NonMono }
         // Flat ops
-        IsTop =>
-          if tones[0] is Mono(Flat(_)) {
-            Mono(BoolOr)
-          } else {
-            NonMono
-          }
+        IsTop => if tones[0] is Mono(Flat(_)) { Mono(BoolOr) } else { NonMono }
         FlatAdd | FlatSub | FlatMul =>
           match (tones[0], tones[1]) {
             (Mono(Flat(Int)), Discrete)
@@ -403,20 +506,22 @@ fn check_rule_monotonicity(
     match rule.body[b_idx] {
       LetBind(target~, expr~, ..) => {
         if active_lat_owner.contains(target) {
+          let vctx = var_tone_desc(active_tone, target)
           return Some(
             (
-              "`let \{target}` unified with active same-stratum lattice variable",
+              "`let` target \{vctx} unified with active lattice variable",
               expr.span(),
             ),
           )
         }
         let tone = eval_expr_tone(expr, active_tone, env)
         if tone == NonMono {
+          let vctx = var_tone_desc(
+            active_tone,
+            find_non_discrete_expr_var(expr, active_tone),
+          )
           return Some(
-            (
-              "non-monotone `let \{target}` expression on same-stratum lattice variable",
-              expr.span(),
-            ),
+            ("non-monotone `let \{target}` on \{vctx} (NonMono)", expr.span()),
           )
         }
         active_tone.set(target, tone)
@@ -430,66 +535,63 @@ fn check_rule_monotonicity(
   for idx = 0; idx < rule.body.length(); idx = idx + 1 {
     match rule.body[idx] {
       PosAtom(atom) => {
-        for kp in atom.keys {
-          if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
-            return Some(
-              (
-                "lattice variable `\{vname}` escapes into key column of `\{atom.rel}`",
-                vsp,
-              ),
-            )
-          }
+        if first_non_discrete_pat(atom.keys, None, active_tone)
+          is Some((vname, vsp)) {
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " escapes into key column of `",
+            atom.rel,
+            vsp,
+          )
         }
         if atom.lat_val is Some(Var(vname, vsp)) &&
           is_non_discrete(active_tone, vname) &&
           active_lat_owner.get(vname) != Some(idx) {
-          return Some(
-            (
-              "non-discrete variable `\{vname}` matched in lattice column of `\{atom.rel}`",
-              vsp,
-            ),
+          return e006_var_err(
+            active_tone,
+            "non-discrete variable ",
+            vname,
+            " matched in lattice column of `",
+            atom.rel,
+            vsp,
           )
         }
       }
-      NegAtom(atom, _) => {
-        for kp in atom.keys {
-          if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
-            return Some(
-              (
-                "lattice variable `\{vname}` used inside negated atom `not \{atom.rel}`",
-                vsp,
-              ),
-            )
-          }
-        }
-        if atom.lat_val is Some(Var(vname, vsp)) &&
-          is_non_discrete(active_tone, vname) {
-          return Some(
-            (
-              "lattice variable `\{vname}` used inside negated atom `not \{atom.rel}`",
-              vsp,
-            ),
+      NegAtom(atom, _) =>
+        if first_non_discrete_pat(atom.keys, atom.lat_val, active_tone)
+          is Some((vname, vsp)) {
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " used inside negated atom `not ",
+            atom.rel,
+            vsp,
           )
         }
-      }
       AggBind(atom~, ..) => {
-        for kp in atom.keys {
-          if kp is Var(vname, vsp) && is_non_discrete(active_tone, vname) {
-            return Some(
-              (
-                "lattice variable `\{vname}` used as group-by key in `agg over \{atom.rel}`",
-                vsp,
-              ),
-            )
-          }
+        if first_non_discrete_pat(atom.keys, None, active_tone)
+          is Some((vname, vsp)) {
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " used as group-by key in `agg over ",
+            atom.rel,
+            vsp,
+          )
         }
         if atom.lat_val is Some(Var(vname, vsp)) &&
           is_non_discrete(active_tone, vname) {
-          return Some(
-            (
-              "lattice variable `\{vname}` used inside `agg over \{atom.rel}`",
-              vsp,
-            ),
+          return e006_var_err(
+            active_tone,
+            "lattice variable ",
+            vname,
+            " used inside `agg over ",
+            atom.rel,
+            vsp,
           )
         }
       }
@@ -502,9 +604,13 @@ fn check_rule_monotonicity(
     if item is Filter(e) {
       let t = eval_expr_tone(e, active_tone, env)
       if t != Discrete && t != Mono(BoolOr) {
+        let vctx = var_tone_desc(
+          active_tone,
+          find_non_discrete_expr_var(e, active_tone),
+        )
         return Some(
           (
-            "non-monotone or anti-monotone filter on lattice variable in the same stratum",
+            "non-monotone filter on \{vctx} (tone \{val_tone_name(t)}, requires Discrete or Mono(BoolOr))",
             e.span(),
           ),
         )
@@ -515,11 +621,13 @@ fn check_rule_monotonicity(
   // Pass D: Head keys must be `Discrete`; Head lattice value must be `Discrete` or `Mono(head_lat)`
   for ke in rule.head.keys {
     if eval_expr_tone(ke, active_tone, env) != Discrete {
-      return Some(
-        (
-          "lattice variable escapes into key column of head `\{rule.head.rel}`",
-          ke.span(),
-        ),
+      return e006_var_err(
+        active_tone,
+        "lattice variable ",
+        find_non_discrete_expr_var(ke, active_tone),
+        " escapes into key column of head `",
+        rule.head.rel,
+        ke.span(),
       )
     }
   }
@@ -532,9 +640,13 @@ fn check_rule_monotonicity(
         NonMono => false
       }
       if !ok {
+        let vctx = var_tone_desc(
+          active_tone,
+          find_non_discrete_expr_var(ve, active_tone),
+        )
         return Some(
           (
-            "head value expression of `\{rule.head.rel}` is non-monotone or antitone wrt target lattice",
+            "head value of `\{rule.head.rel}` on \{vctx} has tone \{val_tone_name(t)}, incompatible with `\{lattice_kind_name(head_lat)}`",
             ve.span(),
           ),
         )
@@ -552,6 +664,79 @@ fn check_rule_monotonicity(
 /// target, and any cycle across `let` and `agg` bindings. A `LetBind` targeting
 /// an already `PosAtom`-bound variable (`CheckLetEq`) does not own downstream
 /// dependency edges, preventing false cycles on post-agg `CheckLetEq`.
+fn collect_expr_bind_deps(
+  expr : Expr,
+  target : String,
+  pos_vars : Map[String, Int32],
+  dep_owner : Map[String, Int32],
+  src : String,
+  out : Array[Int32],
+) -> Unit raise DatalogError {
+  match expr {
+    LitInt(_)
+    | LitFloat(_)
+    | LitBool(_)
+    | LitStr(_)
+    | LitTop(_)
+    | LitIntervalEmpty(_) => ()
+    Var(vname, vsp) => {
+      if vname == target && !pos_vars.contains(target) {
+        raise DatalogError::make(
+          UnboundVariable,
+          "cyclic `let` dependency: `\{target}` references itself",
+          span=vsp,
+          source=src,
+        )
+      }
+      if dep_owner.get(vname) is Some(dep_u) {
+        out.push(dep_u)
+      }
+    }
+    Unary(_, inner, _) =>
+      collect_expr_bind_deps(inner, target, pos_vars, dep_owner, src, out)
+    Binary(_, l, r, _) => {
+      collect_expr_bind_deps(l, target, pos_vars, dep_owner, src, out)
+      collect_expr_bind_deps(r, target, pos_vars, dep_owner, src, out)
+    }
+    LitSet(elems, _) | Call(_, elems, _) =>
+      for e in elems {
+        collect_expr_bind_deps(e, target, pos_vars, dep_owner, src, out)
+      }
+  }
+}
+
+///|
+fn find_bind_dep_error_info(
+  item : BodyItem,
+  dep_owner : Map[String, Int32],
+  want_u : Int32,
+) -> (String, Span, Bool) {
+  match item {
+    LetBind(expr~, ..) =>
+      match find_expr_var(expr, None, Some(dep_owner), want_u) {
+        Some((vname, vsp)) => (vname, vsp, false)
+        None => abort("unreachable")
+      }
+    AggBind(target~, atom~, ..) => {
+      for kp in atom.keys {
+        if kp is Var(vname, vsp) &&
+          vname != target &&
+          dep_owner.get(vname) == Some(want_u) {
+          return (vname, vsp, true)
+        }
+      }
+      if atom.lat_val is Some(Var(vname, vsp)) &&
+        vname != target &&
+        dep_owner.get(vname) == Some(want_u) {
+        return (vname, vsp, true)
+      }
+      abort("unreachable")
+    }
+    _ => abort("unreachable")
+  }
+}
+
+///|
 fn topo_sort_binds(
   rule : RuleStmt,
   pos_vars : Map[String, Int32],
@@ -613,91 +798,81 @@ fn topo_sort_binds(
   if m == 0 {
     return []
   }
-  let state = Array::make(m, 0) // 0=unvisited, 1=visiting, 2=done
-  let order : Array[Int32] = Array(capacity=m)
-
-  let collect_node_edges = fn(
-    u : Int32,
-  ) -> Array[(Int32, String, Span, Bool)] raise DatalogError {
-    let edges : Array[(Int32, String, Span, Bool)] = []
-    let b_idx = bind_indices[u]
-    match rule.body[b_idx] {
-      LetBind(target~, expr~, ..) => {
-        let deps : Array[(String, Span)] = []
-        collect_expr_vars(expr, deps)
-        for pair in deps {
-          let (vname, vsp) = pair
-          if vname == target && !pos_vars.contains(target) {
-            raise DatalogError::make(
-              UnboundVariable,
-              "cyclic `let` dependency: `\{target}` references itself",
-              span=vsp,
-              source=src,
-            )
-          }
-          if dep_owner.get(vname) is Some(dep_u) {
-            edges.push((dep_u, vname, vsp, false))
-          }
-        }
-      }
+  let adj : Array[Array[Int32]] = Array::makei(m, _ => [])
+  for u = 0; u < m; u = u + 1 {
+    let edges = adj[u]
+    match rule.body[bind_indices[u]] {
+      LetBind(target~, expr~, ..) =>
+        collect_expr_bind_deps(expr, target, pos_vars, dep_owner, src, edges)
       AggBind(target~, atom~, ..) => {
         for kp in atom.keys {
-          if kp is Var(vname, vsp) && vname != target {
+          if kp is Var(vname, _) && vname != target {
             if dep_owner.get(vname) is Some(dep_u) {
-              edges.push((dep_u, vname, vsp, true))
+              edges.push(dep_u)
             }
           }
         }
-        if atom.lat_val is Some(Var(vname, vsp)) && vname != target {
+        if atom.lat_val is Some(Var(vname, _)) && vname != target {
           if dep_owner.get(vname) is Some(dep_u) {
-            edges.push((dep_u, vname, vsp, true))
+            edges.push(dep_u)
           }
         }
       }
       _ => ()
     }
-    edges
   }
-
-  let dfs_stack : Array[(Int32, Array[(Int32, String, Span, Bool)], Int32)] = []
+  let state = Array::make(m, 0) // 0=unvisited, 1=visiting, 2=done
+  let order : Array[Int32] = Array(capacity=m)
+  let dfs_u : Array[Int32] = []
+  let dfs_ei : Array[Int32] = []
   for start = 0; start < m; start = start + 1 {
     if state[start] != 0 {
       continue
     }
     state[start] = 1
-    dfs_stack.push((start, collect_node_edges(start), 0))
-    while dfs_stack.length() > 0 {
-      let top = dfs_stack.length() - 1
-      let (u, edges, ei) = dfs_stack[top]
+    dfs_u.push(start)
+    dfs_ei.push(0)
+    while dfs_u.length() > 0 {
+      let top = dfs_u.length() - 1
+      let u = dfs_u[top]
+      let ei = dfs_ei[top]
+      let edges = adj[u]
       if ei < edges.length() {
-        dfs_stack[top] = (u, edges, ei + 1)
-        let (dep_u, vname, vsp, is_agg) = edges[ei]
+        dfs_ei[top] = ei + 1
+        let dep_u = edges[ei]
         if state[dep_u] == 1 {
-          if is_agg {
-            raise DatalogError::make(
-              UnboundVariable,
-              "cyclic dependency between `agg` and `let` involving `\{vname}`",
-              span=vsp,
-              source=src,
-              hint="break the cycle between `agg` group-by variables and `let` bindings",
-            )
+          let (vname, vsp, is_agg) = find_bind_dep_error_info(
+            rule.body[bind_indices[u]],
+            dep_owner,
+            dep_u,
+          )
+          let msg = if is_agg {
+            "cyclic dependency between `agg` and `let` involving `\{vname}`"
           } else {
-            raise DatalogError::make(
-              UnboundVariable,
-              "cyclic dependency involving `\{vname}`",
-              span=vsp,
-              source=src,
-              hint="break the cycle between `let` and `agg` bindings",
-            )
+            "cyclic dependency involving `\{vname}`"
           }
+          let hint = if is_agg {
+            "break the cycle between `agg` group-by variables and `let` bindings"
+          } else {
+            "break the cycle between `let` and `agg` bindings"
+          }
+          raise DatalogError::make(
+            UnboundVariable,
+            msg,
+            span=vsp,
+            source=src,
+            hint~,
+          )
         } else if state[dep_u] == 0 {
           state[dep_u] = 1
-          dfs_stack.push((dep_u, collect_node_edges(dep_u), 0))
+          dfs_u.push(dep_u)
+          dfs_ei.push(0)
         }
       } else {
         state[u] = 2
         order.push(bind_indices[u])
-        ignore(dfs_stack.pop())
+        ignore(dfs_u.pop())
+        ignore(dfs_ei.pop())
       }
     }
   }
@@ -712,7 +887,8 @@ fn tarjan_scc(n : Int32, adj : Array[Array[Int32]]) -> Array[Array[Int32]] {
   let on_stack = Array::make(n, false)
   let stack : Array[Int32] = []
   let sccs : Array[Array[Int32]] = []
-  let call_stack : Array[(Int32, Int32)] = []
+  let call_v : Array[Int32] = []
+  let call_ei : Array[Int32] = []
   let mut next_idx = 0
 
   for start = 0; start < n; start = start + 1 {
@@ -724,21 +900,24 @@ fn tarjan_scc(n : Int32, adj : Array[Array[Int32]]) -> Array[Array[Int32]] {
     next_idx += 1
     stack.push(start)
     on_stack[start] = true
-    call_stack.push((start, 0))
-    while call_stack.length() > 0 {
-      let top = call_stack.length() - 1
-      let (v, ei) = call_stack[top]
+    call_v.push(start)
+    call_ei.push(0)
+    while call_v.length() > 0 {
+      let top = call_v.length() - 1
+      let v = call_v[top]
+      let ei = call_ei[top]
       let nbrs = adj[v]
       if ei < nbrs.length() {
         let w = nbrs[ei]
-        call_stack[top] = (v, ei + 1)
+        call_ei[top] = ei + 1
         if index[w] == -1 {
           index[w] = next_idx
           lowlink[w] = next_idx
           next_idx += 1
           stack.push(w)
           on_stack[w] = true
-          call_stack.push((w, 0))
+          call_v.push(w)
+          call_ei.push(0)
         } else if on_stack[w] {
           if index[w] < lowlink[v] {
             lowlink[v] = index[w]
@@ -758,9 +937,10 @@ fn tarjan_scc(n : Int32, adj : Array[Array[Int32]]) -> Array[Array[Int32]] {
           comp.sort_by((a, b) => a.compare(b))
           sccs.push(comp)
         }
-        ignore(call_stack.pop())
-        if call_stack.length() > 0 {
-          let parent = call_stack[call_stack.length() - 1].0
+        ignore(call_v.pop())
+        ignore(call_ei.pop())
+        if call_v.length() > 0 {
+          let parent = call_v[call_v.length() - 1]
           if lowlink[v] < lowlink[parent] {
             lowlink[parent] = lowlink[v]
           }

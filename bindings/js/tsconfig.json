@@ -18,7 +18,9 @@
   "include": [
     "src/index.ts",
     "src/proof.ts",
+    "src/sarif.ts",
     "src/wasm.ts",
+    "src/wasm-linear.ts",
     "src/engine.ts",
     "src/errors.ts",
     "src/values.ts",
@@ -26,6 +28,7 @@
     "src/types.ts",
     "src/bridge-types.ts",
     "src/wasm-shared.ts",
+    "src/wasm-linear-shared.ts",
     "src/bridge-js.d.ts"
   ]
 }

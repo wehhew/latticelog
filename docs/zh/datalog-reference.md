@@ -18,9 +18,10 @@
 | **[02. DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)** | 9 种内置统一提升格的选型策略、自定义 `LatticeOps` 与 `check_lattice_laws` 公理自检、`agg` 分层聚合、无环 `let` 绑定，以及 Kleene 三值逻辑 `Skip` |
 | **[03. E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)** | `E001`–`E019` 全量错误码速查 + 6 个高频 `^~~~` 报错反例与精确拆层修复方法 |
 | **[04. 溯源 DAG、JSON 桥接与 `FromRow`](04-provenance-json-rowview.md)** | `explain()` 6 类 JSON 节点协议（含 `Narrowed`）、`ShredSpec` + `Coalesce` 选择性拆解、4 表无 Schema `load_json_doc`、无损 `Int64` 编解码与零 JSON `RowView` 性能对比 |
-| **[05. 四大工业实战范例（Cookbook）](05-cookbook.md)** | 4 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽 |
+| **[05. 五大工业实战范例（Cookbook）](05-cookbook.md)** | 5 套完整落地案例：企业 RBAC 权限审计、CycloneDX SBOM 漏洞与许可证传染、有环微服务最短延迟与故障切换、SSA `Flat<Int>` 常量传播 + `Interval` 循环加宽、`fork()` 隔离 What-If 断链推演 |
 | **[06. 内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)** | `ValId` 值驻留、列式（SoA）`Table`、`FlatHashIndex`、`EpochWindow`、`ProofArena` 标记-压缩回收、6 项资源硬预算调优与 `aborted` 事务锁恢复 |
 | **[07. 生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)** | 看清 `datalog/` 内核如何零污染驱动浏览器 Playground、`@latticelog/core` npm SDK、`wehhew/latticelog-mcp` 与仓内 `tools/*` |
+| **[08. 术语表与速查手册](08-glossary-and-cheatsheet.md)** | 常用术语、DSL/API 速查、`E001`–`E019` 一览，以及阅读手册时最常见的疑问 |
 | **[`wehhew/latticelog/lattice` 独立格包指南](lattice-reference.md)** | 不引入 Datalog 引擎，单独复用数学格、饱和 `Interval` 区间算术与代数公理检验器 |
 
 ---
@@ -82,7 +83,7 @@ test "validate embedded policy rules" {
 }
 ```
 
-如果规则用到了自定义格或自定义函数，可直接使用 `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` 进行纯静态校验，无需提前构造运行期闭包。此外 `Value` 已实现 `Show`（支持 `val.to_string()` 与字符串插值）。
+如果规则用到了自定义格或自定义函数，可直接使用 `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` 进行纯静态校验，无需提前构造运行期闭包；面向 IDE/LSP 或 CI 需要单次扫描收集多条独立语法、类型、分层（`E003`）与单调性（`E006`）错误并获取 `rel`/`lat` 精确声明位置（`RelDeclSpan`）的场景，可调用 `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)`，返回可 JSON 序列化的 `DiagnosticReport { plan, diagnostics, decl_spans }`。此外 `Value` 已实现 `Show`（支持 `val.to_string()` 与字符串插值）。
 
 ---
 
@@ -95,6 +96,7 @@ test "validate embedded policy rules" {
 | 列类型（`ColType`） | `Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, `Any` | 没有 SQL 里的 `NULL`；查不到某个主键即代表格底值 `Bottom` |
 | 原始事实 | `Edge("a", "b", 4).` / `Dist("a", "b"; 4).` | 支持常量表达式（例如 `iv(0, 10)`、`set[1, 2]`） |
 | 推导规则 | `Head(...) :- Body1, Body2, ... .` | 必须满足范围受限（`E002`，结论里的变量必须在肯定条件中绑定）和分层规则（`E003`/`E006`） |
+| 规则注解 | `@rule("stable.id") Head(...) :- Body.` | 可选非空稳定规则 ID，原样输出到 `explain()` 溯源图 `RuleDerivation.rule_name`；未加注解的规则保持原有源码切片 |
 | 分层否定 | `not Blocked(x)` / `not Score(x; 99)` | “分层”指先等被否定表整张算完再做判断；`not Atom(...)` 专用于表记录否定，布尔值取反请用 `!expr` |
 | 无环 `let` 绑定 | `let next = d + w` | 多个 `let` 之间不能循环引用（构成无环图 DAG）；算出的普通离散变量可以直接和肯定条件（`PosAtom`）的列做等值匹配（`CheckLetEq`） |
 | 分层聚合 | `let n = agg count() over Edge(x, _)` | 支持 `count()`、`count_distinct(col)`、`sum(col)`、`min(col)`、`max(col)`、`collect_set(col)`。空分组时 `count`/`count_distinct`/`sum`/`collect_set` 分别绑定为 `0`/`0`/`0` 或 `0.0`/`set[]`，`min`/`max` 则跳过当前规则。`Int` 求和采用 128 位精确累加器防溢出；`Float` 求和严格按规范逻辑主键序从左到右累加；`collect_set` 受 `MAX_SET_DEPTH = 64` 与 `max_arena_cells` 预算保护 |
@@ -244,11 +246,12 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 
 ## 资源预算、事务锁与增量计算语义
 
-`EngineConfig::new(...)` 提供 6 项面向 Wasm32 内存安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）、`widen_thresholds`（阈值加宽列表）、`narrow_iterations`（有界窄化步数）与 `enable_provenance`（溯源开关）：
+`EngineConfig::new(...)` 与 `EngineConfig::with_max_join_steps(...)` 提供 7 项面向 Wasm32 内存与 CPU 安全上限的硬预算控制（`max_iterations` 最大迭代轮数、`max_join_steps` 最大连接探测步数、`max_facts` 最大事实数、`max_arena_cells` 最大表单元数、`max_index_entries` 最大索引项数、`max_string_bytes` 最大字符串字节数、`max_proof_nodes` 最大溯源节点数），并支持配置 `widen_delay`（加宽触发延迟）、`widen_thresholds`（阈值加宽列表）、`narrow_iterations`（有界窄化步数）与 `enable_provenance`（溯源开关）：
 
-- **原子化加载与写入**：`load_program`、`add_fact`、`load_json_*` 任一环节出错都会干净回滚 `ValTable`（值驻留池），不会遗留半成品，也不会将引擎标记为 `aborted`。
-- **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线，引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
-- **隔离的 What-If 沙盒分叉（`Engine::fork()`）与长驻服务 `reset()`**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），是临时 What-If 推演的首选方式。若在长驻流式服务中持续灌入大量新值并反复 `clear_derived()`，请定期调用 `Engine::reset()` 以回收单调增长的 `ValTable` 常量池（正常非中止态 `clear_derived()` 保留 `ValTable` 以保障逃逸 `RowView` 安全）。
+- **原子化加载与写入**：`load_program`、`add_fact`、`add_facts`（单 epoch 原子批量写入）、`load_json_*` 任一环节出错都会干净回滚 `ValTable`（值驻留池），不会遗留半成品，也不会将引擎标记为 `aborted`。`register_lattice` / `register_fn` 与 `validate_program_with` 一致拒绝空名称（`E004`）。
+- **零分配 `O(1)` 主键点查与 `needs_run()`**：可通过 `count_rows`、`contains_key`、`query_key` 与 `query_key_row` 以 `O(1)` 复杂度直接按主键查询（免全表排序，命中与未命中均零 `ValTable` 写入）；可通过 `needs_run()` 检测待重算层、回撤层或可加宽递归格（如递归 `Interval`）暂存在 EDB 中的未物化事实。
+- **运行期事务锁与恢复**：如果在 `run()` 期间遇到算术故障（`/ 0`、`% 0`、`INT64_MIN / -1`、整数溢出、`NaN`/`±Inf`）或撞上任意一项预算红线（含通过 `RunStats::join_steps()` 与 `DatalogError::resource_limit_i64` 暴露的 `max_join_steps`），引擎会自动置位事务锁 `engine.is_aborted() == true`，防止读出不一致的中间结果；此时可在锁定态直接调用 `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str`（均纯只读不分配新 `ValTable` 槽位）撤回问题原始事实（EDB），再执行 `clear_derived()` 即可解锁并重新干净运行。
+- **隔离的 What-If 沙盒分叉（`Engine::fork()`）、原位池压缩（`Engine::compact_values()`）与 `reset()`**：`Engine::fork()` 会完整深拷贝全部可变底层表页、值驻留池、索引、分层状态、溯源节点与注册表（`aborted` 态报 `EngineAborted`），是临时 What-If 推演的首选方式。若在长驻流式服务中持续灌入并撤回大量新字符串、`SetUnion` 集合或 `Custom(Bytes)` 载荷，请定期调用 `Engine::compact_values()` 原位回收无引用的 `ValTable` 常量池而无需丢失活跃表、规则或 `explain()` 溯源图（`compact_values()` 天生 fork-safe 并切换全新 `ValTable` 以保障逃逸 `RowView` 安全；仅需清空全部模式与数据时才调用 `Engine::reset()`）。
 - **增量、窄化与 E006 边界契约**：不含加宽格的计算层在 `add_fact` 后执行真正的半朴素增量推进，并跳过未受影响的底层（`RunStats::strata_evaluated()`）。含可加宽格（`Interval` 或自定义 `widen`）的递归层在上游变更时自动对其所在层及下游闭包做整层重算（`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`）；开启 `narrow_iterations > 0` 时，有界窄化仅收紧可窄化格并保持健全的 Tarski 后不动点 $T_P(I^*) \sqsubseteq I^*$，不重算同 SCC 内的非窄化表。`E006` 保障无报错值域上的求值顺序合流性（且同 SCC 内禁止 `Flat<Any>` 进入 `flat_add`/`flat_sub`/`flat_mul`）；运行期算术错误（例如 `BoolOr` 短路 `v || (1 / 0 == 0)` 触发 `E010` 或 `Min<Int>` `INT64_MAX + 1` 触发 `E011`）严格遵循 fail-fast 立即中止。
 
 ---
@@ -276,9 +279,9 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 | **B7-narrow** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=4`） | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50 变量带守卫 `Interval`（`widen_thresholds` + `narrow_iterations=4`） | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm 产物体积**（实测于 **`v0.2.2`**，复现命令 `python3 scripts/measure_wasm_size.py`，**`moonc v1.0.0-rc3`**、Linux `zlib 1.3.1`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
-- `wasm-gc --release --strip`：**473.5 KB raw / 181.8 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**467.2 KB raw / 178.2 KB gz9**
-- `wasm --release --strip`：**482.6 KB raw / 199.4 KB gz9**（gz9 较 `moonc v1.0.0-rc2` 的 `555.4 KB / 247.5 KB` 下降 **`-19.4%`**）；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**474.0 KB raw / 195.9 KB gz9**
+**Release Wasm 产物体积**（实测于 **`v0.3.0`**，复现命令 `python3 scripts/measure_wasm_size.py`，**`moonc v1.0.0-rc3+59b6157b9`**、Linux `zlib 1.3.1`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**474.8 KB raw / 182.4 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**465.2 KB raw / 178.8 KB gz9**
+- `wasm --release --strip`：**491.1 KB raw / 202.7 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**482.5 KB raw / 199.6 KB gz9**
 
 本地复现命令：
 
@@ -304,7 +307,7 @@ python3 scripts/measure_wasm_size.py
 | **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（6 类节点含 `Narrowed` + 标记-压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `Coalesce`、`load_json_doc`） | 无 | 无 |
 | **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`，Linux + Windows 四端 CI），零第三方依赖，64 位 Soufflé + 纯 Python Lattice 预言机双异构差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
 
-> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.2.x` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层有意选择了“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除已规划在 `v0.3.0` 中实现。
+> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.3.x` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层继续采用“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除**未包含在 `v0.3.0` 中**，已延期至 `v1.1+` 并按真实负载火焰图按需启动。
 
 ---
 

@@ -27,6 +27,16 @@ fn MinInt::eq_values(self : MinInt, other : MinInt) -> Bool {
 }
 
 ///|
+#proof_pure
+fn MinInt::leq_values(self : MinInt, other : MinInt) -> Bool {
+  match (self, other) {
+    (Bottom, _) => true
+    (Val(_), Bottom) => false
+    (Val(a), Val(b)) => a >= b
+  }
+}
+
+///|
 pub impl Lattice for MinInt with fn bottom() {
   Bottom
 }
@@ -38,11 +48,7 @@ pub impl Lattice for MinInt with fn join(self, other) {
 
 ///|
 pub impl Lattice for MinInt with fn leq(self, other) {
-  match (self, other) {
-    (Bottom, _) => true
-    (Val(_), Bottom) => false
-    (Val(a), Val(b)) => a >= b
-  }
+  self.leq_values(other)
 }
 
 ///|
@@ -74,6 +80,16 @@ fn MaxInt::eq_values(self : MaxInt, other : MaxInt) -> Bool {
 }
 
 ///|
+#proof_pure
+fn MaxInt::leq_values(self : MaxInt, other : MaxInt) -> Bool {
+  match (self, other) {
+    (Bottom, _) => true
+    (Val(_), Bottom) => false
+    (Val(a), Val(b)) => a <= b
+  }
+}
+
+///|
 pub impl Lattice for MaxInt with fn bottom() {
   Bottom
 }
@@ -85,11 +101,7 @@ pub impl Lattice for MaxInt with fn join(self, other) {
 
 ///|
 pub impl Lattice for MaxInt with fn leq(self, other) {
-  match (self, other) {
-    (Bottom, _) => true
-    (Val(_), Bottom) => false
-    (Val(a), Val(b)) => a <= b
-  }
+  self.leq_values(other)
 }
 
 ///|
@@ -239,8 +251,18 @@ fn BoolOr::join_values(self : BoolOr, other : BoolOr) -> BoolOr {
 fn BoolOr::eq_values(self : BoolOr, other : BoolOr) -> Bool {
   match (self, other) {
     (Bottom, Bottom) => true
-    (Val(a), Val(b)) => a == b
+    (Val(a), Val(b)) => if a { b } else { !b }
     _ => false
+  }
+}
+
+///|
+#proof_pure
+fn BoolOr::leq_values(self : BoolOr, other : BoolOr) -> Bool {
+  match (self, other) {
+    (Bottom, _) => true
+    (Val(_), Bottom) => false
+    (Val(a), Val(b)) => !a || b
   }
 }
 
@@ -256,11 +278,7 @@ pub impl Lattice for BoolOr with fn join(self, other) {
 
 ///|
 pub impl Lattice for BoolOr with fn leq(self, other) {
-  match (self, other) {
-    (Bottom, _) => true
-    (Val(_), Bottom) => false
-    (Val(a), Val(b)) => !a || b
-  }
+  self.leq_values(other)
 }
 
 ///|
@@ -290,8 +308,18 @@ fn BoolAnd::join_values(self : BoolAnd, other : BoolAnd) -> BoolAnd {
 fn BoolAnd::eq_values(self : BoolAnd, other : BoolAnd) -> Bool {
   match (self, other) {
     (Bottom, Bottom) => true
-    (Val(a), Val(b)) => a == b
+    (Val(a), Val(b)) => if a { b } else { !b }
     _ => false
+  }
+}
+
+///|
+#proof_pure
+fn BoolAnd::leq_values(self : BoolAnd, other : BoolAnd) -> Bool {
+  match (self, other) {
+    (Bottom, _) => true
+    (Val(_), Bottom) => false
+    (Val(a), Val(b)) => a || !b
   }
 }
 
@@ -307,11 +335,7 @@ pub impl Lattice for BoolAnd with fn join(self, other) {
 
 ///|
 pub impl Lattice for BoolAnd with fn leq(self, other) {
-  match (self, other) {
-    (Bottom, _) => true
-    (Val(_), Bottom) => false
-    (Val(a), Val(b)) => a || !b
-  }
+  self.leq_values(other)
 }
 
 ///|
@@ -326,6 +350,62 @@ pub(all) enum Flat[T] {
   Bottom
   Const(T)
   Top
+}
+
+///|
+#proof_pure
+fn Flat::join_i64(self : Flat[Int64], other : Flat[Int64]) -> Flat[Int64] {
+  match self {
+    Bottom => other
+    Top => Top
+    Const(a) =>
+      match other {
+        Bottom => Const(a)
+        Top => Top
+        Const(b) => if a == b { Const(a) } else { Top }
+      }
+  }
+}
+
+///|
+#proof_pure
+fn Flat::eq_i64(self : Flat[Int64], other : Flat[Int64]) -> Bool {
+  match self {
+    Bottom =>
+      match other {
+        Bottom => true
+        _ => false
+      }
+    Top =>
+      match other {
+        Top => true
+        _ => false
+      }
+    Const(a) =>
+      match other {
+        Const(b) => a == b
+        _ => false
+      }
+  }
+}
+
+///|
+#proof_pure
+fn Flat::leq_i64(self : Flat[Int64], other : Flat[Int64]) -> Bool {
+  match self {
+    Bottom => true
+    Top =>
+      match other {
+        Top => true
+        _ => false
+      }
+    Const(a) =>
+      match other {
+        Bottom => false
+        Top => true
+        Const(b) => a == b
+      }
+  }
 }
 
 ///|
@@ -986,7 +1066,7 @@ pub impl WideningLattice for Interval with fn narrow(self, other) {
 /// ```
 #derive(Eq, @debug.Debug)
 struct ValSet[T] {
-  elems : Array[T]?
+  elems : FixedArray[T]?
 }
 
 ///|
@@ -1024,7 +1104,7 @@ pub fn[T : Compare] ValSet::from_array(xs : ArrayView[T]) -> ValSet[T] {
       dedup.push(x)
     }
   }
-  { elems: Some(dedup), }
+  { elems: Some(FixedArray::from_array(dedup)), }
 }
 
 ///|
@@ -1099,7 +1179,7 @@ pub fn[T : Compare] ValSet::intersect(
           j += 1
         }
       }
-      { elems: Some(out), }
+      { elems: Some(FixedArray::from_array(out)), }
     }
   }
 }
@@ -1146,7 +1226,7 @@ pub impl[T : Compare] Lattice for ValSet[T] with fn join(self, other) {
         out.push(b[j])
         j += 1
       }
-      { elems: Some(out), }
+      { elems: Some(FixedArray::from_array(out)), }
     }
   }
 }

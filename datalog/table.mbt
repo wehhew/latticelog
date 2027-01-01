@@ -426,7 +426,7 @@ fn EdbStore::rebuild_slots(self : EdbStore, cap : Int32) -> Unit {
 }
 
 ///|
-fn EdbStore::find_idx(self : EdbStore, row : ArrayView[ValId]) -> Int32 {
+fn EdbStore::find_slot(self : EdbStore, row : ArrayView[ValId]) -> Int32 {
   if self.entries.length() == 0 {
     return -1
   }
@@ -442,7 +442,7 @@ fn EdbStore::find_idx(self : EdbStore, row : ArrayView[ValId]) -> Int32 {
       return -1
     }
     if edb_row_equals(self.entries[idx], row, self.row_width) {
-      return idx
+      return pos
     }
     pos = (pos + 1) & mask
   }
@@ -451,7 +451,7 @@ fn EdbStore::find_idx(self : EdbStore, row : ArrayView[ValId]) -> Int32 {
 
 ///|
 fn EdbStore::contains(self : EdbStore, row : ArrayView[ValId]) -> Bool {
-  self.find_idx(row) >= 0
+  self.find_slot(row) >= 0
 }
 
 ///|
@@ -477,7 +477,7 @@ fn EdbStore::insert(
   row : ArrayView[ValId],
   vt : ValTable,
 ) -> Bool raise DatalogError {
-  if self.find_idx(row) >= 0 {
+  if self.find_slot(row) >= 0 {
     return false
   }
   let next_len = self.entries.length() + 1
@@ -532,23 +532,69 @@ fn EdbStore::fit_slots(self : EdbStore) -> Unit {
 }
 
 ///|
-/// Removes exact `row` from `EdbStore`, returning `true` iff it existed.
+/// Removes exact `row` from `EdbStore` via Knuth Algorithm R backward-shift + 25% shrink
+/// hysteresis, returning `true` iff it existed.
 fn EdbStore::remove_exact(
   self : EdbStore,
   row : ArrayView[ValId],
   vt : ValTable,
 ) -> Bool {
-  let idx = self.find_idx(row)
-  if idx < 0 {
+  let pos_idx = self.find_slot(row)
+  if pos_idx < 0 {
     return false
   }
+  if self.row_width == 0 {
+    ignore(self.entries.pop())
+    vt.refund_ext(self.entry_cells())
+    return true
+  }
+  let idx = self.slots.unsafe_get(pos_idx)
+  let mask = self.mask
+  // Step 1: Knuth Algorithm R backward-shift BEFORE mutating `entries`
+  let mut hole = pos_idx
+  let mut cur = (hole + 1) & mask
+  while true {
+    let next_idx = self.slots.unsafe_get(cur)
+    if next_idx == -1 {
+      break
+    }
+    let nat = (hash_valids_fixed(self.entries[next_idx], self.row_width) &
+    mask.reinterpret_as_uint()).reinterpret_as_int()
+    if ((hole - nat) & mask) < ((cur - nat) & mask) {
+      self.slots.unsafe_set(hole, next_idx)
+      hole = cur
+    }
+    cur = (cur + 1) & mask
+  }
+  self.slots.unsafe_set(hole, -1)
+  // Step 2: Swap-move `last -> idx` and rewrite `last`'s slot pointer
   let last = self.entries.length() - 1
   if idx != last {
-    self.entries[idx] = self.entries[last]
+    let last_row = self.entries[last]
+    let h_last = hash_valids_fixed(last_row, self.row_width)
+    let mut pos_last = (h_last & mask.reinterpret_as_uint()).reinterpret_as_int()
+    while self.slots.unsafe_get(pos_last) != last {
+      pos_last = (pos_last + 1) & mask
+    }
+    self.slots.unsafe_set(pos_last, idx)
+    self.entries[idx] = last_row
   }
   ignore(self.entries.pop())
   vt.refund_ext(self.entry_cells())
-  self.fit_slots()
+  // Step 3: Shrink `slots` with 25% hysteresis (`len <= cap / 4`, or 0 when empty)
+  let new_len = self.entries.length()
+  let old_cap = self.slots.length()
+  let mut target_cap = old_cap
+  if new_len == 0 {
+    target_cap = 0
+  } else {
+    while target_cap > 16 && new_len <= target_cap >> 2 {
+      target_cap = target_cap >> 1
+    }
+  }
+  if target_cap < old_cap {
+    self.rebuild_slots(target_cap)
+  }
   true
 }
 
@@ -560,6 +606,20 @@ fn EdbStore::remove_key(
   key_arity : Int32,
   vt : ValTable,
 ) -> Bool {
+  if key_arity == self.row_width {
+    return self.remove_exact(key, vt)
+  }
+  if key_arity == 0 {
+    let n = self.entries.length()
+    if n == 0 {
+      return false
+    }
+    vt.refund_ext(n * self.entry_cells())
+    self.entries.clear()
+    self.slots = []
+    self.mask = -1
+    return true
+  }
   let mut removed = 0
   let mut i = 0
   while i < self.entries.length() {
@@ -903,6 +963,20 @@ fn Table::zone_clear_all(self : Table) -> Unit {
 }
 
 ///|
+/// Marks every existing Zone Map page invalid so summaries lazily recompute on demand.
+fn Table::zone_invalidate_all(self : Table) -> Unit {
+  for c = 0; c < self.zone_maps.length(); c = c + 1 {
+    match self.zone_maps.unsafe_get(c) {
+      None => ()
+      Some(IntZone(_, _, valid)) | Some(FloatZone(_, _, valid)) =>
+        for p = 0; p < valid.length(); p = p + 1 {
+          valid[p] = false
+        }
+    }
+  }
+}
+
+///|
 /// Returns `true` iff every row on `page` is guaranteed to violate at least one
 /// `ZonePred` in `preds`. Lazily recomputes dirty pages on demand.
 fn Table::zone_page_excluded(
@@ -1150,6 +1224,26 @@ fn Table::rebuild_pk_slots(
   self.pk_mask = mask
   if new_cap < old_cap {
     budget.refund(old_cap - new_cap)
+  }
+}
+
+///|
+/// Unconditionally clears and reinserts all `0 ..< self.len` rows into `pk_slots`
+/// in place (unlike `rebuild_pk_slots`, never no-ops when `new_cap == old_cap`).
+fn Table::rehash_pk_slots_in_place(self : Table) -> Unit {
+  let cap = self.pk_slots.length()
+  if self.key_arity == 0 || cap == 0 {
+    return
+  }
+  self.pk_slots.fill(-1)
+  let mask = self.pk_mask
+  for tid = 0; tid < self.len; tid = tid + 1 {
+    let h = hash_row_pk(self.cols, self.key_arity, tid)
+    let mut pos = (h & mask.reinterpret_as_uint()).reinterpret_as_int()
+    while self.pk_slots.unsafe_get(pos) != -1 {
+      pos = (pos + 1) & mask
+    }
+    self.pk_slots.unsafe_set(pos, tid)
   }
 }
 

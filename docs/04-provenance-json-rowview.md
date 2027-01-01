@@ -65,7 +65,7 @@ Every entry under `"nodes"` has one of six `"type"` values:
 | `type` | Exact JSON Fields | What It Means & Optional Fields |
 | :--- | :--- | :--- |
 | `EdbFact` | `type`, `rel`, `key`, `value?`, `epoch` | A base input fact (EDB) loaded by the caller. `value` is included **only** for `lat` tables. |
-| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head` (`{rel, key, value?}`), `premises`, `negations`, `aggregates` | One rule firing. `premises` is `[]` for rules with no positive body atoms; `head.value` appears only for `lat` heads. Each entry in `aggregates` is a compact O(1) summary—`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`—so an aggregate over 100,000 rows never explodes the JSON. |
+| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head` (`{rel, key, value?}`), `premises`, `negations`, `aggregates` | One rule firing. When the rule carries an optional `@rule("stable_id")` annotation, `rule_name` holds that exact stable ID; otherwise it falls back to the rule's source text. `premises` is `[]` for rules with no positive body atoms; `head.value` appears only for `lat` heads. Each entry in `aggregates` is a compact O(1) summary—`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`—so an aggregate over 100,000 rows never explodes the JSON. |
 | `LatticeJoin` | `type`, `rel`, `key`, `value`, `inputs` | Two or more derivations combined into one lattice value (`inputs.length() >= 2`). Nested joins for the same `(rel, key)` are iteratively flattened across **both** `prev_id` and `contrib_id` spines into a single flat `inputs` array. |
 | `Widened` | `type`, `rel`, `key`, `prev_node`, `trigger_node`, `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` | Recorded **only** when widening actually pushed the bound further (`widened_value != joined_value`). `trigger_value` is `trigger_node`'s derived value; `joined_value` is `join(prev_value, trigger_value)` before widening; `threshold_k` equals `EngineConfig::widen_delay`. |
 | `Narrowed` | `type`, `rel`, `key`, `prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step` | Recorded **only** when bounded narrowing (`narrow_iterations > 0`) strictly tightened a widened value (`narrowed_value != prior_value`). `prior_node` is the pre-narrowing post-fixpoint witness, `rhs_node` is the re-evaluated rule witness producing `rhs_value`, and `step` is the 1-based narrowing iteration. |
@@ -382,8 +382,9 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 ### `RowView` Methods & Snapshot Safety
 
-- **Column readers**: `len()`, `col_index(name) -> Int32?`, `get_int32(col)` (range-checked `[-2^31, 2^31 - 1]`), `get_int64(col)`, `get_float(col)`, `get_bool(col)`, `get_str(col)`, `is_top(col)` (for `Flat<T>`), `get_value(col)`, and `to_values()`. Out-of-bounds indices or type/range mismatches raise `DecodeError` (`E015`). For `lat` tables, `cols[key_arity]` is the lattice value column.
-- **Safe to keep after engine resets**: every `RowView` snapshots an immutable `FixedArray[ValId]` and holds a reference to its owning `ValTable`. Even if you collect `RowView` handles inside `query_rows(...)` and later call `eng.clear_derived()` or `eng.reset()` (which creates a fresh `ValTable` for the engine), those saved `RowView` handles remain 100% safe and readable.
+- **Column metadata & typed readers**: `len()`, `col_index(name) -> Int32?`, `col_name(col) -> String?`, `col_names() -> Array[String]` (defensive copy), `get_int32(col)` (range-checked `[-2^31, 2^31 - 1]`), `get_int64(col)`, `get_float(col)`, `get_bool(col)`, `get_str(col)`, `is_top(col)` (for `Flat<T>`), `get_set(col) -> Array[Value]` (canonically sorted, budget-checked), `get_interval(col) -> (Int64?, Int64?)?` (`None` for `IntervalEmpty`, `Some((lo, hi))` otherwise), `get_custom(col) -> (Int32, Bytes)`, `get_value(col)`, and `to_values()`. Out-of-bounds indices or type/range mismatches raise `DecodeError` (`E015`). For `lat` tables, `cols[key_arity]` is the lattice value column.
+- **`to_values()` allocation & ordering contract**: `to_values()` allocates a fresh `Array[Value]` in positional declaration order (key columns followed by the lattice value column) and materializes nested `Value::Set` values in canonical order. On hot loops or untrusted nested sets, prefer typed getters (`get_int32`, `get_int64`, `get_str`, `get_interval`, `get_custom`, `get_set`) or budget-checked `get_value(col)`.
+- **Safe to keep after engine resets**: every `RowView` snapshots an immutable `FixedArray[ValId]` and holds a reference to its owning `ValTable`. Even if you collect `RowView` handles inside `query_rows(...)` or `query_key_row(...)` and later call `eng.clear_derived()`, `eng.compact_values()`, or `eng.reset()` (which creates a fresh `ValTable` for the engine), those saved `RowView` handles remain 100% safe and readable.
 
 ### Measured Speedup & Which Query API to Pick
 
@@ -398,6 +399,9 @@ Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B
 
 | What You Need | Recommended API |
 | :--- | :--- |
+| `O(1)` live row count or primary-key membership / single-row lookup without sorting (`v0.3.0`) | `count_rows(rel)` / `contains_key(rel, keys)` / `query_key(rel, keys)` / `query_key_row(rel, keys)` (zero `ValTable` allocation on hit and miss) |
+| Atomic 1-epoch batch EDB ingestion with full rollback on error (`v0.3.0`) | `add_facts(rel, rows)` (backed by `FactBatchStager`) |
+| Detecting dirty, retracted, or widenable-staged strata before querying (`v0.3.0`) | `needs_run()` (returns `true` after `add_fact`/`add_facts` to widenable recursive `Interval` relations until `run()` executes) |
 | Typed MoonBit structs, maximum speed, mixed `Int32`/`Int64` | `query_typed_rows[T : FromRow]` |
 | Streaming over rows with zero intermediate array allocation | `query_rows(rel, rv => ...)` |
 | Existing `@json.FromJson` DTOs or external JSON schema compatibility | `query_typed` + `col_encodings` |
@@ -417,4 +421,5 @@ Benchmarked on 1,000 rows mixing `Int32` and `Int64` columns (`B5-rowview` vs `B
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md)
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

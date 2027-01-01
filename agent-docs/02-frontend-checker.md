@@ -11,18 +11,20 @@ Covers DSL lexing, parsing, checked arithmetic helpers, built-in signature regis
 | `datalog/config.mbt` | 0 | `EngineConfig` (6 Wasm32 budgets + `widen_delay`, `enable_provenance`, `narrow_iterations`, `widen_thresholds`), `RunStats`, `LatticeOps`. |
 | `datalog/arith.mbt` | 1 | Fixed-seed 32-bit hashing (`HASH_SEED`, `mix_u32`, `finalize_hash`, `hash_str_utf16`), checked `Int64`/`Double` math, `Interval` bound math, `parse_int64_ascii`. |
 | `datalog/builtins.mbt` | 1 | `BuiltinOp`, `BuiltinSig`, `lookup_builtin_op`, `builtin_op_name`, `builtin_op_sig`, `builtin_op_arity`, `builtin_op_fixed_ret`, `lookup_builtin_arity`, `all_builtin_fn_names()`, `expr_can_skip()`. |
-| `datalog/lexer.mbt` | 2 | UTF-16-aware `Lexer` / `Token` scanner tracking offsets, 1-based line & codepoint columns, and `MinIntMagnitude`. |
-| `datalog/check_types.mbt` | 2 | Public `RelSchema`, `StratumPlan`, `PlanSummary`; private `CheckEnv`, `ExprType`, `ValTone`, `CheckedProgram`, `unify_expr_type`, `check_expr_type`, `check_lattice_val_expr_type`, `resolve_rule_body_calls`. |
-| `datalog/parser.mbt` | 3 | Depth-guarded recursive-descent + closure-free Pratt expression parser (`MAX_PARSE_DEPTH = 256`, `Parser::parse_binop_h`). |
+| `datalog/lexer.mbt` | 2 | UTF-16-aware `Lexer` / `Token` scanner tracking offsets, 1-based line & codepoint columns, `@` (`At`), `MinIntMagnitude`, and `tokenize_recovering`. |
+| `datalog/check_types.mbt` | 2 | Public `RelSchema`, `StratumPlan`, `PlanSummary`, `RelDeclSpan`, `DiagnosticReport`; private `CheckEnv`, `ExprType`, `ValTone`, `CheckedProgram`, `unify_expr_type`, `check_expr_type`, `check_lattice_val_expr_type`, `resolve_rule_body_calls`. |
+| `datalog/parser.mbt` | 3 | Depth-guarded recursive-descent + closure-free Pratt expression parser (`MAX_PARSE_DEPTH = 256`, `Parser::parse_binop_h`), `@rule("id")` attributes, and statement-recovering `parse_program_recovering`. |
 | `datalog/e006.mbt` | 3 | `ValToneEnv`, domain-indexed `eval_expr_tone`, `check_rule_monotonicity`, `topo_sort_binds`, iterative `tarjan_scc`. |
-| `datalog/check.mbt` | 4 | Orchestrates `check_program` (duplicate decls, incremental rule validation, Pass 1 per-atom E006 edge labeling, SCC stratification, Pass 2 joint intra-SCC monotonicity) and `build_plan_summary`. |
+| `datalog/check.mbt` | 4 | Orchestrates `check_program` & `check_program_diagnostics` (duplicate decls, `RelDeclSpan` capture, incremental rule validation, Pass 1 per-atom E006 edge labeling, SCC stratification, Pass 2 joint intra-SCC monotonicity) and `build_plan_summary`. |
 
 ## 2. Core Data Structures & Control Flow
 
 - **Parsing (`lexer.mbt` -> `parser.mbt`)**:
-  - `parse_program(src)` is pure and mutates zero engine state, returning `ProgramAst` (declarations, ground facts, rules) with UTF-16 `Span`s and 1-based codepoint columns.
+  - `parse_program(src)` is pure and mutates zero engine state, returning `ProgramAst` (declarations with `name_span`, ground facts, rules with optional `@rule("id")` `name`) with UTF-16 `Span`s and 1-based codepoint columns.
+  - `parse_program_recovering(src, errs)` uses `tokenize_recovering` and statement-level sync (`.` or `rel`/`lat`/`@`) to collect multiple independent syntax errors in one pass without swallowing subsequent statements.
 - **Static Checking (`check.mbt` + `check_types.mbt` + `e006.mbt`)**:
   - `check_program(ast, existing_schemas, existing_rules, env)` validates both fresh programs and incremental `load_program` extensions (merging new declarations and rules with existing ones).
+  - `validate_program_diagnostics` (`datalog/lib.mbt`) runs recovering lex/parse + `check_program_diagnostics`, deduplicating Pass-1/Pass-2 E006 per rule, sorting diagnostics deterministically by `(offset, length, code, message)`, and preserving `decl_spans` even when rules fail.
   - **Per-rule checking (`check_program` + `check_expr_type`)**:
     1. Binds variables from `PosAtom`s (order-independent across body items).
     2. Topologically orders the unified `LetBind ∪ AggBind` dependency DAG via `topo_sort_binds` (`e006.mbt`; cycles or unbound variables fail with `UnboundVariable` `E002`).
@@ -72,7 +74,7 @@ Covers DSL lexing, parsing, checked arithmetic helpers, built-in signature regis
 
 - **Built-in registry synchronization**: every built-in function in `datalog/builtins.mbt` (`all_builtin_fn_names()`) MUST exist in:
   1. `datalog/e006.mbt` (exact `ValTone` transfer rule),
-  2. `datalog/eval.mbt` (`eval_builtin_or_custom_call`),
+  2. `datalog/eval.mbt` (`eval_builtin0`–`eval_builtin3`, `eval_custom_call`),
   3. `datalog/oracle_wbtest.mbt` (`RefOracle` evaluator),
   4. `editors/vscode/syntaxes/latticelog.tmLanguage.json` (sorted longest-first; verified by `tests/test_vscode_grammar.py`).
 - **Skip & fallibility parity**: any new `Skip`-producing builtin MUST be added to `expr_can_skip` (`builtins.mbt`), `e006.mbt`, and `plan.mbt` (`plan_expr_can_error` / `compiled_expr_can_error`).

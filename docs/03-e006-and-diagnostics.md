@@ -83,7 +83,7 @@ Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
 ```
 
 ```text
-error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Dist` and `Dist`)
+error[E006]: non-monotone filter on `d` (Min<Int>) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Dist` -> `Dist`)
   --> line 4, column 52
   |
 4 | Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
@@ -115,7 +115,7 @@ Dist(d; d + 1) :- Dist(x; d).
 ```
 
 ```text
-error[E006]: lattice variable escapes into key column of head `Dist` (cycle between `Dist` and `Dist`)
+error[E006]: lattice variable `d` (Min<Int>) escapes into key column of head `Dist` (cycle: `Dist` -> `Dist`)
   --> line 2, column 6
   |
 2 | Dist(d; d + 1) :- Dist(x; d).
@@ -147,7 +147,7 @@ AllOk(k; false) :- AllOk(k; b), b.
 ```
 
 ```text
-error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `AllOk` and `AllOk`)
+error[E006]: non-monotone filter on `b` (BoolAnd) (tone Mono(BoolAnd), requires Discrete or Mono(BoolOr)) (cycle: `AllOk` -> `AllOk`)
   --> line 2, column 33
   |
 2 | AllOk(k; false) :- AllOk(k; b), b.
@@ -182,7 +182,7 @@ Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
 ```
 
 ```text
-error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Bounds` and `Bounds`)
+error[E006]: non-monotone filter on `r` (Interval) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Bounds` -> `Bounds`)
   --> line 2, column 49
   |
 2 | Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
@@ -303,6 +303,8 @@ fn load_and_inspect(
 
 Both `DatalogError` and `PlanSummary` derive `@json.ToJson`, so you can log them as structured JSON or return them straight from an HTTP API.
 
+For editor/LSP and batch CI validation that should report **all** independent syntax, type, stratification (`E003`), and monotonicity (`E006`) errors in a single pass—along with exact UTF-16 `RelDeclSpan` (`span` + `name_span`) locations for every `rel`/`lat` declaration—use `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)`. It returns a deterministically sorted `DiagnosticReport { plan, diagnostics, decl_spans }` (deriving `@json.ToJson`), retaining `decl_spans` even when downstream rules contain errors, while `validate_program` / `validate_program_with` remain fail-fast on the first error.
+
 ---
 
 ### Guide Navigation
@@ -314,4 +316,5 @@ Both `DatalogError` and `PlanSummary` derive `@json.ToJson`, so you can log them
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [Architecture, Wasm32 Budgets & Recovery](06-architecture-and-budgets.md)
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

@@ -1,7 +1,7 @@
 // Zero-CDN first-party Service Worker for the latticelog Offline Playground PWA.
 // Strictly caches only same-origin playground assets under strict CSP (`default-src 'self'`).
 
-const CACHE_NAME = 'latticelog-playground-v0.2.4';
+const CACHE_NAME = 'latticelog-playground-v0.3.0';
 
 // Required app-shell assets; install fails cleanly if any required asset cannot be cached
 // so an active offline cache is never wiped by a broken install.

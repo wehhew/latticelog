@@ -1,18 +1,25 @@
-# LatticeLog VS Code Syntax Highlighting
+# LatticeLog VS Code Extension (In-Process LSP + TextMate Grammar)
 
-Zero-dependency static TextMate grammar for [`wehhew/latticelog`](https://github.com/wehhew/latticelog) Lattice Datalog files (`.llog`, `.latticelog`, `.dl`).
+Zero-dependency **in-process Language Server (LSP)** powered by `@latticelog/core` plus static TextMate syntax highlighting for [`wehhew/latticelog`](https://github.com/wehhew/latticelog) Lattice Datalog files (`.llog`, `.latticelog`, `.dl`).
 
-## Coverage
+## Features
 
-- Declarations & clauses: `rel`, `lat`, `;` lattice value separator, `:-`, `not`, `let`, `agg ... over`, `in`, `not in`, `set[...]`
-- All 7 column types (`Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, `Any`) and 10 lattice families (`Min<Int>`, `Max<Int>`, `Min<Float>`, `Max<Float>`, `BoolOr`, `BoolAnd`, `SetUnion`, `Flat<T>`, `Interval`, custom lattices)
-- All 6 aggregation operators (`count`, `count_distinct`, `sum`, `min`, `max`, `collect_set`)
-- All 51 built-in functions (interval, set, flat, numeric, string, conversion)
-- Literals & comments: `true`, `false`, `Top`, `IntervalEmpty`, `-9223372036854775808`, ints/floats, `"..."` escapes (`\uXXXX`), `//`, and `/* ... */`
+- **Live `E001–E019` diagnostics**: real-time syntax, type, stratification (`E003`), unknown relation (`E005`), and static loop-monotonicity (`E006`) diagnostics with hints and exact UTF-16 spans (0 drift after multi-byte Unicode / emoji).
+- **Schema & builtin hover**: hover over declared relations/lattices for full signatures and stratum/recursion info (retained across mid-edit syntax errors via last-known-good `PlanSummary`), or hover any of the 51 built-in functions for signatures and E006 monotonicity rules.
+- **Completion**: declared relations, lattices, column names, all 51 built-in functions, 7 column types, lattice constructors (`Min<Int>`, `SetUnion`, `Interval`, `Flat<T>`, etc.), aggregation operators, and `@rule`.
+- **Go-to-definition**: powered by compiler `decl_spans` with a comment-aware and string-aware fallback scanner.
+- **Range-filtered, token-safe quick-fixes**: fixes common type typos (`String` -> `Str`, `Boolean` -> `Bool`, `Int64` -> `Int`), `=` -> `==` in rule bodies, and missing `E005` relation declarations without touching unrelated spans or string literals.
+- **TextMate syntax highlighting**: full coverage of declarations, `@rule("id")`, all 7 types, 10 lattice families, 6 aggregations, and all 51 built-in functions.
 
-## Local Installation (Sideload)
+## Settings
 
-Copy or symlink `editors/vscode/` into your VS Code extensions folder and reload VS Code:
+- `latticelog.lsp.enable` (boolean, default `true`): toggle the built-in zero-dependency in-process language server.
 
-- **Linux / macOS**: `~/.vscode/extensions/wehhew.latticelog-vscode-0.2.2`
-- **Windows (PowerShell)**: `%USERPROFILE%\.vscode\extensions\wehhew.latticelog-vscode-0.2.2`
+## Building `.vsix` Locally
+
+```bash
+node scripts/build_npm_core.mjs
+node scripts/build_vscode_vsix.mjs --test
+```
+
+The packaged extension is written to `editors/vscode/dist/latticelog-vscode-0.3.0.vsix` (with SHA-256 checksum) and can be installed via `code --install-extension editors/vscode/dist/latticelog-vscode-0.3.0.vsix`.

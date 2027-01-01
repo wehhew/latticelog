@@ -422,3 +422,57 @@ test "issue #91: cross-relation PascalCase and snake_case collisions are determi
   assert_true(src.contains("engine.query_typed_rows(\"A_B\")"))
   assert_true(src.contains("engine.query_typed_rows(\"AB\")"))
 }
+
+///|
+test "issue #99: MoonBit codegen emits #derive(Eq, @debug.Debug), retract_key_* and explain_*" {
+  let dsl =
+    #|rel Edge(src: Str, dst: Str).
+    #|lat Dist(u: Str, v: Str; best: Min<Int>).
+    #|rel Flag().
+    #|lat GlobalMax(; best: Max<Int>).
+  let src = generate_moonbit_bindings(dsl)
+  assert_true(src.contains("#derive(Eq, @debug.Debug)\npub(all) struct EdgeRow {"))
+  assert_true(src.contains("#derive(Eq, @debug.Debug)\npub(all) struct DistRow {"))
+  assert_true(src.contains("#derive(Eq, @debug.Debug)\npub(all) struct FlagRow {"))
+  assert_true(src.contains("pub fn retract_key_edge("))
+  assert_true(src.contains("engine.retract_key(\"Edge\", ["))
+  assert_true(src.contains("pub fn explain_edge("))
+  assert_true(src.contains(") -> @json.Json? raise @latticelog.DatalogError {"))
+  assert_true(src.contains("engine.explain(\"Edge\", ["))
+  // Lattice retract_key_* and explain_* MUST take only key columns (u, v), not lattice col (best)
+  assert_true(src.contains("pub fn retract_key_dist(\n  engine : @latticelog.Engine,\n  u : String,\n  v : String,\n) -> Bool raise @latticelog.DatalogError {"))
+  assert_true(src.contains("pub fn explain_dist(\n  engine : @latticelog.Engine,\n  u : String,\n  v : String,\n) -> @json.Json? raise @latticelog.DatalogError {"))
+  // 0-key relations and 0-key lattices pass empty Value array
+  assert_true(src.contains("pub fn retract_key_flag(\n  engine : @latticelog.Engine,\n) -> Bool raise @latticelog.DatalogError {"))
+  assert_true(src.contains("engine.retract_key(\"Flag\", ([] : Array[@latticelog.Value]))"))
+  assert_true(src.contains("engine.explain(\"GlobalMax\", ([] : Array[@latticelog.Value]))"))
+}
+
+///|
+test "issue #99: TypeScript codegen emits ValSet, IntervalValue, Float and object-arg wrappers" {
+  let dsl =
+    #|rel Edge(src: Str, dst: Str, weight: Float, class: Int).
+    #|lat Reach(node: Str; tags: SetUnion).
+    #|lat Bounds(v: Str; iv: Interval).
+    #|lat ConstVal(k: Str; val: Flat<Int>).
+    #|rel Flag().
+  let ts = generate_typescript_bindings(dsl)
+  assert_true(ts.contains("from \"@latticelog/core\""))
+  assert_true(ts.contains("export interface EdgeRow {"))
+  assert_true(ts.contains("  readonly weight: number;"))
+  assert_true(ts.contains("  readonly class_: bigint;"))
+  assert_true(ts.contains("export interface ReachRow {"))
+  assert_true(ts.contains("  readonly tags: ValSet;"))
+  assert_true(ts.contains("export interface BoundsRow {"))
+  assert_true(ts.contains("  readonly iv: IntervalValue;"))
+  assert_true(ts.contains("export interface ConstValRow {"))
+  assert_true(ts.contains("  readonly val: DatalogValue;"))
+  assert_true(ts.contains("export function addEdge(engine: Engine, row: EdgeRow): boolean"))
+  assert_true(ts.contains("float(row.weight)"))
+  assert_true(ts.contains("export function retractKeyEdge(engine: Engine, key: EdgeKey, options?: KeyOptions): boolean"))
+  assert_true(ts.contains("export function queryEdge(engine: Engine): EdgeRow[]"))
+  assert_true(ts.contains("export function explainEdge(engine: Engine, key: EdgeKey, options?: KeyOptions): ProofDag | null"))
+  assert_true(ts.contains("export function retractKeyFlag(engine: Engine, options?: KeyOptions): boolean"))
+  assert_true(ts.contains("export function explainFlag(engine: Engine, options?: KeyOptions): ProofDag | null"))
+}
+

@@ -29,12 +29,19 @@ Thumbs.db
 .idea/
 *.vsix
 
-# Playground compiled artifacts
+# Playground & standalone web example compiled artifacts
 playground/web/dist/
+examples/k8s_yaml_audit/web/dist/
 
-# JS/TS npm binding compiled artifacts & local devDependencies
+# JS/TS npm binding, universal linear Wasm, CLI, LSP & VS Code compiled artifacts & local devDependencies
 bindings/js/dist/
 bindings/js/node_modules/
+bindings/wasm-universal/dist/
+tools/cli/dist/
+tools/lsp/dist/
+tools/lsp/node_modules/
+editors/vscode/dist/
+editors/vscode/node_modules/
 node_modules/
 *.tgz
 *.tsbuildinfo

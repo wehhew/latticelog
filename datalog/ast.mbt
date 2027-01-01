@@ -184,6 +184,7 @@ priv struct ColSpec {
 ///|
 priv struct RelDecl {
   name : String
+  name_span : Span
   cols : Array[ColSpec]
   span : Span
 }
@@ -191,6 +192,7 @@ priv struct RelDecl {
 ///|
 priv struct LatDecl {
   name : String
+  name_span : Span
   key_cols : Array[ColSpec]
   val_name : String
   lattice : LatticeKind
@@ -207,6 +209,7 @@ priv struct FactStmt {
 
 ///|
 priv struct RuleStmt {
+  name : String?
   head : HeadAtom
   body : Array[BodyItem]
   span : Span

@@ -22,6 +22,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _STRICT_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 _MOD_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
 _DATALOG_DEP_RE = re.compile(r'"wehhew/latticelog@([^"]+)"')
+_INTERNAL_DEP_RE = re.compile(r'"(wehhew/latticelog(?:_[a-z0-9_]+)?)@([^"]+)"')
+_LIB_VERSION_RE = re.compile(
+    r'pub\s+fn\s+version\s*\(\s*\)\s*->\s*String\s*\{\s*"([^"]+)"\s*\}',
+    re.DOTALL,
+)
+_WIT_PACKAGE_RE = re.compile(
+    r'^\s*package\s+wehhew:latticelog@([^;\s]+)\s*;',
+    re.MULTILINE,
+)
 _TS_VERSION_RE = re.compile(
     r'^export\s+const\s+VERSION(?:\s*:\s*string)?\s*=\s*["\']([^"\']+)["\']',
     re.MULTILINE,
@@ -73,10 +82,23 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             "(must be canonical SemVer MAJOR.MINOR.PATCH with ASCII digits and no leading zeros)"
         ]
 
-    # 1. Standalone MoonBit modules (module version + wehhew/latticelog@<ver> dependency)
+    # 1. Core runtime `version()` + standalone MoonBit modules (module version + wehhew/latticelog*@<ver>)
+    lib_mbt = repo_root / "datalog" / "lib.mbt"
+    if not lib_mbt.is_file():
+        errors.append("[missing] datalog/lib.mbt")
+    else:
+        lib_ver = _extract_single(_LIB_VERSION_RE, _read_text(lib_mbt))
+        if lib_ver != expected:
+            errors.append(
+                f"[version-mismatch] datalog/lib.mbt: version()={lib_ver!r} (expected {expected!r})"
+            )
+
     moon_modules: list[Path] = [
+        repo_root / "test" / "moon.mod",
         repo_root / "playground" / "moon.mod",
         repo_root / "bindings" / "js" / "bridge" / "moon.mod",
+        repo_root / "bindings" / "wasm-universal" / "moon.mod",
+        repo_root / "examples" / "k8s_yaml_audit" / "moon.mod",
     ]
     tools_dir = repo_root / "tools"
     if tools_dir.is_dir():
@@ -99,6 +121,13 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             errors.append(
                 f"[dep-mismatch] {rel}: wehhew/latticelog@{dep or '<missing>'} (expected {expected!r})"
             )
+        for dep_pkg, dep_ver in _INTERNAL_DEP_RE.findall(text):
+            if dep_pkg == "wehhew/latticelog":
+                continue
+            if dep_ver != expected:
+                errors.append(
+                    f"[dep-mismatch] {rel}: {dep_pkg}@{dep_ver} (expected {expected!r})"
+                )
 
     # 2. Build scripts (`EXPECTED_VERSION` strictly matches core `datalog/moon.mod`)
     build_npm_text: str | None = None
@@ -200,6 +229,84 @@ def check_version_sync(repo_root: Path = REPO_ROOT) -> tuple[str | None, list[st
             f"[js-version-mismatch] {npm_rel}: EXPECTED_PACKAGE_VERSION={mjs_pkg_ver!r} "
             f"!= {index_rel} VERSION={ts_ver!r}"
         )
+
+    # 4. `@latticelog/cli` optional native launcher package version & 4-platform optionalDependencies
+    cli_pkg_path = repo_root / "tools" / "cli" / "npm" / "cli" / "package.json"
+    cli_pkg_rel = cli_pkg_path.relative_to(repo_root).as_posix()
+    if not cli_pkg_path.is_file():
+        errors.append(f"[missing] {cli_pkg_rel}")
+    else:
+        try:
+            cli_pkg = json.loads(_read_text(cli_pkg_path))
+        except json.JSONDecodeError as exc:
+            errors.append(f"[invalid-json] {cli_pkg_rel}: {exc}")
+        else:
+            if not isinstance(cli_pkg, dict):
+                errors.append(
+                    f"[invalid-json] {cli_pkg_rel}: expected JSON object, got {type(cli_pkg).__name__}"
+                )
+            else:
+                cli_ver = cli_pkg.get("version")
+                if cli_ver != expected:
+                    errors.append(
+                        f"[version-mismatch] {cli_pkg_rel}: version={cli_ver!r} (expected {expected!r})"
+                    )
+                opt = cli_pkg.get("optionalDependencies")
+                expected_cli_opts = (
+                    "@latticelog/cli-linux-x64",
+                    "@latticelog/cli-linux-arm64",
+                    "@latticelog/cli-darwin-arm64",
+                    "@latticelog/cli-win32-x64",
+                )
+                if not isinstance(opt, dict):
+                    errors.append(
+                        f"[missing-version] {cli_pkg_rel}: missing object `optionalDependencies`"
+                    )
+                else:
+                    if set(opt.keys()) != set(expected_cli_opts):
+                        errors.append(
+                            f"[platform-mismatch] {cli_pkg_rel}: optionalDependencies keys={sorted(opt.keys())} "
+                            f"(expected {sorted(expected_cli_opts)})"
+                        )
+                    for dep_name in expected_cli_opts:
+                        if opt.get(dep_name) != expected:
+                            errors.append(
+                                f"[dep-mismatch] {cli_pkg_rel}: optionalDependencies[{dep_name!r}]={opt.get(dep_name)!r} "
+                                f"(expected {expected!r})"
+                            )
+
+    # 5. Standalone LSP & VS Code extension manifests locked to core `datalog/moon.mod`
+    for rel_pkg in ("tools/lsp/package.json", "editors/vscode/package.json"):
+        pkg_path = repo_root / rel_pkg
+        if not pkg_path.is_file():
+            errors.append(f"[missing] {rel_pkg}")
+            continue
+        try:
+            pkg_obj = json.loads(_read_text(pkg_path))
+        except json.JSONDecodeError as exc:
+            errors.append(f"[invalid-json] {rel_pkg}: {exc}")
+            continue
+        if not isinstance(pkg_obj, dict):
+            errors.append(
+                f"[invalid-json] {rel_pkg}: expected JSON object, got {type(pkg_obj).__name__}"
+            )
+            continue
+        manifest_ver = pkg_obj.get("version")
+        if manifest_ver != expected:
+            errors.append(
+                f"[version-mismatch] {rel_pkg}: version={manifest_ver!r} (expected {expected!r})"
+            )
+
+    # 6. Wasm Component Model WIT package declaration locked to core `datalog/moon.mod`
+    wit_path = repo_root / "wit" / "latticelog.wit"
+    if not wit_path.is_file():
+        errors.append("[missing] wit/latticelog.wit")
+    else:
+        wit_ver = _extract_single(_WIT_PACKAGE_RE, _read_text(wit_path))
+        if wit_ver != expected:
+            errors.append(
+                f"[version-mismatch] wit/latticelog.wit: package wehhew:latticelog@{wit_ver or '<missing>'} (expected {expected!r})"
+            )
 
     return expected, errors
 

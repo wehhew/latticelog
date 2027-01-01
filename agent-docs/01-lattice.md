@@ -10,7 +10,8 @@ Package `wehhew/latticelog/lattice` is a zero-dependency, standalone algebraic l
 | `datalog/lattice/builtins.mbt` | 9 built-in lifted lattices plus `Interval` arithmetic, `meet`, widening, and narrowing. |
 | `datalog/lattice/extends.mbt` | `pub extend` declarations exporting `Eq::{equal}` as methods across 13 public types under `+implicit_impl_as_method` (`Lattice`/`BoundedLattice`/`WideningLattice` are `pub impl`s in `builtins.mbt`). |
 | `datalog/lattice/laws.mbt` | 9 reusable algebraic law checkers and 4 violation enums (`LawViolation`, `NarrowLawViolation`, `MeetLawViolation`, `ThresholdWidenViolation`). |
-| `datalog/lattice/laws.mbtp` | Formal `#proof_pure`-backed lemmas (`MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`) for MoonBit `moonc-prove`. |
+| `datalog/lattice/laws.mbtp` | Formal `#proof_pure`-backed SMT lemmas (`MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, `Flat[Int64]`) verified by `moon -C datalog prove lattice`. |
+| `datalog/lattice/laws_wbtest.mbt` | White-box parity tests checking `#proof_pure` helpers against `Lattice`/`Eq` trait impls. |
 | `datalog/lattice/moon.pkg` | Package manifest (`proof_enabled = true`; imports only `core/builtin`, `core/debug`, `core/int64`). |
 | `datalog/lattice/pkg.generated.mbti` | Generated public interface snapshot (regenerated via `moon -C datalog info`). |
 | `datalog/lattice/README.md` | Standalone package documentation (must not contain relative links escaping `datalog/`). |
@@ -32,7 +33,7 @@ Package `wehhew/latticelog/lattice` is a zero-dependency, standalone algebraic l
 | `BoolOr` | `pub(all) enum` (`Bottom \| Val(Bool)`) | `Bottom < Val(false) < Val(true)`; `BoundedLattice` (`top = Val(true)`). |
 | `BoolAnd` | `pub(all) enum` (`Bottom \| Val(Bool)`) | `Bottom < Val(true) < Val(false)`; `BoundedLattice` (`top = Val(false)`). |
 | `Flat[T]` | `pub(all) enum` (`Bottom \| Const(T) \| Top`) | `BoundedLattice` (`top = Top`); distinct `Const`s join to `Top`. |
-| `ValSet[T]` | Opaque `pub struct` (`priv elems : Array[T]?`) | `Bottom < ValSet::empty() < { ... }`; sorted deduplicated backing array. |
+| `ValSet[T]` | Opaque `pub struct` (`priv elems : FixedArray[T]?`) | `Bottom < ValSet::empty() < { ... }`; sorted deduplicated backing `FixedArray` (WhyML-exportable for `moonc-prove`). |
 | `Interval` | Read-only `pub enum` (`Bottom \| Empty \| Range(lo~, hi~)`) | `Bottom < Empty < Range <= Top = Range(lo=None, hi=None)`; smart constructors only. |
 
 ### `Interval` Arithmetic, Precision & Law Checkers (`builtins.mbt`, `laws.mbt`)
@@ -58,9 +59,9 @@ Package `wehhew/latticelog/lattice` is a zero-dependency, standalone algebraic l
   - Never replace `Interval::narrow` with `meet` (that breaks infinite-chain termination for standalone callers) and never conflate the two in tests or docs.
 - **Float canonicalization & read-only constructors**:
   - `MinFloat` and `MaxFloat` remain read-only `pub enum`s so external callers cannot forge `Val(NaN)`, `Val(Inf)`, or `Val(-0.0)`.
-- **Formal proof pilot (`laws.mbtp`)**:
-  - `datalog/lattice/moon.pkg` sets `proof_enabled = true`; `laws.mbtp` checks `#proof_pure` lemmas on `MinInt`, `MaxInt`, `BoolOr`, and `BoolAnd`.
-  - The `prove-pilot` CI job in `.github/workflows/ci.yml` is `workflow_dispatch`-only with `continue-on-error: true` until upstream MoonBit `moonc-prove` supports exporting `ValSet[T]`'s `Array[T]?` to WhyML (currently fails with `unbound type symbol 'array'`). Keep `#proof_pure` annotations intact on scalar lattice ops.
+- **Blocking formal proofs (`laws.mbtp`)**:
+  - `datalog/lattice/moon.pkg` sets `proof_enabled = true`; `laws.mbtp` proves 41 lemmas (`47 goals proved` on Linux CI `z3 4.13.3`; Why3 subgoal splitting varies slightly with Z3 version) across `MinInt`, `MaxInt`, `BoolOr`, `BoolAnd`, and `Flat[Int64]` via the blocking `prove` job in `.github/workflows/ci.yml`.
+  - Keep `ValSet[T].elems` as `FixedArray[T]?` (not `Array[T]?`, which triggers `moonc-prove` `unbound type symbol 'array'`), keep `BoolOr`/`BoolAnd` `#proof_pure` equality using `if a { b } else { !b }`, and keep `Interval` SMT lemmas deferred until upstream `moonc-prove` fixes `Error [4207]` (`#proof_pure` body) and `Error [3002]` (`.mbtp` pattern match) on labelled enum constructor `Range(lo~, hi~)`.
 
 ## 4. Cross-Module Coupling
 
@@ -75,8 +76,10 @@ Package `wehhew/latticelog/lattice` is a zero-dependency, standalone algebraic l
 ## 5. Targeted Verification Commands
 
 ```bash
-# Typecheck and test standalone lattice laws across targets
+# Typecheck, prove, and test standalone lattice laws across targets
 moon check --package-path datalog/lattice --deny-warn --target wasm-gc
+moon -C datalog prove lattice
+moon test datalog/lattice/laws_wbtest.mbt --target wasm-gc
 moon test test/lattice_test.mbt --target wasm-gc
 moon test test/lattice_test.mbt --target native
 

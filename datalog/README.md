@@ -17,7 +17,7 @@ A pure **MoonBit 1.0** **Lattice Datalog** rule engine — zero third-party depe
 | **[02. DSL Semantics & 10-Lattice Selection Handbook](https://github.com/wehhew/latticelog/blob/main/docs/02-dsl-and-lattices.md)** | Choosing among all 9 built-in lattices, custom `LatticeOps` + `check_lattice_laws`, `agg` rules, acyclic `let`, Kleene 3VL `Skip` |
 | **[03. E006 Monotonicity & Diagnostics Troubleshooting](https://github.com/wehhew/latticelog/blob/main/docs/03-e006-and-diagnostics.md)** | Full `E001`–`E019` reference + 6 common `^~~~` error anti-patterns and exact stratum-splitting fixes |
 | **[04. Why-Provenance DAG, JSON Bridge & `FromRow`](https://github.com/wehhew/latticelog/blob/main/docs/04-provenance-json-rowview.md)** | All 6 `explain()` JSON node kinds (incl. `Narrowed`), `ShredSpec` + `Coalesce`, 4-table `load_json_doc`, exact `Int64` & `RowView` performance |
-| **[05. Industrial Recipes Cookbook](https://github.com/wehhew/latticelog/blob/main/docs/05-cookbook.md)** | 4 complete recipes: Enterprise RBAC, CycloneDX SBOM CVE & license audit, cyclic microservice failover, SSA `Flat<Int>` + `Interval` widening |
+| **[05. Industrial Recipes Cookbook](https://github.com/wehhew/latticelog/blob/main/docs/05-cookbook.md)** | 5 complete recipes: Enterprise RBAC, CycloneDX SBOM CVE & license audit, cyclic microservice failover, SSA `Flat<Int>` + `Interval` widening, isolated `fork()` What-If |
 | **[06. Architecture, Wasm32 Budgets & Recovery](https://github.com/wehhew/latticelog/blob/main/docs/06-architecture-and-budgets.md)** | `ValId`, SoA `Table`, `FlatHashIndex`, `EpochWindow`, `ProofArena` Mark-and-Compact GC, tuning all 6 budgets & `aborted` lock recovery |
 | **[07. Ecosystem Overview: One Kernel, Three Shells](https://github.com/wehhew/latticelog/blob/main/docs/07-ecosystem-overview.md)** | How `datalog/` powers the browser Playground, `@latticelog/core` npm SDK, `wehhew/latticelog-mcp`, and in-repo `tools/*` with zero dependency leakage |
 | **[`wehhew/latticelog/lattice` Standalone Guide](https://github.com/wehhew/latticelog/blob/main/datalog/lattice/README.md)** | Reusing the mathematical lattices, saturating `Interval` arithmetic, and law verifiers without the Datalog engine |
@@ -81,7 +81,7 @@ test "validate embedded policy rules" {
 }
 ```
 
-For programs referencing custom lattices or custom functions, use `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` without needing runtime closures. Every `Value` also implements `Show` (`val.to_string()`).
+For programs referencing custom lattices or custom functions, use `validate_program_with(source, custom_lattices=[...], custom_fns=[(name, arity, is_monotone)])` without needing runtime closures. For IDE/LSP and CI workflows that want all independent syntax, type, stratification (`E003`), and monotonicity (`E006`) errors in a single pass plus exact `rel`/`lat` declaration spans (`RelDeclSpan`), call `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)` which returns a JSON-serializable `DiagnosticReport { plan, diagnostics, decl_spans }`. Every `Value` also implements `Show` (`val.to_string()`).
 
 ---
 
@@ -94,6 +94,7 @@ For programs referencing custom lattices or custom functions, use `validate_prog
 | Column types (`ColType`) | `Int`, `Float`, `Bool`, `Str`, `Set`, `Interval`, `Any` | No SQL `NULL`; missing keys mean lattice `Bottom`. |
 | Ground fact | `Edge("a", "b", 4).` / `Dist("a", "b"; 4).` | Constant expressions supported (e.g., `iv(0, 10)`, `set[1, 2]`). |
 | Rule | `Head(...) :- Body1, Body2, ... .` | Must satisfy Range Restriction (`E002`) and stratification (`E003`/`E006`). |
+| Rule annotation | `@rule("stable.id") Head(...) :- Body.` | Optional non-empty stable ID emitted verbatim as `RuleDerivation.rule_name` in `explain()` Proof DAGs; unannotated rules keep their source text. |
 | Stratified negation | `not Blocked(x)` / `not Score(x; 99)` | `not Atom(...)` is strictly for relation negation; use `!expr` for boolean negation. |
 | Acyclic `let` binding | `let next = d + w` | Acyclic DAG; discrete `let` vars may unify with `PosAtom` columns (`CheckLetEq`). |
 | Stratified aggregation | `let n = agg count() over Edge(x, _)` | Ops: `count()`, `count_distinct(col)`, `sum(col)`, `min(col)`, `max(col)`, `collect_set(col)`. Empty group binds `0`/`0.0`/`set[]` for `count`/`count_distinct`/`sum`/`collect_set`, skips rule for `min`/`max`. `Int` `sum` uses an exact 128-bit accumulator; `Float` `sum` left-folds in canonical logical PK order; `collect_set` enforces `MAX_SET_DEPTH = 64` and `max_arena_cells`. |
@@ -241,11 +242,12 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 
 ## Resource Budgets, Transaction Lock & Incremental Semantics
 
-`EngineConfig::new(...)` enforces 6 Wasm32-safe hard budgets (`max_iterations`, `max_facts`, `max_arena_cells`, `max_index_entries`, `max_string_bytes`, `max_proof_nodes`) plus `widen_delay`, `widen_thresholds`, `narrow_iterations`, and `enable_provenance`:
+`EngineConfig::new(...)` and `EngineConfig::with_max_join_steps(...)` enforce 7 Wasm32-safe hard budgets (`max_iterations`, `max_join_steps`, `max_facts`, `max_arena_cells`, `max_index_entries`, `max_string_bytes`, `max_proof_nodes`) plus `widen_delay`, `widen_thresholds`, `narrow_iterations`, and `enable_provenance`:
 
-- **Atomic load/ingest**: failures in `load_program`, `add_fact`, `load_json_*` roll back `ValTable` cleanly without setting `aborted`.
-- **Runtime transaction lock**: arithmetic faults (`/ 0`, `% 0`, `INT64_MIN / -1`, overflow, `NaN`/`±Inf`) or budget hits inside `run()` set `engine.is_aborted() == true`; remove offending EDB facts via `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str` (all read-only on `ValTable` and permitted while aborted) and call `clear_derived()` to unlock and re-run cleanly.
-- **Isolated What-If branching (`Engine::fork()`) vs. long-lived `reset()`**: `Engine::fork()` deep-copies all mutable tables, hash-consing pools, indexes, strata, proof nodes, and registries (raising `EngineAborted` if aborted), making it the recommended tool for transient What-If simulations. In long-lived streaming services that churn unique values across many `clear_derived()` cycles, call `Engine::reset()` periodically to reclaim monotonic `ValTable` pools (normal non-aborted `clear_derived()` keeps `ValTable` monotonic so escaped `RowView` snapshots stay valid).
+- **Atomic load/ingest**: failures in `load_program`, `add_fact`, `add_facts` (1-epoch atomic batch), `load_json_*` roll back `ValTable` cleanly without setting `aborted`. Empty custom lattice/function names are rejected with `E004` in both `register_lattice`/`register_fn` and `validate_program_with`.
+- **Zero-alloc `O(1)` point lookups & `needs_run()`**: use `count_rows`, `contains_key`, `query_key`, and `query_key_row` for primary-key lookups without full-table sorting or `ValTable` cell allocation (on hit or miss), and `needs_run()` to detect dirty, retracted, or widenable-staged strata before querying.
+- **Runtime transaction lock**: arithmetic faults (`/ 0`, `% 0`, `INT64_MIN / -1`, overflow, `NaN`/`±Inf`) or budget hits inside `run()` (including `max_join_steps` exposed via `RunStats::join_steps()` and `DatalogError::resource_limit_i64`) set `engine.is_aborted() == true`; remove offending EDB facts via `retract` / `retract_key` / `retract_key_json` / `retract_key_json_str` (all read-only on `ValTable` and permitted while aborted) and call `clear_derived()` to unlock and re-run cleanly.
+- **Isolated What-If branching (`Engine::fork()`), in-place compaction (`Engine::compact_values()`), and `reset()`**: `Engine::fork()` deep-copies all mutable tables, hash-consing pools, indexes, strata, proof nodes, and registries (raising `EngineAborted` if aborted), making it the recommended tool for transient What-If simulations. In long-lived streaming services that churn unique strings, `SetUnion` sets, or `Custom(Bytes)` blobs across rounds, call `Engine::compact_values()` periodically to reclaim unreferenced `ValTable` entries in place without losing live tables, rules, or `explain()` DAGs (`compact_values()` is fork-safe and swaps in a fresh `ValTable` so escaped `RowView` snapshots stay valid; `Engine::reset()` discards all schemas and facts).
 - **Incremental, narrowing & E006 contract**: non-widening strata perform true semi-naive incremental updates on `add_fact` and skip unaffected lower strata (`RunStats::strata_evaluated()`). Widenable recursive strata (`Interval` or custom `widen`) automatically recompute the stratum and its downstream closure on upstream changes (`e0 + add_fact -> e1 == fresh(E0 ∪ E1)`); when `narrow_iterations > 0`, bounded narrowing refines narrowable lattices while preserving a sound Tarski post-fixpoint $T_P(I^*) \sqsubseteq I^*$ without recomputing non-narrowable same-SCC relations. `E006` guarantees evaluation-order confluence over the error-free value domain (and blocks same-SCC `Flat<Any>` in `flat_add`/`flat_sub`/`flat_mul`); fail-fast runtime faults (`E010` in short-circuit `BoolOr` `v || (1 / 0 == 0)` or `E011` in `Min<Int>` `INT64_MAX + 1`) abort immediately on first encounter.
 
 ---
@@ -273,9 +275,9 @@ Measured on **`v0.2.0`** (`9b7b169`) with `moon bench --release` on **Intel Core
 | **B7-narrow** | 50-var guarded `Interval` analysis (`narrow_iterations=4`) | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50-var guarded `Interval` (`widen_thresholds` + `narrow_iterations=4`) | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm binary size** (measured on **`v0.2.2`** via `python3 scripts/measure_wasm_size.py` with **`moonc v1.0.0-rc3`** on Linux `zlib 1.3.1`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
-- `wasm-gc --release --strip`: **473.5 KB raw / 181.8 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **467.2 KB raw / 178.2 KB gz9**
-- `wasm --release --strip`: **482.6 KB raw / 199.4 KB gz9** (down **`-19.4%`** gz9 from `moonc v1.0.0-rc2`: `555.4 KB / 247.5 KB`); without `Int64::from_json` (`no_i64_fromjson`): **474.0 KB raw / 195.9 KB gz9**
+**Release Wasm binary size** (measured on **`v0.3.0`** via `python3 scripts/measure_wasm_size.py` with **`moonc v1.0.0-rc3+59b6157b9`** on Linux `zlib 1.3.1`, decimal KB where `1 KB = 1,000 B`, full-API probe with zero `BigInt`/`quickcheck` leakage; raw `.wasm` bytes are OS-independent while `gzip` level-9 sizes vary slightly by host `zlib` build):
+- `wasm-gc --release --strip`: **474.8 KB raw / 182.4 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **465.2 KB raw / 178.8 KB gz9**
+- `wasm --release --strip`: **491.1 KB raw / 202.7 KB gz9**; without `Int64::from_json` (`no_i64_fromjson`): **482.5 KB raw / 199.6 KB gz9**
 
 Reproduce locally:
 
@@ -301,7 +303,7 @@ As of December 2026 on `mooncakes.io`, `wehhew/latticelog` is the first general-
 | **Provenance & data bridge** | Flat JSON Why-Provenance DAG (6 node kinds incl. `Narrowed`, Mark-and-Compact GC), zero-JSON `RowView`/`FromRow`, lossless RFC 8259 JSON (`ShredSpec` + `Coalesce`, `load_json_doc`) | None | None |
 | **Targets & dependencies** | All 4 targets (`wasm-gc` / `wasm` / `js` / `native`, Linux + Windows 4-target CI), zero third-party deps, 64-bit Soufflé + pure-Python Lattice Oracle differential CI | `wasm` preferred, depends on `moonbitlang/x` | `wasm-gc` |
 
-> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.2.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is planned for `v0.3.0`.
+> **Scope note**: for pure positive-Datalog fine-grained single-fact deletion, `icyaaaww/moondelta` implements dedicated DRed. `latticelog` `v0.3.x` deliberately uses affected-stratum transitive recomputation on `retract` and widenable strata to preserve exact semantics across lattice widening/narrowing, stratified negation, and aggregation; lattice-aware DRed is not included in `v0.3.0` and remains deferred to `v1.1+` gated by real workload profiles.
 
 ---
 

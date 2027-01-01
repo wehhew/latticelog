@@ -4,6 +4,7 @@
 export declare function ll_version(): string;
 export declare function ll_validate_program(src: string): string;
 export declare function ll_validate_program_with(src: string, options_json: string): string;
+export declare function ll_validate_program_diagnostics(src: string, options_json: string): string;
 export declare function ll_engine_new(config_json: string): string;
 export declare function ll_engine_dispose(handle: number): void;
 export declare function ll_engine_load_program(handle: number, src: string): string;

@@ -83,7 +83,7 @@ Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
 ```
 
 ```text
-error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Dist` and `Dist`)
+error[E006]: non-monotone filter on `d` (Min<Int>) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Dist` -> `Dist`)
   --> line 4, column 52
   |
 4 | Dist(a, c; d + w) :- Dist(a, b; d), Edge(b, c, w), d >= 10.
@@ -115,7 +115,7 @@ Dist(d; d + 1) :- Dist(x; d).
 ```
 
 ```text
-error[E006]: lattice variable escapes into key column of head `Dist` (cycle between `Dist` and `Dist`)
+error[E006]: lattice variable `d` (Min<Int>) escapes into key column of head `Dist` (cycle: `Dist` -> `Dist`)
   --> line 2, column 6
   |
 2 | Dist(d; d + 1) :- Dist(x; d).
@@ -147,7 +147,7 @@ AllOk(k; false) :- AllOk(k; b), b.
 ```
 
 ```text
-error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `AllOk` and `AllOk`)
+error[E006]: non-monotone filter on `b` (BoolAnd) (tone Mono(BoolAnd), requires Discrete or Mono(BoolOr)) (cycle: `AllOk` -> `AllOk`)
   --> line 2, column 33
   |
 2 | AllOk(k; false) :- AllOk(k; b), b.
@@ -182,7 +182,7 @@ Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
 ```
 
 ```text
-error[E006]: non-monotone or anti-monotone filter on lattice variable in the same stratum (cycle between `Bounds` and `Bounds`)
+error[E006]: non-monotone filter on `r` (Interval) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Bounds` -> `Bounds`)
   --> line 2, column 49
   |
 2 | Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
@@ -303,6 +303,8 @@ fn load_and_inspect(
 
 `DatalogError` 和 `PlanSummary` 都派生了 `@json.ToJson`，可以直接序列化进结构化日志，或者原样返回给 HTTP 接口。
 
+如果是在编辑器/LSP 或 CI 批量校验中希望**单次扫描返回全部独立错误**（语法、类型、`E003` 分层、`E006` 单调性）并同时拿到每条 `rel`/`lat` 声明的精确 UTF-16 位置（`RelDeclSpan` 含 `span` 与 `name_span`），请调用 `validate_program_diagnostics(source, custom_lattices=..., custom_fns=...)`。它会返回按源码偏移与错误码确定性排序的 `DiagnosticReport { plan, diagnostics, decl_spans }`（派生 `@json.ToJson`），即便下游规则有报错也保留全部已解析的 `decl_spans`；原有的 `validate_program` / `validate_program_with` 则继续保持首错即停语义不变。
+
 ---
 
 ### 手册导航
@@ -311,7 +313,8 @@ fn load_and_inspect(
 - **02** · [DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)
 - **03** · [E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md) *（当前位置）*
 - **04** · [溯源 DAG、JSON 桥接与 FromRow](04-provenance-json-rowview.md)
-- **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
+- **05** · [五大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)
 - **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
+- **08** · [术语表与速查手册](08-glossary-and-cheatsheet.md)
 - 返回 [包使用指南（`datalog-reference.md`）](datalog-reference.md)

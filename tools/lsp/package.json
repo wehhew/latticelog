@@ -1,0 +1,24 @@
+{
+  "name": "@latticelog/lsp",
+  "version": "0.3.0",
+  "description": "Zero-dependency in-process Language Server (LSP) for LatticeLog powered by @latticelog/core.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "latticelog-lsp": "./dist/server.mjs"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wehhew/latticelog",
+    "directory": "tools/lsp"
+  }
+}

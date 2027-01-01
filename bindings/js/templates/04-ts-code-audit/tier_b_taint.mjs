@@ -94,6 +94,8 @@ export function extractTsTaintFacts(files) {
   const callArgs = [];
   const sanitized = [];
   const sinks = [];
+  const varLocations = new Map();
+  const edgeLocations = new Map();
 
   // Pass 1: index top-level / exported function signatures across files
   const fnRegistry = new Map();
@@ -114,21 +116,39 @@ export function extractTsTaintFacts(files) {
         const params = stmt.parameters.map((p, idx) =>
           ts.isIdentifier(p.name) ? p.name.text : `$p${idx}`,
         );
+        const startLine = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line + 1;
+        const returnVar = `${filePath}::${fnName}#$return#0`;
         fnRegistry.set(fnName, {
           filePath,
           fnName,
           params,
-          returnVar: `${filePath}::${fnName}#$return#0`,
+          startLine,
+          returnVar,
         });
+        varLocations.set(returnVar, { uri: filePath, startLine });
       }
     }
   }
 
   let exprSeq = 0;
 
-  function analyzeFunctionBody(filePath, fnName, params, bodyNode, sf) {
+  function analyzeFunctionBody(filePath, fnName, params, bodyNode, sf, fnStartLine = 1) {
     const verMap = new Map();
     const lineOf = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+
+    const recordVarLoc = (v, line) => {
+      if (!varLocations.has(v)) {
+        varLocations.set(v, { uri: filePath, startLine: line });
+      }
+    };
+    const pushAssign = (dst, src, line) => {
+      assigns.push({ dst, src });
+      recordVarLoc(dst, line);
+      const k = `Assign:${dst}->${src}`;
+      if (!edgeLocations.has(k)) {
+        edgeLocations.set(k, { uri: filePath, startLine: line });
+      }
+    };
 
     const currentVar = (name) => {
       const v = verMap.get(name);
@@ -144,7 +164,8 @@ export function extractTsTaintFacts(files) {
     const freshTemp = () => `${filePath}::${fnName}#$t${exprSeq++}`;
 
     for (const p of params) {
-      allocVar(p);
+      const pv = allocVar(p);
+      recordVarLoc(pv, fnStartLine);
     }
 
     function evalExpr(expr) {
@@ -158,6 +179,8 @@ export function extractTsTaintFacts(files) {
       const srcLabels = isTaintSourceExpr(expr);
       if (srcLabels) {
         const t = freshTemp();
+        const ln = lineOf(expr);
+        recordVarLoc(t, ln);
         for (const label of srcLabels) {
           sources.push({ var: t, label });
         }
@@ -175,9 +198,10 @@ export function extractTsTaintFacts(files) {
       // Template literal `` `SELECT ... ${q}` ``
       if (ts.isTemplateExpression(expr)) {
         const t = freshTemp();
+        const ln = lineOf(expr);
         for (const span of expr.templateSpans) {
           const part = evalExpr(span.expression);
-          if (part) assigns.push({ dst: t, src: part });
+          if (part) pushAssign(t, part, ln);
         }
         return t;
       }
@@ -188,10 +212,11 @@ export function extractTsTaintFacts(files) {
         expr.operatorToken.kind === ts.SyntaxKind.PlusToken
       ) {
         const t = freshTemp();
+        const ln = lineOf(expr);
         const l = evalExpr(expr.left);
         const r = evalExpr(expr.right);
-        if (l) assigns.push({ dst: t, src: l });
-        if (r) assigns.push({ dst: t, src: r });
+        if (l) pushAssign(t, l, ln);
+        if (r) pushAssign(t, r, ln);
         return t;
       }
 
@@ -199,25 +224,30 @@ export function extractTsTaintFacts(files) {
       if (ts.isCallExpression(expr)) {
         const name = calleeName(expr.expression);
         const argVars = expr.arguments.map((a) => evalExpr(a));
+        const ln = lineOf(expr);
 
         // 1. Label-specific sanitizer (copies taint from arg but sanitizes ONLY its label)
         if (DEFAULT_SANITIZERS.has(name)) {
           const cleanLabel = DEFAULT_SANITIZERS.get(name);
           const t = freshTemp();
           for (const av of argVars) {
-            if (av) assigns.push({ dst: t, src: av });
+            if (av) pushAssign(t, av, ln);
           }
           sanitized.push({ var: t, label: cleanLabel });
+          recordVarLoc(t, ln);
           return t;
         }
 
         // 2. Sink call with exact 1-based source line number
         if (DEFAULT_SINKS.has(name)) {
           const sinkLabel = DEFAULT_SINKS.get(name);
-          const line = lineOf(expr);
           for (const av of argVars) {
             if (av) {
-              sinks.push({ sink: name, var: av, label: sinkLabel, line });
+              sinks.push({ sink: name, var: av, label: sinkLabel, line: ln });
+              edgeLocations.set(`Sink:${name}:${av}:${ln}`, {
+                uri: filePath,
+                startLine: ln,
+              });
             }
           }
           return null;
@@ -230,6 +260,16 @@ export function extractTsTaintFacts(files) {
             if (argVars[i]) {
               const formal = `${targetFn.filePath}::${targetFn.fnName}#${targetFn.params[i]}#0`;
               callArgs.push({ callee_param: formal, arg: argVars[i] });
+              edgeLocations.set(`CallArg:${formal}->${argVars[i]}`, {
+                uri: filePath,
+                startLine: ln,
+              });
+              if (!varLocations.has(formal)) {
+                varLocations.set(formal, {
+                  uri: targetFn.filePath,
+                  startLine: targetFn.startLine,
+                });
+              }
             }
           }
           return targetFn.returnVar;
@@ -239,22 +279,22 @@ export function extractTsTaintFacts(files) {
       return null;
     }
 
-    function bindPattern(nameNode, rhsVar) {
+    function bindPattern(nameNode, rhsVar, ln) {
       if (!rhsVar) return;
       if (ts.isIdentifier(nameNode)) {
         const dst = allocVar(nameNode.text);
-        assigns.push({ dst, src: rhsVar });
+        pushAssign(dst, rhsVar, ln);
         return;
       }
       if (ts.isObjectBindingPattern(nameNode)) {
         for (const el of nameNode.elements) {
-          bindPattern(el.name, rhsVar);
+          bindPattern(el.name, rhsVar, ln);
         }
         return;
       }
       if (ts.isArrayBindingPattern(nameNode)) {
         for (const el of nameNode.elements) {
-          if (ts.isBindingElement(el)) bindPattern(el.name, rhsVar);
+          if (ts.isBindingElement(el)) bindPattern(el.name, rhsVar, ln);
         }
       }
     }
@@ -269,7 +309,7 @@ export function extractTsTaintFacts(files) {
           if (!decl.initializer) continue;
           // Evaluate RHS BEFORE allocating new SSA version on LHS
           const rhsVar = evalExpr(decl.initializer);
-          bindPattern(decl.name, rhsVar);
+          bindPattern(decl.name, rhsVar, lineOf(decl));
         }
         return;
       }
@@ -280,9 +320,10 @@ export function extractTsTaintFacts(files) {
           e.operatorToken.kind === ts.SyntaxKind.EqualsToken
         ) {
           const rhsVar = evalExpr(e.right);
+          const ln = lineOf(e);
           if (ts.isIdentifier(e.left)) {
             const dst = allocVar(e.left.text);
-            if (rhsVar) assigns.push({ dst, src: rhsVar });
+            if (rhsVar) pushAssign(dst, rhsVar, ln);
           } else if (
             ts.isPropertyAccessExpression(e.left) &&
             e.left.name.text === "innerHTML" &&
@@ -292,7 +333,11 @@ export function extractTsTaintFacts(files) {
               sink: "innerHTML",
               var: rhsVar,
               label: "xss",
-              line: lineOf(e),
+              line: ln,
+            });
+            edgeLocations.set(`Sink:innerHTML:${rhsVar}:${ln}`, {
+              uri: filePath,
+              startLine: ln,
             });
           }
           return;
@@ -303,10 +348,10 @@ export function extractTsTaintFacts(files) {
       if (ts.isReturnStatement(stmt) && stmt.expression) {
         const rv = evalExpr(stmt.expression);
         if (rv) {
-          assigns.push({
-            dst: `${filePath}::${fnName}#$return#0`,
-            src: rv,
-          });
+          const ln = lineOf(stmt);
+          const retDst = `${filePath}::${fnName}#$return#0`;
+          varLocations.set(retDst, { uri: filePath, startLine: ln });
+          pushAssign(retDst, rv, ln);
         }
         return;
       }
@@ -328,18 +373,25 @@ export function extractTsTaintFacts(files) {
     for (const stmt of sf.statements) {
       if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
         const info = fnRegistry.get(stmt.name.text);
-        analyzeFunctionBody(filePath, info.fnName, info.params, stmt.body, sf);
+        analyzeFunctionBody(filePath, info.fnName, info.params, stmt.body, sf, info.startLine);
       } else {
         topLevelStmts.push(stmt);
       }
     }
     if (topLevelStmts.length > 0) {
       const fakeBlock = ts.factory.createBlock(topLevelStmts);
-      analyzeFunctionBody(filePath, "$module", [], fakeBlock, sf);
+      analyzeFunctionBody(filePath, "$module", [], fakeBlock, sf, 1);
     }
   }
 
-  return { sources, assigns, callArgs, sanitized, sinks };
+  return {
+    sources,
+    assigns,
+    callArgs,
+    sanitized,
+    sinks,
+    locations: { varLocations, edgeLocations },
+  };
 }
 
 /**

@@ -10,12 +10,14 @@ unit tests) and outputs:
      `scripts/check_*.py`, `scripts/ci_self_audit.py`; OR `.mbti` contains `-`
      removals/edits; OR >= 5 production `.mbt`/`.ts` files changed; OR
      production changes with total LOC churn > 500.
-   - Tier 1: touches `playground/`, `bindings/js/`, `tools/*`, `scripts/`, or
-     `.mbti` additive-only `+` lines.
+   - Tier 1: touches `playground/`, `bindings/js/`, `bindings/wasm-universal/`,
+     `wit/`, `tools/*`, `scripts/`, or `.mbti` additive-only `+` lines.
    - Tier 0: docs and/or tests only.
 2. Contract-docs hard gate (when `--strict-contract-docs` is enabled):
    - If any public contract file changed (`datalog/*.mbti`,
      `datalog/lattice/*.mbti`, `bindings/js/bridge/pkg.generated.mbti`,
+     `bindings/wasm-universal/pkg.generated.mbti`,
+     `bindings/wasm-universal/abi.mbt`, `wit/latticelog.wit`,
      `datalog/builtins.mbt`, or `bindings/js/package.json` `exports` block)
      with ZERO documentation updates and without the `docs-not-needed` label,
      exits with code 1.
@@ -86,6 +88,7 @@ def is_contract_mbti(rel: str) -> bool:
         "datalog/pkg.generated.mbti",
         "datalog/lattice/pkg.generated.mbti",
         "bindings/js/bridge/pkg.generated.mbti",
+        "bindings/wasm-universal/pkg.generated.mbti",
     )
 
 
@@ -171,7 +174,11 @@ def evaluate_governance(
                 tier2_reasons.append(f"{f} contains '-' removal/edit lines")
             elif _diff_has_mbti_addition(dtxt) or not dtxt:
                 tier1_reasons.append(f"{f} additive signature update")
-        elif f == "datalog/builtins.mbt":
+        elif f in (
+            "datalog/builtins.mbt",
+            "bindings/wasm-universal/abi.mbt",
+            "wit/latticelog.wit",
+        ):
             contract_triggers.append(f)
 
         # Tier 2 file triggers
@@ -188,7 +195,16 @@ def evaluate_governance(
             tier2_reasons.append(f"touches Tier 2 path `{f}`")
 
         # Tier 1 file triggers
-        if f.startswith(("playground/", "bindings/js/", "tools/", "scripts/")):
+        if f.startswith(
+            (
+                "playground/",
+                "bindings/js/",
+                "bindings/wasm-universal/",
+                "wit/",
+                "tools/",
+                "scripts/",
+            )
+        ):
             if not is_doc_file(f) and not is_test_only_file(f):
                 tier1_reasons.append(f"touches Tier 1 surface `{f}`")
 

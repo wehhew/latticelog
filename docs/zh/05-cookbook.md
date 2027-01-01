@@ -1,6 +1,6 @@
-# 四大工业实战范例（Cookbook）
+# 五大工业实战范例（Cookbook）
 
-下面 4 个范例均从 `T01`–`T15` 黑盒验证套件提炼而来，完全只用 `wehhew/latticelog` 公开 API。每段代码都符合 MoonBit 1.0 语法，可直接复制运行，并能零警告通过 `@latticelog.validate_program(...)` 检查（无 E003/E006 报错）。
+下面 5 个范例均从 `T01`–`T15` 黑盒验证套件提炼而来，完全只用 `wehhew/latticelog` 公开 API。每段代码都符合 MoonBit 1.0 语法，可直接复制运行，并能零警告通过 `@latticelog.validate_program(...)` 检查（无 E003/E006 报错）。
 
 ---
 
@@ -322,13 +322,70 @@ let findings = cfg_eng.query("ConfigFinding")
 
 ---
 
+## 范例 5：用 `fork()` 做隔离的 What-If 断链推演
+
+**业务痛点**：线上最短路引擎已经在对外提供 `Dist("api", "db") == 9`（途经 `auth`）。值班同学想连续问两个 What-If 问题——“如果 `auth -> db` 这一跳断了会怎样？”以及“如果随后再加一条更便宜的 `api -> db` 旁路会怎样？”——同时绝不能改动仍在给其他请求查询的线上引擎。
+
+`Engine::fork()` 会做出一份隔离的深拷贝。子引擎上的改动（`retract`、`add_fact`、`run()`）不会写回父引擎。范例 3 在线上引擎上直接 `retract` 并就地切备。本范例把线上答案冻住，只在可丢弃的副本上试算。
+
+```moonbit
+let live = @latticelog.Engine::new(
+  config=@latticelog.EngineConfig::new(enable_provenance=true),
+)
+live.load_program(
+  (
+    #|rel Link(u: Str, v: Str, w: Int).
+    #|lat Dist(u: Str, v: Str; cost: Min<Int>).
+    #|Link("api", "auth", 5).
+    #|Link("auth", "db", 4).
+    #|Link("api", "db", 20).
+    #|Dist(u, v; w) :- Link(u, v, w).
+    #|Dist(u, z; d + w) :- Dist(u, v; d), Link(v, z, w).
+  ),
+)
+ignore(live.run())
+// Dist: api->auth=5, api->db=9（途经 auth）, auth->db=4
+let live_paths = live.query("Dist")
+// 线上 Dist("api", "db") 的证据图：RuleDerivation，值为 "9"
+//   前提：Dist("api", "auth")=5 + Link("auth", "db", 4)
+let live_proof = live.explain("Dist", [Str("api"), Str("db")])
+
+// What-If 1：在隔离副本上撤掉 auth -> db 这一跳
+let outage = live.fork()
+ignore(outage.retract("Link", [Str("auth"), Str("db"), Int(4L)]))
+ignore(outage.run())
+// 子引擎 Dist: api->auth=5, api->db=20（直连 Link）。auth->db 已消失。
+let outage_paths = outage.query("Dist")
+// 子引擎 Dist("api", "db") 的证据图：RuleDerivation，值为 "20"
+//   前提：EdbFact Link("api", "db", 20)
+let outage_proof = outage.explain("Dist", [Str("api"), Str("db")])
+// 父引擎未被改动：Dist("api", "db") 仍是 9
+let live_after_outage = live.query("Dist")
+
+// What-If 2：再 fork 一层并加入更便宜的旁路；断链副本与线上引擎都保持原样
+let bypass = outage.fork()
+ignore(bypass.add_fact("Link", [Str("api"), Str("db"), Int(3L)]))
+ignore(bypass.run())
+// 孙引擎 Dist("api", "db") == 3；断链副本仍是 20；线上引擎仍是 9
+let bypass_paths = bypass.query("Dist")
+```
+
+**这套写法为什么稳**：
+- `fork()` 会深拷贝表、索引、`ValTable`、`ProofArena`、模式和规则。子引擎撤回 `Link("auth", "db", 4)` 并重新 `run()` 之后，父引擎仍返回原来的 3 行 `Dist`，其中包括 `api -> db = 9`。
+- 在线上引擎调用 `explain("Dist", [Str("api"), Str("db")])` 会走出 `api -> auth -> db`，并记下值 `"9"`。同一调用在断链子引擎上则记下幸存直连 `Link` 的值 `"20"`。只传入两个键列。
+- 从断链子引擎再 `fork()` 一次，就可以 `add_fact` 一条代价为 `3` 的旁路。孙引擎收敛到 `3`；断链子引擎仍是 `20`；线上父引擎仍是 `9`。
+- 若源引擎处于 aborted 锁定，`fork()` 会报 `E018`。请在一次成功的 `run()` 之后、引擎健康时再调用。中止与恢复步骤见 [手册 06](06-architecture-and-budgets.md)。
+
+---
+
 ### 手册导航
 
 - **01** · [快速上手与 10 分钟心智模型](01-getting-started.md)
 - **02** · [DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)
 - **03** · [E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)
 - **04** · [因果溯源图（`explain()`）、JSON 桥接与零 JSON 快速读取](04-provenance-json-rowview.md)
-- **05** · [四大工业实战范例（Cookbook）](05-cookbook.md) *（当前页面）*
+- **05** · [五大工业实战范例（Cookbook）](05-cookbook.md) *（当前页面）*
 - **06** · [引擎内部原理、Wasm32 内存预算与故障恢复](06-architecture-and-budgets.md)
 - **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
+- **08** · [术语表与速查手册](08-glossary-and-cheatsheet.md)
 - 返回 [核心包 API 与语法速查（`datalog-reference.md`）](datalog-reference.md)

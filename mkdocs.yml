@@ -83,6 +83,7 @@ nav:
       - 05. Industrial Cookbook: guides/05-cookbook.md
       - 06. Architecture & Budgets: guides/06-architecture-and-budgets.md
       - 07. Ecosystem Overview: guides/07-ecosystem-overview.md
+      - 08. Glossary & Cheat Sheet: guides/08-glossary-and-cheatsheet.md
   - Reference (EN):
       - Package Guide (datalog): reference/datalog.md
       - Standalone Lattices (lattice): reference/lattice.md
@@ -94,9 +95,10 @@ nav:
       - 02. 语法与 10 种格选型: zh/guides/02-dsl-and-lattices.md
       - 03. E006 循环检查与排错: zh/guides/03-e006-and-diagnostics.md
       - 04. 溯源图、JSON 与 FromRow: zh/guides/04-provenance-json-rowview.md
-      - 05. 四大工业实战范例: zh/guides/05-cookbook.md
+      - 05. 五大工业实战范例: zh/guides/05-cookbook.md
       - 06. 内核架构、预算与恢复: zh/guides/06-architecture-and-budgets.md
       - 07. 生态全景导读: zh/guides/07-ecosystem-overview.md
+      - 08. 术语表与速查手册: zh/guides/08-glossary-and-cheatsheet.md
   - 中文参考:
       - 中文包总览 (datalog): zh/reference/datalog.md
       - 独立格包指南 (lattice): zh/reference/lattice.md

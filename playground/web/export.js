@@ -188,7 +188,7 @@ export function buildSarifReport({
   pgData = null,
   activeRel = null,
   sourceName = null,
-  engineVersion = '0.2.2',
+  engineVersion = '0.3.0',
 } = {}) {
   const rules = [];
   const ruleIndexById = new Map();
@@ -389,7 +389,7 @@ export function buildSarifReport({
             name: 'latticelog',
             fullName: 'latticelog Lattice Datalog Auditor',
             informationUri: 'https://wehhew.github.io/latticelog/',
-            semanticVersion: String(engineVersion || '0.2.2'),
+            semanticVersion: String(engineVersion || '0.3.0'),
             rules,
           },
         },

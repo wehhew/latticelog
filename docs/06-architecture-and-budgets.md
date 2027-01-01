@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena (Append-Only Int32 DAG + Mark-and-Compact GC)"]
 ```
 
-- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.2.2`, `python3 scripts/measure_wasm_size.py`, `moonc v1.0.0-rc3`, decimal `1 KB = 1,000 B`, Linux `zlib 1.3.1` — `wasm-gc --release --strip`: **473.5 KB raw / 181.8 KB gz9**; `wasm --release --strip`: **482.6 KB raw / 199.4 KB gz9**, down `-19.4%` gz9 from `rc2`).
+- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.3.0`, `python3 scripts/measure_wasm_size.py`, `moonc v1.0.0-rc3+59b6157b9`, decimal `1 KB = 1,000 B`, Linux `zlib 1.3.1` — `wasm-gc --release --strip`: **474.8 KB raw / 182.4 KB gz9**; `wasm --release --strip`: **491.1 KB raw / 202.7 KB gz9**).
 - **Zero reference-counting memory cycles (zero Perceus RC cycles)**: every internal graph (`ValTable`, `Table`, `FlatHashIndex`, `ProofArena`) connects records using plain integer array indices (`UInt32` / `Int32`), never cyclic heap object pointers — so reference-counted targets (`wasm` / `native`) never leak memory.
 
 ---
@@ -77,19 +77,20 @@ Secondary indexes are built lazily on demand using a **flat array layout** (`buc
 | **Round 2+** (recursive SCC after committing `prev_delta_ep`) | `(0, prev_delta_ep - 1]` | `(prev_delta_ep - 1, prev_delta_ep]` (`use_delta_tids=true`) | `(0, prev_delta_ep]` | Only `drive_in_stratum == true` branches; iterates `tbl.delta_tids` directly |
 
   Each rule compiles one `CompiledBranch` per positive body atom (`Old` / `Delta` / `Total` roles assigned by canonical AST order **before** Delta-First greedy join reordering, guaranteeing zero duplicate derivations). If a previously converged stage has zero active branches in Round 1, the entire stage is skipped in O(1).
-- **Flat 11-op executor (`PlanOp`)**: rules compile into 11 flat instructions (`ScanFull`, `ProbePk`, `ProbeIndex`, `ProbeIntersectMin`, `DedupCut`, `NegCheck`, `Filter`, `EvalLet`, `CheckLetEq`, `Agg`, `EmitHead`). Non-looping steps run in a straight `while` loop; recursion happens only on looping scans (`ScanFull`/`ProbeIndex`/`ProbeIntersectMin`), capping Wasm32 stack depth at the number of looping positive atoms. `DedupCut` uses compile-time backward live-variable analysis to deduplicate fan-out subtrees when sound (no lattice-head influence, no `agg`, zero runtime-error subtree; disabled when `enable_provenance=true`), while `ProbeIntersectMin` dynamically picks the shorter index bucket on 2-way shared-variable joins while verifying both `EpochWindow` bounds.
-- **Safe guards run before risky math (two-tier `can_error` scheduling)**: during join planning, only infallible, zero-allocation checks (`NegAtom`, guaranteed-Bool `Filter`, infallible `CheckLetEq`) are pushed early between joins. After joins finish, **Tier 0** runs ready infallible steps (`!plan_item_can_error`, including `agg count()`) before **Tier 1** runs steps that could fault (arithmetic `/`, `%`, `+`, `-`, `*`, `sum`/`min`/`max`, custom functions) in strict source order — so a guard like `d != 0` always protects `100 / d`.
-- **Automatic cleanup of obsolete proofs (`ProofArena` reserve-before-read GC)**: before reading any `Table.proofs` / `StagedTable.proofs` ID, callers invoke `ensure_proof_capacity(need, extra_staged)`. When capacity runs low — or opportunistically at round/run boundaries once `len >= next_gc_at` (`PROOF_GC_MIN_THRESHOLD = 65_536`, then `2 * live`) and `dead_hint > len / 2` — an iterative, order-preserving Mark-and-Compact pass discards dead proof records and slides live ones down in place (`dst <= old`), preserving `0 <= child < parent` without ever dangling a local `ProofNodeId`.
+- **Flat 11-op executor (`PlanOp`)**: rules compile into 11 flat instructions (`ScanFull`, `ProbePk`, `ProbeIndex`, `ProbeIntersectMin`, `DedupCut`, `NegCheck`, `Filter`, `EvalLet`, `CheckLetEq`, `Agg`, `EmitHead`). Non-looping steps run in a straight `while` loop; recursion happens only on looping scans (`ScanFull`/`ProbeIndex`/`ProbeIntersectMin`), capping Wasm32 stack depth at the number of looping positive atoms. `DedupCut` uses compile-time backward live-variable analysis to deduplicate fan-out subtrees when sound (no lattice-head influence, no `agg`, zero runtime-error subtree; active under both `enable_provenance=false` and `enable_provenance=true`, preserving bit-identical witness derivation), while `ProbeIntersectMin` dynamically picks the shorter index bucket on 2-way shared-variable joins while verifying both `EpochWindow` bounds.
+- **Safe guards run before risky math (two-tier `can_error` scheduling)**: during join planning, only statically type-proven infallible, non-`Skip`, zero-allocation checks (`NegAtom`, guaranteed-Bool `Filter`, infallible `CheckLetEq`, and L1 `EvalLet` aliases used by pending joins) are pushed early between joins — strictly excluding `Flat`/`Any`/`TopLit`/`Custom` operands and never crossing an earlier fallible item. After joins finish, **Tier 0** runs ready infallible steps (`!plan_item_can_error`, including `agg count()`) before **Tier 1** runs steps that could fault (arithmetic `/`, `%`, `+`, `-`, `*`, `sum`/`min`/`max`, custom functions) in strict source order — so a guard like `d != 0` always protects `100 / d`.
+- **Automatic cleanup of obsolete proofs (`ProofArena` node-bounded reserve-before-read GC & `O(|SubDAG|)` export)**: before reading any `Table.proofs` / `StagedTable.proofs` ID, callers invoke `ensure_proof_capacity(need, extra_staged)`. Each stratum tracks an exact upper bound of proof nodes it allocated (`StratumState.proof_alloc_bound` via monotonic `ProofArena.total_allocated`), feeding invalidated node counts into `dead_hint` on recomputation so large arenas (`> 4096` nodes) avoid unconditional compaction on every recompute and compact only when capacity runs low or `len >= next_gc_at` (`PROOF_GC_MIN_THRESHOLD = 65_536`, then `2 * live`) with `dead_hint > len / 2`. An iterative, order-preserving Mark-and-Compact pass skips the unchanged live prefix `[0 ..< first_dead)` and slides surviving nodes down in place (`dst <= old`), preserving `0 <= child < parent`; `explain()` uses dual sparse integer sets so single-node export scales as `O(|SubDAG|)` rather than `O(|ProofArena|)`.
 
 ---
 
-## 3. The 6 Hard Wasm32 Budgets & How to Tune Them
+## 3. Hard Wasm32 Budgets & How to Tune Them
 
-Because untrusted rules or data can easily blow up memory in a browser or edge worker, `latticelog` enforces **6 hard resource budgets** via `EngineConfig::new(...)` (negative values clamp to `0`). Tripping any limit stops cleanly with `ErrorKind::ResourceLimitExceeded` (`E017`) naming the exact budget that ran out:
+Because untrusted rules or data can easily blow up memory or CPU in a browser or edge worker, `latticelog` enforces **7 hard resource budgets** via `EngineConfig::new(...)` and `EngineConfig::with_max_join_steps(...)` (negative values clamp to `0`, where `max_join_steps = 0L` disables the join-step cap). Tripping any limit stops cleanly with `ErrorKind::ResourceLimitExceeded` (`E017`) naming the exact budget that ran out:
 
-| `EngineConfig` Field | Default | What It Caps | Est. Wasm32 Memory at Default | `RunStats` Metric |
+| `EngineConfig` Field / Builder | Default | What It Caps | Est. Wasm32 Memory / CPU at Default | `RunStats` Metric |
 | :--- | ---: | :--- | :--- | :--- |
 | `max_iterations` | `10_000` | Total fixpoint rounds across all stages in a single `run()` call | CPU / latency cap | `stats.iterations()` |
+| `max_join_steps` (`with_max_join_steps`) | `50_000_000L` | Inner join/probe/scan/negation/aggregation steps per `run()` (`0L` = unlimited) | CPU DoS cap | `stats.join_steps()` |
 | `max_facts` | `1_000_000` | Live distinct primary keys across all `rel` and `lat` tables | Scales with `arena_cells` | `stats.total_facts()` |
 | `max_arena_cells` | `4_000_000` | Shared cap over `ValTable` pools, SoA `Table` pages, and `EdbStore` | ~16–32 MB (4–8 B/cell) | `stats.arena_cells()` |
 | `max_index_entries` | `4_000_000` | Combined `pk_slots` + secondary `FlatHashIndex` `buckets` & `next_tid` slots | ~16 MB (4 B/slot) | `stats.index_entries()` |
@@ -101,16 +102,18 @@ Other `EngineConfig` & `RunStats` knobs:
 - `widen_thresholds` (default **`[]`**) & `narrow_iterations` (default **`0`**): optional sorted threshold landmarks for `Interval` widening and bounded post-widening narrowing passes (count visible via `stats.narrowing_applied()`).
 - `enable_provenance` (default **`false`**): turns `ProofArena` explanation tracking on or off.
 - `stats.strata_evaluated()`: number of stages actually evaluated (not O(1)-skipped) during the last `run()`.
+- **Epoch overflow protection**: internal `Int32` epochs automatically rank-compress live epochs onto `1..K` at quiescent boundaries before approaching `Int32::max_value()` (and raise `E017` `max_epoch` if exhausted inside a run).
 
 ### Symptom → Root Cause → Fix
 
 | Tripped Budget (`E017`) | Usual Culprit | Recommended Fix |
 | :--- | :--- | :--- |
 | `max_iterations` | Negative-weight cycle in `Min<Int>`, unbounded counter (`x + 1`), or a very long chain (`> 10_000` hops) | Use `Interval` widening or add an upper bound; raise `max_iterations` only for legitimate deep chains |
+| `max_join_steps` | High-fanout intermediate join probes filtered or deduplicated before producing output rows | Tighten join keys/filters, inspect `explain_plan().indexes`, or raise via `with_max_join_steps(...)` (`0L` = unlimited) |
 | `max_facts` | Accidental cross-join (missing shared variable) or unbounded generated keys | Inspect `explain_plan().indexes`; add missing join keys or filter earlier |
-| `max_arena_cells` | Wide rows, huge `SetUnion` sets, or many `EdbStore` copies | Project fewer columns with `ShredSpec`, deduplicate early, or raise `max_arena_cells` |
+| `max_arena_cells` | Wide rows, huge `SetUnion` sets, or uncompacted long-lived `ValTable` churn | Call `eng.compact_values()` between churn cycles, project fewer columns with `ShredSpec`, or raise `max_arena_cells` |
 | `max_index_entries` | Many distinct join patterns creating extra secondary `FlatHashIndex`es on large tables | Check `explain_plan().indexes`; align join key order or raise `max_index_entries` |
-| `max_string_bytes` | Recursive `str_concat` growing strings without bound, or loading huge raw JSON blobs | Avoid unbounded string growth inside recursive rules; shred only needed fields |
+| `max_string_bytes` | Recursive `str_concat` growing strings without bound, or long-lived string churn | Call `eng.compact_values()` after retracting stale facts, avoid unbounded recursion, or shred only needed fields |
 | `max_proof_nodes` | High-fanout `SetUnion` or deep multi-hop derivations with `enable_provenance=true` | Keep `enable_provenance=false` on hot/batch paths, or raise `max_proof_nodes` for audit runs |
 
 ```moonbit
@@ -124,7 +127,7 @@ let cfg = @latticelog.EngineConfig::new(
   max_proof_nodes=100_000,
   widen_delay=3,
   enable_provenance=false,
-)
+).with_max_join_steps(5_000_000L)
 let eng = @latticelog.Engine::new(config=cfg)
 // Inspect live telemetry after `run()` or at any point via `eng.stats()`:
 let st = eng.stats()
@@ -135,6 +138,7 @@ let _ = (
   st.string_bytes(),
   st.proof_nodes(),
   st.iterations(),
+  st.join_steps(),
   st.strata_evaluated(),
   st.widening_applied(),
   st.narrowing_applied(),
@@ -157,7 +161,7 @@ When `run()` starts, the engine saves a `pre_run_snap` checkpoint and flips on a
 
 | Allowed While `is_aborted() == true` | Blocked With `EngineAborted` (`E018`) |
 | :--- | :--- |
-| `is_aborted()`, `stats()`, `explain_plan()`, `retract()`, `retract_key()`, `retract_key_json[_str]()`, `clear_derived()`, `reset()` | `run()`, `query*()`, `explain()`, `explain_json[_str]()`, `fork()`, `load_program()`, `add_fact()`, `load_json_*()`, `register_lattice()`, `register_fn()` |
+| `is_aborted()`, `stats()`, `explain_plan()`, `retract()`, `retract_key()`, `retract_key_json[_str]()`, `clear_derived()`, `reset()` | `run()`, `query*()`, `explain()`, `explain_json[_str]()`, `fork()`, `compact_values()`, `load_program()`, `add_fact()`, `load_json_*()`, `register_lattice()`, `register_fn()` |
 
 **4-step recovery workflow** (verified in `T15`):
 
@@ -181,9 +185,9 @@ if eng.is_aborted() {
 // while preserving `EngineConfig`, custom lattices, and custom functions.
 ```
 
-> **Memory Lifecycle Best Practice (`fork()` vs `clear_derived()` vs `reset()`)**:
+> **Memory Lifecycle Best Practice (`fork()` vs `compact_values()` vs `clear_derived()` vs `reset()`)**:
 > - For **transient What-If queries** (e.g. simulating a CVE exemption or link failure without mutating the primary engine), call **`Engine::fork()`** — it performs an isolated full deep copy of all mutable pages and pools in sub-millisecond time (~0.5 ms on 52k rows) and is cleanly reclaimed when dropped.
-> - For **long-lived streaming services** that continuously ingest unique strings, sets, or large ints across many `clear_derived()` cycles, call **`Engine::reset()`** periodically (e.g. when `stats.arena_cells()` or `stats.string_bytes()` crosses a watermark) to reclaim monotonic `ValTable` pools. Normal non-aborted `clear_derived()` intentionally keeps `ValTable` monotonic so escaped `RowView` handles remain valid.
+> - For **long-lived streaming services** that continuously ingest and retract unique strings, `SetUnion` sets, or `Custom(Bytes)` blobs across many rounds, call **`Engine::compact_values()`** periodically (e.g. when `stats.arena_cells()` or `stats.string_bytes()` crosses a watermark) to reclaim unreferenced `ValTable` entries in place without losing live tables, EDB facts, rules, or `explain()` DAGs. `compact_values()` is **fork-safe** (deep-clones `CompiledProgram` and `ProofNode` payloads before remapping) and swaps in a fresh `ValTable` rather than mutating pools in place, so `RowView` instances should still be consumed inside `query_rows` callbacks (any escaped `RowView` retains the prior `ValTable` until dropped). Use **`Engine::reset()`** only when discarding all schemas and facts.
 
 ### Incremental Updates, Widenable Loops & `retract` Equivalence
 
@@ -204,4 +208,5 @@ if eng.is_aborted() {
 - **05** · [Industrial Recipes Cookbook](05-cookbook.md)
 - **06** · [How It Works: Engine Internals, Wasm32 Budgets & Crash Recovery](06-architecture-and-budgets.md) *(you are here)*
 - **07** · [Ecosystem Overview: One Kernel, Three Shells](07-ecosystem-overview.md)
+- **08** · [Glossary & Cheat Sheet](08-glossary-and-cheatsheet.md)
 - Back to [Package Overview (`datalog/README.md`)](../datalog/README.md)

@@ -184,6 +184,8 @@ test "verify custom join and lattice laws" {
 
 一旦某条性质不成立，`LawViolation` 会直接指出失败样本的下标和原因（`NotIdempotent`、`NotCommutative`、`NotAssociative`、`BottomNotIdentity`、`LeqInconsistent`、`TopNotAbsorbing`、`WidenNotExtensive`）；Stage 9 检验器（`check_narrowing_laws` / `check_narrow_fn_laws`、`check_meet_laws`、`check_threshold_widening_laws`）则返回专用的 `NarrowLawViolation`、`MeetLawViolation` 和 `ThresholdWidenViolation` 诊断。
 
+除上述运行期定律检验器外，内置的 `MinInt`、`MaxInt`、`BoolOr`、`BoolAnd` 与 `Flat[Int64]` 格还通过 Z3 SMT 形式化证明（`moon -C datalog prove lattice`，`datalog/lattice/laws.mbtp` 共 41 条引理，Linux CI `z3 4.13.3` 下 `47 goals proved`）并作为阻断式 Linux CI 门禁运行；`MinFloat`、`MaxFloat`、`ValSet[T]` 与 `Interval` 继续通过性质测试与差分测试验证（`Interval` SMT 引理待上游 `moonc-prove` 修复带标签枚举构造器 `Range(lo~, hi~)` 后补齐）。
+
 ---
 
 ## 聚合（`agg`）与静默跳过（`Skip`）避坑
@@ -249,7 +251,8 @@ Peak(d, hi) :- Dept(d), let hi = agg max(amt) over Salary(d, _, amt).
 - **02** · [DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md) *（当前位置）*
 - **03** · [E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)
 - **04** · [溯源 DAG、JSON 桥接与 FromRow](04-provenance-json-rowview.md)
-- **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
+- **05** · [五大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [内核架构、Wasm32 预算与故障恢复](06-architecture-and-budgets.md)
 - **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
+- **08** · [术语表与速查手册](08-glossary-and-cheatsheet.md)
 - 返回 [包使用指南（`datalog-reference.md`）](datalog-reference.md)

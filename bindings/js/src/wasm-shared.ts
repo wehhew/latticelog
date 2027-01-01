@@ -7,12 +7,14 @@ import {
   DatalogError,
   Engine,
   createEngineWithBridge,
+  validateProgramDiagnosticsWithBridge,
   validateProgramWithBridge,
   validateProgramWithOptionsBridge,
   versionWithBridge,
 } from "./engine.js";
 import { makeBridgeValidationError } from "./errors.js";
 import type {
+  DiagnosticReport,
   EngineConfig,
   PlanSummary,
   ValidateProgramOptions,
@@ -58,6 +60,10 @@ export interface WasmRuntime {
     src: string,
     options?: ValidateProgramOptions,
   ): PlanSummary;
+  validateProgramDiagnostics(
+    src: string,
+    options?: ValidateProgramOptions,
+  ): DiagnosticReport;
   createEngine(config?: EngineConfig): Engine;
 }
 
@@ -235,7 +241,8 @@ function wrapWasmExports(exportsObj: Record<string, unknown>): WasmRuntime {
   if (
     typeof raw.ll_version !== "function" ||
     typeof raw.ll_engine_new !== "function" ||
-    typeof raw.ll_validate_program_with !== "function"
+    typeof raw.ll_validate_program_with !== "function" ||
+    typeof raw.ll_validate_program_diagnostics !== "function"
   ) {
     throw makeBridgeValidationError(
       "E015",
@@ -250,6 +257,10 @@ function wrapWasmExports(exportsObj: Record<string, unknown>): WasmRuntime {
     validateProgram: (src: string) => validateProgramWithBridge(adapter, src),
     validateProgramWith: (src: string, options?: ValidateProgramOptions) =>
       validateProgramWithOptionsBridge(adapter, src, options),
+    validateProgramDiagnostics: (
+      src: string,
+      options?: ValidateProgramOptions,
+    ) => validateProgramDiagnosticsWithBridge(adapter, src, options),
     createEngine: (config?: EngineConfig) =>
       createEngineWithBridge(adapter, config),
   };
@@ -261,7 +272,7 @@ export function assertWasmRuntimeSupported(): void {
   }
 }
 
-function isStreamableResponse(resp: WasmResponseLike): boolean {
+export function isStreamableResponse(resp: WasmResponseLike): boolean {
   const ResponseCtor = (
     globalThis as unknown as { Response?: new (...args: unknown[]) => unknown }
   ).Response;
@@ -274,7 +285,7 @@ function isStreamableResponse(resp: WasmResponseLike): boolean {
   return Object.prototype.toString.call(resp) === "[object Response]";
 }
 
-function hasNonWasmContentType(resp: WasmResponseLike): boolean {
+export function hasNonWasmContentType(resp: WasmResponseLike): boolean {
   const headers = resp.headers as
     | { get?: (name: string) => string | null }
     | undefined;
@@ -288,7 +299,7 @@ function hasNonWasmContentType(resp: WasmResponseLike): boolean {
   return false;
 }
 
-function cancelResponseBodyQuietly(resp: WasmResponseLike | null): void {
+export function cancelResponseBodyQuietly(resp: WasmResponseLike | null): void {
   if (resp === null) return;
   const body = resp.body as { cancel?: () => Promise<unknown> } | null | undefined;
   if (body && typeof body.cancel === "function") {

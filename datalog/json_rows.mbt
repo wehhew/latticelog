@@ -65,13 +65,16 @@ pub fn Engine::load_json_rows(
   let sch = self.schemas[rid]
   let snap = self.vt.snapshot()
   errdefer self.vt.rollback_to(snap)
-  let batch : Array[(Int32, Array[ValId])] = Array(capacity=arr.length())
+  let stager = new_fact_batch_stager(self.tables.length())
   for item in arr {
-    batch.push(
-      (rid, decode_json_row_for_schema(sch, item, self.vt, strict_keys)),
+    stager.stage_row(
+      self,
+      rid,
+      decode_json_row_for_schema(sch, item, self.vt, strict_keys),
+      false,
     )
   }
-  self.commit_fact_batch(batch)
+  stager.commit(self)
 }
 
 ///|
@@ -122,10 +125,7 @@ fn Engine::resolve_col_encodings(
         None =>
           match min_bad {
             None => min_bad = Some(k)
-            Some(cur) =>
-              if k.lexical_compare(cur) < 0 {
-                min_bad = Some(k)
-              }
+            Some(cur) => if k.lexical_compare(cur) < 0 { min_bad = Some(k) }
           }
       }
     })
@@ -245,6 +245,32 @@ pub fn[T : @json.FromJson] Engine::query_typed(
 }
 
 ///|
+fn push_doc_row(
+  tags : Array[Int32],
+  rows : Array[Array[ValId]],
+  tag : Int32,
+  a : ValId,
+  b : ValId,
+  c : ValId,
+) -> Unit {
+  tags.push(tag)
+  rows.push([a, b, c])
+}
+
+///|
+fn push_doc_leaf(
+  tags : Array[Int32],
+  rows : Array[Array[ValId]],
+  nid_vid : ValId,
+  kind_vid : ValId,
+  val_vid : ValId,
+) -> Unit {
+  push_doc_row(tags, rows, 0, nid_vid, kind_vid, pack_inline_int(0L))
+  tags.push(1)
+  rows.push([nid_vid, val_vid])
+}
+
+///|
 /// Loads an arbitrary `Json` document into a lossless 4-relation graph:
 /// - `<prefix>j_node(id: Int, kind: Str, len: Int)`
 /// - `<prefix>j_val(id: Int, val: Any)`
@@ -313,7 +339,8 @@ pub fn Engine::load_json_doc(
 
   let root_id = self.next_json_node_id
   let mut next_id = root_id
-  let tagged_rows : Array[(Int32, Array[ValId])] = []
+  let tagged_tags : Array[Int32] = []
+  let tagged_rows : Array[Array[ValId]] = []
 
   // Pre-intern kind strings once
   let k_null = self.vt.intern_str("null")
@@ -325,11 +352,14 @@ pub fn Engine::load_json_doc(
   let k_obj = self.vt.intern_str("object")
 
   // Explicit iterative DFS stack (deterministic pre-order IDs, zero recursion)
-  let work : Array[(Int64, Json, Int32)] = [(next_id, doc, 0)]
+  let work_ids : Array[Int64] = [next_id]
+  let work_docs : Array[Json] = [doc]
+  let work_depths : Array[Int32] = [0]
   next_id += 1L
-  let mut doc_fact_est = 0
-  while work.length() > 0 {
-    let (nid, cur, depth) = work.pop().unwrap()
+  while work_ids.length() > 0 {
+    let nid = work_ids.pop().unwrap()
+    let cur = work_docs.pop().unwrap()
+    let depth = work_depths.pop().unwrap()
     if depth > max_depth {
       raise DatalogError::make(
         InvalidJson,
@@ -337,39 +367,44 @@ pub fn Engine::load_json_doc(
       )
     }
     let nid_vid = self.vt.intern_int(nid)
-    let zero_vid = pack_inline_int(0L)
     match cur {
-      Null => {
-        tagged_rows.push((0, [nid_vid, k_null, zero_vid]))
-        doc_fact_est += 1
-      }
-      True => {
-        tagged_rows.push((0, [nid_vid, k_bool, zero_vid]))
-        tagged_rows.push((1, [nid_vid, val_true]))
-        doc_fact_est += 2
-      }
-      False => {
-        tagged_rows.push((0, [nid_vid, k_bool, zero_vid]))
-        tagged_rows.push((1, [nid_vid, val_false]))
-        doc_fact_est += 2
-      }
-      String(s) => {
-        let sv = self.vt.intern_str(s)
-        tagged_rows.push((0, [nid_vid, k_str, zero_vid]))
-        tagged_rows.push((1, [nid_vid, sv]))
-        doc_fact_est += 2
-      }
+      Null =>
+        push_doc_row(
+          tagged_tags,
+          tagged_rows,
+          0,
+          nid_vid,
+          k_null,
+          pack_inline_int(0L),
+        )
+      True => push_doc_leaf(tagged_tags, tagged_rows, nid_vid, k_bool, val_true)
+      False =>
+        push_doc_leaf(tagged_tags, tagged_rows, nid_vid, k_bool, val_false)
+      String(s) =>
+        push_doc_leaf(
+          tagged_tags,
+          tagged_rows,
+          nid_vid,
+          k_str,
+          self.vt.intern_str(s),
+        )
       Number(d, repr=Some(raw)) =>
         if raw_has_frac_or_exp(raw) {
-          let fv = self.vt.intern_float(canon_float(d))
-          tagged_rows.push((0, [nid_vid, k_float, zero_vid]))
-          tagged_rows.push((1, [nid_vid, fv]))
-          doc_fact_est += 2
+          push_doc_leaf(
+            tagged_tags,
+            tagged_rows,
+            nid_vid,
+            k_float,
+            self.vt.intern_float(canon_float(d)),
+          )
         } else {
-          let iv = self.vt.intern_int(parse_rfc8259_exact_i64(raw))
-          tagged_rows.push((0, [nid_vid, k_int, zero_vid]))
-          tagged_rows.push((1, [nid_vid, iv]))
-          doc_fact_est += 2
+          push_doc_leaf(
+            tagged_tags,
+            tagged_rows,
+            nid_vid,
+            k_int,
+            self.vt.intern_int(parse_rfc8259_exact_i64(raw)),
+          )
         }
       Number(d, repr=None) => {
         let cf = canon_float(d)
@@ -381,21 +416,26 @@ pub fn Engine::load_json_doc(
               hint="Use `load_json_str_doc` / `@json.parse(..., preserve_number_repr=true)`, or pass `Json::number(d, repr=...)` with explicit decimal/exponent syntax for floats.",
             )
           }
-          let iv = self.vt.intern_int(cf.to_int64())
-          tagged_rows.push((0, [nid_vid, k_int, zero_vid]))
-          tagged_rows.push((1, [nid_vid, iv]))
-          doc_fact_est += 2
+          push_doc_leaf(
+            tagged_tags,
+            tagged_rows,
+            nid_vid,
+            k_int,
+            self.vt.intern_int(cf.to_int64()),
+          )
         } else {
-          let fv = self.vt.intern_float(cf)
-          tagged_rows.push((0, [nid_vid, k_float, zero_vid]))
-          tagged_rows.push((1, [nid_vid, fv]))
-          doc_fact_est += 2
+          push_doc_leaf(
+            tagged_tags,
+            tagged_rows,
+            nid_vid,
+            k_float,
+            self.vt.intern_float(cf),
+          )
         }
       }
       Array(arr) => {
         let len_vid = self.vt.intern_int(arr.length().to_int64())
-        tagged_rows.push((0, [nid_vid, k_arr, len_vid]))
-        doc_fact_est += 1
+        push_doc_row(tagged_tags, tagged_rows, 0, nid_vid, k_arr, len_vid)
         let child_ids : Array[Int64] = Array(capacity=arr.length())
         for idx = 0; idx < arr.length(); idx = idx + 1 {
           let cid = next_id
@@ -403,17 +443,17 @@ pub fn Engine::load_json_doc(
           child_ids.push(cid)
           let idx_vid = self.vt.intern_int(idx.to_int64())
           let cid_vid = self.vt.intern_int(cid)
-          tagged_rows.push((3, [nid_vid, idx_vid, cid_vid]))
-          doc_fact_est += 1
+          push_doc_row(tagged_tags, tagged_rows, 3, nid_vid, idx_vid, cid_vid)
         }
         for idx = arr.length() - 1; idx >= 0; idx = idx - 1 {
-          work.push((child_ids[idx], arr[idx], depth + 1))
+          work_ids.push(child_ids[idx])
+          work_docs.push(arr[idx])
+          work_depths.push(depth + 1)
         }
       }
       Object(m) => {
         let len_vid = self.vt.intern_int(m.length().to_int64())
-        tagged_rows.push((0, [nid_vid, k_obj, len_vid]))
-        doc_fact_est += 1
+        push_doc_row(tagged_tags, tagged_rows, 0, nid_vid, k_obj, len_vid)
         // Sort keys canonically so pre-order IDs are 100% deterministic across all 4 targets
         let raw_keys : Array[String] = Array(capacity=m.length())
         m.each((k, _) => raw_keys.push(k))
@@ -425,23 +465,24 @@ pub fn Engine::load_json_doc(
           child_ids.push(cid)
           let kv = self.vt.intern_str(k)
           let cid_vid = self.vt.intern_int(cid)
-          tagged_rows.push((2, [nid_vid, kv, cid_vid]))
-          doc_fact_est += 1
+          push_doc_row(tagged_tags, tagged_rows, 2, nid_vid, kv, cid_vid)
         }
         for ki = keys.length() - 1; ki >= 0; ki = ki - 1 {
-          work.push((child_ids[ki], m[keys[ki]], depth + 1))
+          work_ids.push(child_ids[ki])
+          work_docs.push(m[keys[ki]])
+          work_depths.push(depth + 1)
         }
       }
     }
-    if doc_fact_est > self.config.max_facts {
+    if tagged_tags.length() > self.config.max_facts {
       raise DatalogError::resource_limit("max_facts", self.config.max_facts)
     }
   }
 
   // Pre-flight budgets BEFORE auto-declaring any missing relations (zero schema leak on failure!)
   let per_tag_counts = Array::make(4, 0)
-  for pair in tagged_rows {
-    per_tag_counts[pair.0] += 1
+  for tag in tagged_tags {
+    per_tag_counts[tag] += 1
   }
   let mut pre_ext = 0
   let mut pre_idx = 0
@@ -503,19 +544,27 @@ pub fn Engine::load_json_doc(
   if pre_proofs > 0 {
     self.ensure_proof_capacity(pre_proofs, None)
   }
+  if tagged_tags.length() > 0 {
+    self.ensure_epoch_headroom(1)
+  }
 
   // Infallible commit: auto-declare missing tables, map tags -> rel_ids, commit batch
   if missing_count > 0 {
     self.load_program(missing_buf.to_string())
   }
   let tag_to_rid = FixedArray::makei(4, i => self.name_to_id[names[i]])
-  let batch : Array[(Int32, Array[ValId])] = Array(
-    capacity=tagged_rows.length(),
-  )
-  for pair in tagged_rows {
-    batch.push((tag_to_rid.unsafe_get(pair.0), pair.1))
+  if tagged_tags.length() > 0 {
+    let stager = new_fact_batch_stager(self.tables.length())
+    for i = 0; i < tagged_tags.length(); i = i + 1 {
+      stager.stage_row(
+        self,
+        tag_to_rid.unsafe_get(tagged_tags[i]),
+        tagged_rows[i],
+        false,
+      )
+    }
+    ignore(stager.commit(self))
   }
-  ignore(self.commit_fact_batch(batch))
   self.next_json_node_id = next_id
   root_id
 }

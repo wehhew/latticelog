@@ -781,3 +781,729 @@ test "Stage 7A: E006 diagnostics have no duplicate E006: prefix" {
     }
   }
 }
+
+///|
+fn expect_validate_err(
+  src : String,
+  custom_fns~ : Array[(String, Int32, Bool)] = [],
+) -> @latticelog.DatalogError raise {
+  let res : @latticelog.DatalogError? = try {
+    ignore(@latticelog.validate_program_with(src, custom_fns~))
+    None
+  } catch {
+    e => Some(e)
+  }
+  match res {
+    Some(err) => err
+    None => fail("expected validation error for:\n\{src}")
+  }
+}
+
+///|
+test "Issue #94: stale v0.1 diagnostic strings removed" {
+  let cases : Array[String] = [
+    "rel R(x: Int). R(1) :- ~R(1).", "rel R(x: Int?).", "lat L(k: Int; a: Min<Int>, b: Max<Int>).",
+  ]
+  for src in cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    let diag = err.format_diagnostic()
+    assert_false(diag.contains("v0.1"))
+  }
+}
+
+///|
+test "Issue #94: exact intra-SCC BFS cycle witnesses for E003 and E006" {
+  // 1-node self-loop E003: renders `A` -> `A` without redundant 3rd node
+  let e_self = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|A(x) :- Base(x), not A(x).
+    ),
+  )
+  assert_eq(e_self.kind(), StratificationCycle)
+  assert_true(e_self.message().contains("`A` -> `A`"))
+  assert_false(e_self.message().contains("`A` -> `A` -> `A`"))
+
+  // 2-node E003: renders `Q` -> `P` -> `Q`
+  let e_two = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel P(x: Int).
+      #|rel Q(x: Int).
+      #|P(x) :- Base(x), not Q(x).
+      #|Q(x) :- P(x).
+    ),
+  )
+  assert_eq(e_two.kind(), StratificationCycle)
+  assert_true(e_two.message().contains("`Q` -> `P` -> `Q`"))
+
+  // 3-node E003: renders exact 3-hop path `C` -> `A` -> `B` -> `C` (no fabricated 2-hop shortcut)
+  let e_three = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel C(x: Int).
+      #|A(x) :- Base(x), not C(x).
+      #|B(x) :- A(x).
+      #|C(x) :- B(x).
+    ),
+  )
+  assert_eq(e_three.kind(), StratificationCycle)
+  assert_true(e_three.message().contains("`C` -> `A` -> `B` -> `C`"))
+  assert_false(e_three.message().contains("`C` -> `A` -> `C`"))
+
+  // Shortest-path BFS selection: 3-hop cycle beats 4-hop cycle even when 4-hop declared first
+  let e_short = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel D(x: Int).
+      #|rel E(x: Int).
+      #|rel C(x: Int).
+      #|A(x) :- Base(x), not E(x).
+      #|B(x) :- A(x).
+      #|D(x) :- B(x).
+      #|E(x) :- D(x).
+      #|E(x) :- C(x).
+      #|C(x) :- A(x).
+    ),
+  )
+  assert_eq(e_short.kind(), StratificationCycle)
+  assert_true(e_short.message().contains("`E` -> `A` -> `C` -> `E`"))
+  assert_false(e_short.message().contains("`B`"))
+
+  // Canonical relation-ID tie-breaking: among equal-length 3-hop cycles, lower relation ID (`B`) beats `C` even if `C` rule is declared first
+  let e_tie = expect_validate_err(
+    (
+      #|rel Base(x: Int).
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|rel C(x: Int).
+      #|rel D(x: Int).
+      #|A(x) :- Base(x), not D(x).
+      #|C(x) :- A(x).
+      #|D(x) :- C(x).
+      #|B(x) :- A(x).
+      #|D(x) :- B(x).
+    ),
+  )
+  assert_eq(e_tie.kind(), StratificationCycle)
+  assert_true(e_tie.message().contains("`D` -> `A` -> `B` -> `D`"))
+  assert_false(e_tie.message().contains("`C`"))
+
+  // 1-node self-loop E006
+  let e_lat_self = expect_validate_err(
+    (
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(x; d) :- Dist(x; d), d >= 10.
+    ),
+  )
+  assert_eq(e_lat_self.kind(), NonMonotoneLatticeRead)
+  assert_true(e_lat_self.message().contains("(cycle: `Dist` -> `Dist`)"))
+
+  // 3-node E006: includes intermediate node L3 (`L1` -> `L2` -> `L3` -> `L1`)
+  let e_lat3 = expect_validate_err(
+    (
+      #|lat L1(x: Int; d: Min<Int>).
+      #|lat L2(x: Int; d: Min<Int>).
+      #|lat L3(x: Int; d: Min<Int>).
+      #|L2(x; d) :- L1(x; d), d >= 10.
+      #|L3(x; d) :- L2(x; d).
+      #|L1(x; d) :- L3(x; d).
+    ),
+  )
+  assert_eq(e_lat3.kind(), NonMonotoneLatticeRead)
+  assert_true(
+    e_lat3.message().contains("(cycle: `L1` -> `L2` -> `L3` -> `L1`)"),
+  )
+}
+
+///|
+test "Issue #94: contextual E006 variable, lattice kind, and tone diagnostics" {
+  // Pass C filter (Min<Int> NonMono) — matches docs/03-e006-and-diagnostics.md #1
+  let e_flt = expect_validate_err(
+    (
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(x; d) :- Dist(x; d), d >= 10.
+    ),
+  )
+  assert_eq(e_flt.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_flt.message(),
+    "non-monotone filter on `d` (Min<Int>) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Dist` -> `Dist`)",
+  )
+
+  // Pass C bare BoolAnd filter — matches docs/03-e006-and-diagnostics.md #3
+  let e_ba = expect_validate_err(
+    (
+      #|lat AllOk(k: Str; b: BoolAnd).
+      #|AllOk(k; false) :- AllOk(k; b), b.
+    ),
+  )
+  assert_eq(e_ba.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_ba.message(),
+    "non-monotone filter on `b` (BoolAnd) (tone Mono(BoolAnd), requires Discrete or Mono(BoolOr)) (cycle: `AllOk` -> `AllOk`)",
+  )
+
+  // Pass C Interval bound filter — matches docs/03-e006-and-diagnostics.md #4
+  let e_iv = expect_validate_err(
+    (
+      #|lat Bounds(x: Str; r: Interval).
+      #|Bounds(x; iv_add(r, iv(1, 1))) :- Bounds(x; r), iv_lo(r) <= 0.
+    ),
+  )
+  assert_eq(e_iv.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_iv.message(),
+    "non-monotone filter on `r` (Interval) (tone NonMono, requires Discrete or Mono(BoolOr)) (cycle: `Bounds` -> `Bounds`)",
+  )
+
+  // Pass D head key escape — matches docs/03-e006-and-diagnostics.md #2
+  let e_hk = expect_validate_err(
+    (
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(d; d + 1) :- Dist(x; d).
+    ),
+  )
+  assert_eq(e_hk.kind(), NonMonotoneLatticeRead)
+  assert_eq(
+    e_hk.message(),
+    "lattice variable `d` (Min<Int>) escapes into key column of head `Dist` (cycle: `Dist` -> `Dist`)",
+  )
+
+  // Pass D head value incompatible lattice tone
+  let e_hv = expect_validate_err(
+    (
+      #|lat MinR(x: Int; d: Min<Int>).
+      #|lat MaxR(x: Int; d: Max<Int>).
+      #|MaxR(x; d) :- MinR(x; d).
+      #|MinR(x; d) :- MaxR(x; d).
+    ),
+  )
+  assert_eq(e_hv.kind(), NonMonotoneLatticeRead)
+  assert_true(e_hv.message().contains("`d` (Min<Int>)"))
+  assert_true(e_hv.message().contains("Mono(Min<Int>)"))
+  assert_true(e_hv.message().contains("Max<Int>"))
+
+  // Pass B agg over lattice variable includes lattice kind
+  let e_agg = expect_validate_err(
+    (
+      #|rel E(x: Int, y: Int).
+      #|lat Dist(x: Int; d: Min<Int>).
+      #|Dist(x; d) :- Dist(x; d), let n = agg count() over E(d, _), n >= 0.
+    ),
+  )
+  assert_eq(e_agg.kind(), NonMonotoneLatticeRead)
+  assert_true(e_agg.message().contains("`d` (Min<Int>)"))
+
+  // Pass 2 joint SCC conflict MUST blame an offending expr var, NEVER an unrelated `unused` lattice var
+  let e_pass2_head = expect_validate_err(
+    (
+      #|lat H(x: Int; d: Flat<Any>).
+      #|lat A(x: Int; d: Flat<Int>).
+      #|lat B(x: Int; d: Flat<Str>).
+      #|lat F(x: Int; f: BoolOr).
+      #|A(x; 1) :- H(x; _).
+      #|B(x; "s") :- H(x; _).
+      #|F(x; true) :- H(x; _).
+      #|H(x; mix(a, b)) :- F(x; unused), A(x; a), B(x; b).
+    ),
+    custom_fns=[("mix", 2, true)],
+  )
+  assert_eq(e_pass2_head.kind(), NonMonotoneLatticeRead)
+  assert_false(e_pass2_head.message().contains("unused"))
+  assert_false(e_pass2_head.message().contains("(BoolOr)"))
+  assert_true(e_pass2_head.message().contains("`a` (Flat<Int>)"))
+  assert_true(e_pass2_head.message().contains("Flat<Any>"))
+
+  let e_pass2_flt = expect_validate_err(
+    (
+      #|lat H(x: Int; d: Flat<Any>).
+      #|lat A(x: Int; d: Flat<Int>).
+      #|lat B(x: Int; d: Flat<Str>).
+      #|lat F(x: Int; f: BoolOr).
+      #|A(x; 1) :- H(x; _).
+      #|B(x; "s") :- H(x; _).
+      #|F(x; true) :- H(x; _).
+      #|H(x; 1) :- F(x; unused), A(x; a), B(x; b), is_top(mix(a, b)).
+    ),
+    custom_fns=[("mix", 2, true)],
+  )
+  assert_eq(e_pass2_flt.kind(), NonMonotoneLatticeRead)
+  assert_false(e_pass2_flt.message().contains("unused"))
+  assert_false(e_pass2_flt.message().contains("`unused` (BoolOr)"))
+  assert_true(e_pass2_flt.message().contains("`a` (Flat<Int>)"))
+}
+
+///|
+test "Issue #94: targeted newcomer syntax hints without overriding unrelated syntax errors" {
+  // Type alias hints ONLY for String / Boolean / Int64
+  let e_str = expect_validate_err("rel R(x: String).")
+  assert_eq(e_str.kind(), Syntax)
+  assert_true(
+    e_str.format_diagnostic().contains("use `Str` instead of `String`"),
+  )
+
+  let e_bool = expect_validate_err("rel R(x: Boolean).")
+  assert_eq(e_bool.kind(), Syntax)
+  assert_true(
+    e_bool.format_diagnostic().contains("use `Bool` instead of `Boolean`"),
+  )
+
+  let e_i64 = expect_validate_err("rel R(x: Int64).")
+  assert_eq(e_i64.kind(), Syntax)
+  assert_true(
+    e_i64.format_diagnostic().contains("use `Int` instead of `Int64`"),
+  )
+
+  // Non-alias unknown column type MUST keep full valid-types hint
+  let e_text = expect_validate_err("rel R(x: Text).")
+  assert_eq(e_text.kind(), Syntax)
+  let d_text = e_text.format_diagnostic()
+  assert_true(
+    d_text.contains(
+      "valid column types are Int, Float, Bool, Str, Set, Interval, Any",
+    ),
+  )
+  assert_false(d_text.contains("instead of"))
+
+  // Body atom computed expressions: infix, call, prefix unary/parens
+  let expr_atom_cases : Array[String] = [
+    "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(u + 1; d).", "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(abs(u); d).",
+    "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist((u + 1); d).", "lat Dist(u: Int; d: Min<Int>). Dist(u; d) :- Dist(u; -d).",
+  ]
+  for src in expr_atom_cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    assert_true(err.format_diagnostic().contains("bind with `let v = ...`"))
+  }
+
+  // Missing closing `)` or missing comma in body atom MUST keep accurate closing-paren error (NO `let` hint)
+  let missing_paren_cases : Array[String] = [
+    "lat D(x: Int; d: Min<Int>). D(x; d) :- D(x; d.", "rel A(x: Int). rel B(x: Int). B(x) :- A(x), not A(x.",
+    "lat D(x: Int; d: Min<Int>). D(x; d) :- D(x y; d).", "lat D(x: Int; d: Min<Int>). D(x; d) :- D(x; d",
+  ]
+  for src in missing_paren_cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    let diag = err.format_diagnostic()
+    assert_true(diag.contains("expected `)` closing atom"))
+    assert_false(diag.contains("let v ="))
+  }
+
+  // Assignment `x = 5` in rule body gets targeted `==` / `let` hint
+  let e_eq = expect_validate_err(
+    "rel A(x: Int). rel Out(x: Int). Out(x) :- A(x), x = 5.",
+  )
+  assert_eq(e_eq.kind(), Syntax)
+  let d_eq = e_eq.format_diagnostic()
+  assert_true(d_eq.contains("use `==` for equality"))
+  assert_true(d_eq.contains("let x = ..."))
+}
+
+///|
+test "Issue #102: @rule annotations flow to explain() Proof DAG while unannotated rules stay unchanged" {
+  let eng = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  let src =
+    #|rel Edge(u: Str, v: Str).
+    #|rel Reach(u: Str, v: Str).
+    #|Edge("a", "b").
+    #|Edge("b", "c").
+    #|@rule("graph.reach.base")
+    #|Reach(u, v) :- Edge(u, v).
+    #|Reach(u, w) :- Reach(u, v), Edge(v, w).
+  eng.load_program(src)
+  ignore(eng.run())
+  let dag_base = eng.explain("Reach", [Str("a"), Str("b")]).unwrap().stringify()
+  assert_true(dag_base.contains("\"rule_name\":\"graph.reach.base\""))
+  assert_false(dag_base.contains("Reach(u, v) :- Edge(u, v)."))
+  let dag_base_json = eng
+    .explain_json("Reach", [Json::string("a"), Json::string("b")])
+    .unwrap()
+    .stringify()
+  assert_eq(dag_base_json, dag_base)
+
+  // Unannotated rule keeps exact legacy source-slice rule_name; fork() preserves @rule ids
+  let forked = eng.fork()
+  let dag_step = forked
+    .explain("Reach", [Str("a"), Str("c")])
+    .unwrap()
+    .stringify()
+  assert_true(dag_step.contains("\"rule_name\":\"graph.reach.base\""))
+  assert_true(
+    dag_step.contains(
+      "\"rule_name\":\"Reach(u, w) :- Reach(u, v), Edge(v, w).\"",
+    ),
+  )
+
+  // Shared @rule id across multiple clauses + JSON-escaped characters
+  let eng2 = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  eng2.load_program(
+    (
+      #|rel A(x: Int).
+      #|rel B(x: Int).
+      #|A(1).
+      #|@rule("policy \"x\"\\1")
+      #|B(x) :- A(x).
+      #|@rule("policy \"x\"\\1")
+      #|B(x + 1) :- A(x).
+    ),
+  )
+  ignore(eng2.run())
+  let dag2 = eng2.explain("B", [Int(2L)]).unwrap().stringify()
+  assert_true(dag2.contains("policy \\\"x\\\"\\\\1"))
+  let dag2_json = eng2
+    .explain_json("B", [Json::number(2.0)])
+    .unwrap()
+    .stringify()
+  assert_eq(dag2_json, dag2)
+}
+
+///|
+test "Issue #102: malformed @rule annotations fail cleanly with E001" {
+  let bad_cases : Array[String] = [
+    "@rule(\"\") rel A(x: Int).",
+    "rel A(x: Int). @rule(\"\") A(x) :- A(x).",
+    "rel A(x: Int). @rule(123) A(x) :- A(x).",
+    "rel A(x: Int). @foo(\"id\") A(x) :- A(x).",
+    "@rule(\"decl\") rel A(x: Int).",
+    "@rule(\"lat_decl\") lat L(k: Int; v: Min<Int>).",
+    "rel A(x: Int). @rule(\"fact\") A(1).",
+    "rel A(x: Int). @rule(\"a\") @rule(\"b\") A(x) :- A(x).",
+    "rel A(x: Int). @rule(\"dangling\")",
+  ]
+  for src in bad_cases {
+    let err = expect_validate_err(src)
+    assert_eq(err.kind(), Syntax)
+    assert_eq(err.code(), "E001")
+  }
+}
+
+///|
+test "Issue #102: validate_program_diagnostics collects multiple errors & accurate rel/lat decl_spans" {
+  // 1. Valid program with emoji comment verifying exact UTF-16 offset + 1-based codepoint line/col
+  let ok_src =
+    #|// 😀 header comment
+    #|rel Edge(u: Str, v: Str).
+    #|lat Dist(u: Str, v: Str; cost: Min<Int>).
+    #|@rule("dist.base")
+    #|Dist(u, v; 1) :- Edge(u, v).
+  let ok_report = @latticelog.validate_program_diagnostics(ok_src)
+  assert_eq(ok_report.diagnostics.length(), 0)
+  assert_eq(ok_report.plan, Some(@latticelog.validate_program(ok_src)))
+  assert_eq(ok_report.decl_spans.length(), 2)
+
+  let d0 = ok_report.decl_spans[0]
+  assert_eq(d0.name, "Edge")
+  assert_false(d0.is_lattice)
+  assert_eq(d0.span.line, 2)
+  assert_eq(d0.span.column, 1)
+  assert_eq(d0.name_span.line, 2)
+  assert_eq(d0.name_span.column, 5)
+  assert_eq(
+    ok_src
+      .clamped_view(start=d0.span.offset, end=d0.span.offset + d0.span.length)
+      .to_owned(),
+    "rel Edge(u: Str, v: Str).",
+  )
+  assert_eq(
+    ok_src
+      .clamped_view(
+        start=d0.name_span.offset,
+        end=d0.name_span.offset + d0.name_span.length,
+      )
+      .to_owned(),
+    "Edge",
+  )
+
+  let d1 = ok_report.decl_spans[1]
+  assert_eq(d1.name, "Dist")
+  assert_true(d1.is_lattice)
+  assert_eq(d1.span.line, 3)
+  assert_eq(d1.span.column, 1)
+  assert_eq(d1.name_span.line, 3)
+  assert_eq(d1.name_span.column, 5)
+  assert_eq(
+    ok_src
+      .clamped_view(start=d1.span.offset, end=d1.span.offset + d1.span.length)
+      .to_owned(),
+    "lat Dist(u: Str, v: Str; cost: Min<Int>).",
+  )
+  assert_eq(
+    ok_src
+      .clamped_view(
+        start=d1.name_span.offset,
+        end=d1.name_span.offset + d1.name_span.length,
+      )
+      .to_owned(),
+    "Dist",
+  )
+
+  // 2. Multi-error program: lex + syntax + type + E002 + E003 + E006 in ONE pass
+  let multi_src =
+    #|rel A(x: Int).
+    #|rel B(x: Str).
+    #|lat Dist(x: Int; d: Min<Int>).
+    #|rel BadSyntax(x: String).
+    #|B(123).
+    #|A(y) :- B(x).
+    #|A(x) :- A(x), not A(x).
+    #|Dist(x; d) :- Dist(x; d), d >= 10.
+  let report = @latticelog.validate_program_diagnostics(multi_src)
+  assert_eq(report.plan, None)
+  // Valid declarations still reported for LSP go-to-definition!
+  assert_eq(report.decl_spans.length(), 3)
+  assert_eq(report.decl_spans[0].name, "A")
+  assert_eq(report.decl_spans[1].name, "B")
+  assert_eq(report.decl_spans[2].name, "Dist")
+
+  // Must collect E001 (BadSyntax), E004 (B(123)), E002 (unbound y), E003 (not A), E006 (d >= 10)
+  let codes = report.diagnostics.map(d => d.code())
+  assert_true(codes.contains("E001"))
+  assert_true(codes.contains("E004"))
+  assert_true(codes.contains("E002"))
+  assert_true(codes.contains("E003"))
+  assert_true(codes.contains("E006"))
+  // Must NOT duplicate E006 for the single self-cycle rule
+  let mut e006_count = 0
+  for c in codes {
+    if c == "E006" {
+      e006_count += 1
+    }
+  }
+  assert_eq(e006_count, 1)
+
+  // Deterministic non-decreasing span offset order
+  for i = 1; i < report.diagnostics.length(); i = i + 1 {
+    let prev_off = match report.diagnostics[i - 1].span() {
+      Some(s) => s.offset
+      None => 2_147_483_647
+    }
+    let cur_off = match report.diagnostics[i].span() {
+      Some(s) => s.offset
+      None => 2_147_483_647
+    }
+    assert_true(prev_off <= cur_off)
+  }
+
+  // Anti-regression: single-error validate_program still fails fast on the first syntax error
+  let ff_err = expect_validate_err(multi_src)
+  assert_eq(ff_err.code(), "E001")
+
+  // 3. Lexer recovery (bad escape, ~, ?, overflow) + Pass 2 joint E006 + invalid options
+  let lex_src =
+    #|rel S(s: Str).
+    #|S("bad\q").
+    #|rel P(x: Int?).
+    #|S("ok") :- ~S("ok").
+    #|S(99999999999999999999999).
+  let lex_rep = @latticelog.validate_program_diagnostics(lex_src)
+  assert_eq(lex_rep.plan, None)
+  let lex_codes = lex_rep.diagnostics.map(d => d.code())
+  assert_true(lex_codes.contains("E001"))
+  assert_true(lex_codes.contains("E011"))
+  assert_true(lex_codes.contains("E004"))
+  assert_eq(lex_rep.decl_spans[0].name, "S")
+
+  // Pass 2 joint intra-SCC E006 reported alongside an unrelated E004 ground fact error
+  let p2_src =
+    #|lat H(x: Int; d: Flat<Any>).
+    #|lat A(x: Int; d: Flat<Int>).
+    #|lat B(x: Int; d: Flat<Str>).
+    #|A("wrong"; 1).
+    #|A(x; 1) :- H(x; _).
+    #|B(x; "s") :- H(x; _).
+    #|H(x; mix(a, b)) :- A(x; a), B(x; b).
+  let p2_rep = @latticelog.validate_program_diagnostics(
+    p2_src,
+    custom_fns=[("mix", 2, true)],
+  )
+  assert_eq(p2_rep.plan, None)
+  let p2_codes = p2_rep.diagnostics.map(d => d.code())
+  assert_true(p2_codes.contains("E004"))
+  assert_true(p2_codes.contains("E006"))
+
+  // 4. Invalid custom_lattices / custom_fns options collected cleanly without raising
+  let opt_rep = @latticelog.validate_program_diagnostics(
+    "rel Ok(x: Int).",
+    custom_lattices=[""],
+    custom_fns=[("bad_arity", -1, false)],
+  )
+  assert_eq(opt_rep.plan, None)
+  assert_true(opt_rep.diagnostics.length() >= 2)
+  assert_eq(opt_rep.decl_spans.length(), 1)
+
+  // 5. @rule on ground fact must recover at its own `.` without swallowing the next statement
+  let fact_attr_src =
+    #|rel A(x: Int).
+    #|@rule("bad_fact") A(1).
+    #|A("wrong_type").
+  let fact_rep = @latticelog.validate_program_diagnostics(fact_attr_src)
+  assert_eq(fact_rep.plan, None)
+  let fact_codes = fact_rep.diagnostics.map(d => d.code())
+  assert_true(fact_codes.contains("E001"))
+  assert_true(fact_codes.contains("E004"))
+
+  // 6. DiagnosticReport ToJson determinism + empty program + multi-round load_program + compact_values
+  let empty_rep = @latticelog.validate_program_diagnostics("// comment only\n")
+  assert_eq(empty_rep.diagnostics.length(), 0)
+  assert_eq(empty_rep.decl_spans.length(), 0)
+  assert_true(empty_rep.plan is Some(_))
+  assert_true(Json(ok_report).stringify().contains("\"decl_spans\""))
+
+  let eng_mr = @latticelog.Engine::new(
+    config=@latticelog.EngineConfig::new(enable_provenance=true),
+  )
+  eng_mr.load_program(
+    (
+      #|rel A(x: Str).
+      #|rel B(x: Str).
+      #|A("k1").
+      #|@rule("round1.id")
+      #|B(x) :- A(x).
+    ),
+  )
+  eng_mr.load_program(
+    (
+      #|rel C(x: Str).
+      #|@rule("round2.id")
+      #|C(x) :- B(x).
+    ),
+  )
+  ignore(eng_mr.run())
+  ignore(eng_mr.compact_values())
+  let mr_dag = eng_mr.explain("C", [Str("k1")]).unwrap().stringify()
+  assert_true(mr_dag.contains("\"rule_name\":\"round1.id\""))
+  assert_true(mr_dag.contains("\"rule_name\":\"round2.id\""))
+}
+
+///|
+test "Issue #102: recovering lexer and parser never swallow following statements on escape errors or stray dots" {
+  // P1-1a: backslash before newline must not swallow next line's declaration
+  let bs_nl = "rel A(s: Str).\nA(\"abc\\\nrel B(x: Int).\n"
+  let r_bs = @latticelog.validate_program_diagnostics(bs_nl)
+  assert_eq(r_bs.plan, None)
+  assert_true(r_bs.diagnostics.map(d => d.code()).contains("E001"))
+  assert_eq(r_bs.decl_spans.length(), 2)
+  assert_eq(r_bs.decl_spans[1].name, "B")
+
+  // P1-1b: incomplete \uXXXX before newline must not swallow next line's declaration
+  let u_nl = "rel A(s: Str).\nA(\"bad\\u12\nrel B(x: Int).\n"
+  let r_unl = @latticelog.validate_program_diagnostics(u_nl)
+  assert_eq(r_unl.plan, None)
+  assert_true(r_unl.diagnostics.map(d => d.code()).contains("E001"))
+  assert_eq(r_unl.decl_spans.length(), 2)
+  assert_eq(r_unl.decl_spans[1].name, "B")
+
+  // P1-1c: incomplete \uXXXX before closing quote, escaped backslash, or escaped quote
+  let u_cases : Array[String] = [
+    "rel A(s: Str). A(\"bad\\u12\"). rel B(x: Int).", "rel A(s: Str). A(\"bad\\uD800\\u12\"). rel B(x: Int).",
+    "rel A(s: Str). A(\"bad\\u12\\\\\"). rel B(x: Int).", "rel A(s: Str). A(\"bad\\u12\\\"x\\\"\"). rel B(x: Int).",
+    "rel A(s: Str). A(\"bad\\uD800\\u12\\\\\"). rel B(x: Int).", "rel A(s: Str). A(\"bad\\u😀\"). rel B(x: Int).",
+  ]
+  for src in u_cases {
+    let r = @latticelog.validate_program_diagnostics(src)
+    assert_eq(r.plan, None)
+    assert_true(r.diagnostics.map(d => d.code()).contains("E001"))
+    assert_eq(r.decl_spans.length(), 2)
+    assert_eq(r.decl_spans[1].name, "B")
+  }
+
+  // P1-1e: unterminated string at EOF preserves earlier declarations and reports E001
+  let r_eof = @latticelog.validate_program_diagnostics(
+    "rel A(s: Str). A(\"unterminated",
+  )
+  assert_eq(r_eof.plan, None)
+  assert_true(r_eof.diagnostics.map(d => d.code()).contains("E001"))
+  assert_eq(r_eof.decl_spans.length(), 1)
+  assert_eq(r_eof.decl_spans[0].name, "A")
+
+  // P1-2: stray / double-dot typo `..` must not swallow the next rule, fact, or decl
+  let ddot_rule =
+    #|rel A(x: Int)..
+    #|A(x) :- A(x), not A(x).
+  let r_dr = @latticelog.validate_program_diagnostics(ddot_rule)
+  assert_eq(r_dr.plan, None)
+  assert_eq(r_dr.decl_spans.length(), 1)
+  assert_eq(r_dr.decl_spans[0].name, "A")
+  let dr_codes = r_dr.diagnostics.map(d => d.code())
+  assert_true(dr_codes.contains("E001"))
+  assert_true(dr_codes.contains("E003"))
+
+  let ddot_fact =
+    #|rel A(x: Int).
+    #|rel B(x: Int).
+    #|A(1)..
+    #|B("wrong_type").
+  let r_df = @latticelog.validate_program_diagnostics(ddot_fact)
+  assert_eq(r_df.plan, None)
+  assert_eq(r_df.decl_spans.length(), 2)
+  assert_eq(r_df.decl_spans[1].name, "B")
+  let df_codes = r_df.diagnostics.map(d => d.code())
+  assert_true(df_codes.contains("E001"))
+  assert_true(df_codes.contains("E004"))
+
+  let ddot_decl =
+    #|..
+    #|rel A(x: Int).
+    #|..
+    #|lat L(x: Int; v: Min<Int>).
+  let r_dd = @latticelog.validate_program_diagnostics(ddot_decl)
+  assert_eq(r_dd.plan, None)
+  assert_true(r_dd.diagnostics.map(d => d.code()).contains("E001"))
+  assert_eq(r_dd.decl_spans.length(), 2)
+  assert_eq(r_dd.decl_spans[0].name, "A")
+  assert_eq(r_dd.decl_spans[1].name, "L")
+
+  // Missing `.` before Ident-starting rule must NOT swallow the following rule's E003
+  let miss_dot_rule =
+    #|rel A(x: Int).
+    #|A(x) :- A(x)
+    #|A(x) :- A(x), not A(x).
+  let r_mdr = @latticelog.validate_program_diagnostics(miss_dot_rule)
+  assert_eq(r_mdr.plan, None)
+  let mdr_codes = r_mdr.diagnostics.map(d => d.code())
+  assert_true(mdr_codes.contains("E001"))
+  assert_true(mdr_codes.contains("E003"))
+
+  // Missing `.` before Ident-starting ground fact must NOT swallow the following fact's E004
+  let miss_dot_fact =
+    #|rel A(x: Int).
+    #|A(1)
+    #|A("wrong").
+  let r_mdf = @latticelog.validate_program_diagnostics(miss_dot_fact)
+  assert_eq(r_mdf.plan, None)
+  let mdf_codes = r_mdf.diagnostics.map(d => d.code())
+  assert_true(mdf_codes.contains("E001"))
+  assert_true(mdf_codes.contains("E004"))
+
+  // Negative check: `, A(x).` inside a broken rule body must NOT be misparsed as a separate ground fact
+  let mid_body_err =
+    #|rel A(x: Int).
+    #|A(x) :- A(x + ), A(x).
+  let r_mb = @latticelog.validate_program_diagnostics(mid_body_err)
+  assert_eq(r_mb.plan, None)
+  assert_eq(r_mb.diagnostics.length(), 1)
+  assert_eq(r_mb.diagnostics[0].code(), "E001")
+
+  // Tie-break ordering on equal (span=None, code=E004) MUST use lexical_compare, NOT shortlex:
+  // "function `aa`..." (longer) must come BEFORE "function `z`..." (shorter).
+  let r_lex = @latticelog.validate_program_diagnostics(
+    "rel Ok(x: Int).",
+    custom_fns=[("z", -1, false), ("aa", -1, false)],
+  )
+  assert_eq(r_lex.plan, None)
+  assert_eq(r_lex.diagnostics.length(), 2)
+  assert_true(r_lex.diagnostics[0].message().contains("`aa`"))
+  assert_true(r_lex.diagnostics[1].message().contains("`z`"))
+}
+

@@ -51,11 +51,12 @@ pub fn Engine::load_program(
   let checked = check_program(
     ast,
     self.schemas,
-    self.rules_with_sources,
+    self.rules,
     self.build_check_env(),
+    existing_rule_sources=self.rule_sources,
   )
   let old_rel_count = self.schemas.length()
-  let old_rule_count = self.rules_with_sources.length()
+  let old_rule_count = self.rules.length()
   let new_rel_count = checked.schemas.length()
   let new_rule_count = checked.rules.length()
   let topology_changed = new_rel_count > old_rel_count ||
@@ -66,7 +67,8 @@ pub fn Engine::load_program(
   // Any error rolls back `vt` via `errdefer` without mutating state or setting `aborted`.
   let load_snap = self.vt.snapshot()
   errdefer self.vt.rollback_to(load_snap)
-  let eval_facts : Array[(Int32, Array[ValId])] = []
+  let eval_fact_rids : Array[Int32] = []
+  let eval_fact_rows : Array[Array[ValId]] = []
   let has_rule_head = Array::make(new_rel_count, false)
   for r in checked.rules {
     has_rule_head[checked.name_to_id[r.head.rel]] = true
@@ -74,7 +76,10 @@ pub fn Engine::load_program(
   for f in checked.facts {
     let rid = checked.name_to_id[f.rel]
     match self.eval_ground_fact(f, checked.schemas[rid]) {
-      Some(row) => eval_facts.push((rid, row))
+      Some(row) => {
+        eval_fact_rids.push(rid)
+        eval_fact_rows.push(row)
+      }
       None => ()
     }
   }
@@ -105,8 +110,9 @@ pub fn Engine::load_program(
     new_staged_table_raw(rid, klen, w, lk)
   })
 
-  for pair in eval_facts {
-    let (rid, row) = pair
+  for fi = 0; fi < eval_fact_rids.length(); fi = fi + 1 {
+    let rid = eval_fact_rids[fi]
+    let row = eval_fact_rows[fi]
     let sch = checked.schemas[rid]
     let klen = sch.key_cols.length()
     let row_fixed = FixedArray::makei(row.length(), i => row[i])
@@ -332,24 +338,13 @@ pub fn Engine::load_program(
       )
     }
   }
+  if eval_fact_rids.length() > 0 {
+    self.ensure_epoch_headroom(1)
+  }
 
   // Phase 4: Infallible commit (all validations, joins, and budget checks already passed!)
   if topology_changed {
     let cp = new_compiled.unwrap()
-    // Capture per-relation stratum state before re-indexing strata
-    let old_rel_init = Array::make(old_rel_count, false)
-    let old_rel_recomp = Array::make(old_rel_count, false)
-    let old_rel_seen = Array::make(old_rel_count, 0)
-    match self.compiled {
-      Some(old_cp) =>
-        for rid = 0; rid < old_rel_count; rid = rid + 1 {
-          let os = old_cp.checked.rel_stratum[rid]
-          old_rel_init[rid] = self.strata[os].initialized
-          old_rel_recomp[rid] = self.strata[os].needs_recompute
-          old_rel_seen[rid] = self.strata[os].last_seen_epoch
-        }
-      None => ()
-    }
 
     // Release old secondary indexes across existing tables
     for rid = 0; rid < old_rel_count; rid = rid + 1 {
@@ -362,31 +357,56 @@ pub fn Engine::load_program(
     // Promote existing pure-EDB `rel`s and clear all rule-headed tables BEFORE charging EdbStore
     // so refunded `freed_ext`/`freed_idx`/`freed_facts` are realized first (infallible Phase 4).
     if rules_added {
-      let promoted_snaps : Array[(Int32, Array[Array[ValId]])] = []
+      let promoted_rids : Array[Int32] = []
+      let promoted_starts : Array[Int32] = [0]
+      let promoted_rows : Array[Array[ValId]] = []
       for rid = 0; rid < old_rel_count; rid = rid + 1 {
         let tbl = self.tables[rid]
         if has_rule_head[rid] && tbl.is_pure_edb && tbl.lat_kind is None {
-          let rows : Array[Array[ValId]] = Array(capacity=tbl.len)
           let w = tbl.cols.length()
           for tid = 0; tid < tbl.len; tid = tid + 1 {
-            rows.push(Array::makei(w, c => tbl.cols.unsafe_get(c).get(tid)))
+            promoted_rows.push(
+              Array::makei(w, c => tbl.cols.unsafe_get(c).get(tid)),
+            )
           }
-          promoted_snaps.push((rid, rows))
+          promoted_rids.push(rid)
+          promoted_starts.push(promoted_rows.length())
         }
       }
+      let old_cleared = Array::make(self.strata.length(), -1)
       for rid = 0; rid < old_rel_count; rid = rid + 1 {
         if has_rule_head[rid] {
           let tbl = self.tables[rid]
           tbl.is_pure_edb = false
-          self.clear_table_release(rid)
+          let cleared = self.clear_table_release(rid)
+          if self.compiled is Some(old_cp) {
+            let os = old_cp.checked.rel_stratum[rid]
+            let prev = old_cleared[os]
+            old_cleared[os] = if prev < 0 {
+              cleared
+            } else {
+              sat_add_i32(prev, cleared)
+            }
+          }
         }
       }
-      for pair in promoted_snaps {
-        let (rid, rows) = pair
+      if self.config.enable_provenance {
+        for os = 0; os < old_cleared.length(); os = os + 1 {
+          if old_cleared[os] >= 0 {
+            self.proofs.bump_dead_hint(
+              self.strata[os].proof_alloc_bound - old_cleared[os],
+            )
+          }
+        }
+      }
+      for p = 0; p < promoted_rids.length(); p = p + 1 {
+        let rid = promoted_rids[p]
         let tbl = self.tables[rid]
         let store = new_edb_store(tbl.cols.length())
-        for r in rows {
-          ignore(store.insert(r, self.vt))
+        let lo = promoted_starts[p]
+        let hi = promoted_starts[p + 1]
+        for k = lo; k < hi; k = k + 1 {
+          ignore(store.insert(promoted_rows[k], self.vt))
         }
         tbl.edb = Some(store)
       }
@@ -440,36 +460,27 @@ pub fn Engine::load_program(
           }
         }
       }
-      if rules_added {
-        if checked.strata_rules[s].length() > 0 {
-          next_strata[s].needs_recompute = true
-          next_strata[s].initialized = false
-          next_strata[s].last_seen_epoch = 0
-        } else {
-          // 0-rule pure-EDB stratum: carry forward any pending retract reseed!
-          let rid0 = checked.strata_rels[s][0]
-          if rid0 < old_rel_count {
-            next_strata[s].needs_recompute = old_rel_recomp[rid0]
-            next_strata[s].initialized = old_rel_init[rid0]
-            next_strata[s].last_seen_epoch = old_rel_seen[rid0]
-          }
-        }
+      if rules_added && checked.strata_rules[s].length() > 0 {
+        next_strata[s].needs_recompute = true
+        next_strata[s].initialized = false
+        next_strata[s].last_seen_epoch = 0
       } else {
-        // 0 new rules: preserve existing strata states cleanly
+        // 0-rule stratum (or 0 new rules): preserve existing stratum state & proof bound
         let rid0 = checked.strata_rels[s][0]
-        if rid0 < old_rel_count {
-          next_strata[s].needs_recompute = old_rel_recomp[rid0]
-          next_strata[s].initialized = old_rel_init[rid0]
-          next_strata[s].last_seen_epoch = old_rel_seen[rid0]
+        if rid0 < old_rel_count && self.compiled is Some(old_cp) {
+          let old_st = self.strata[old_cp.checked.rel_stratum[rid0]]
+          next_strata[s].needs_recompute = old_st.needs_recompute
+          next_strata[s].initialized = old_st.initialized
+          next_strata[s].last_seen_epoch = old_st.last_seen_epoch
+          next_strata[s].proof_alloc_bound = old_st.proof_alloc_bound
         }
       }
     }
 
     self.schemas = checked.schemas
     self.name_to_id = checked.name_to_id
-    self.rules_with_sources = Array::makei(checked.rules.length(), i => {
-      (checked.rules[i], checked.rule_sources[i])
-    })
+    self.rules = checked.rules
+    self.rule_sources = checked.rule_sources
     self.compiled = Some(cp)
     self.strata = next_strata
     self.stratum_has_widen = next_has_widen
@@ -483,11 +494,12 @@ pub fn Engine::load_program(
   }
 
   // Insert evaluated ground facts into `edb` and (when live & not needs_recompute) live `Table`
-  if eval_facts.length() > 0 {
+  if eval_fact_rids.length() > 0 {
     let cp = self.compiled.unwrap()
     let ep = self.next_epoch()
-    for pair in eval_facts {
-      let (rid, row) = pair
+    for fi = 0; fi < eval_fact_rids.length(); fi = fi + 1 {
+      let rid = eval_fact_rids[fi]
+      let row = eval_fact_rows[fi]
       let tbl = self.tables[rid]
       let s = cp.checked.rel_stratum[rid]
       let mut edb_novel = false
@@ -497,7 +509,7 @@ pub fn Engine::load_program(
       }
       if tbl.edb is None ||
         (!self.strata[s].needs_recompute && !self.stratum_has_widen[s]) {
-        if self.insert_or_join_live_edb_row(rid, row, ep, prechecked=true) {
+        if self.insert_or_join_live_edb_row(rid, s, row, ep, prechecked=true) {
           edb_novel = true
         }
       }
@@ -616,6 +628,9 @@ pub fn Engine::add_fact(
   if need_proofs > 0 {
     self.ensure_proof_capacity(need_proofs, None)
   }
+  if will_live {
+    self.ensure_epoch_headroom(1)
+  }
 
   // Infallible commit
   if tbl.edb is Some(edb) {
@@ -658,13 +673,65 @@ pub fn Engine::add_fact(
         tbl.overwrite_lat_val(existing_tid, merged, ep, 0, new_pid)
       }
     }
+    if need_proofs > 0 && tbl.edb is Some(_) {
+      self.strata[s].proof_alloc_bound = sat_add_i32(
+        self.strata[s].proof_alloc_bound,
+        need_proofs,
+      )
+    }
   }
   self.propagate_dirty_from_add(s)
   true
 }
 
 ///|
-/// Single-pass atomic staging accumulator shared by `commit_fact_batch` and `load_json_shred`.
+/// Atomically inserts a batch of EDB fact tuples into `rel`, returning the count
+/// of newly added EDB rows and consuming at most one epoch for the entire batch.
+///
+/// All-or-nothing on error: if any row fails arity/type validation, contains
+/// `NaN`/`±Infinity`, or trips a resource budget, `ValTable` rolls back cleanly
+/// with zero partial table/EDB mutations and without setting `aborted`.
+pub fn Engine::add_facts(
+  self : Engine,
+  rel : String,
+  rows : ArrayView[Array[Value]],
+) -> Int32 raise DatalogError {
+  self.ensure_not_aborted()
+  let rid = self.resolve_rel_id(rel)
+  if rows.length() == 0 {
+    return 0
+  }
+  let sch = self.schemas[rid]
+  let tbl = self.tables[rid]
+  let expected_len = tbl.cols.length()
+  let snap = self.vt.snapshot()
+  errdefer self.vt.rollback_to(snap)
+  let stager = new_fact_batch_stager(self.tables.length())
+  for ri = 0; ri < rows.length(); ri = ri + 1 {
+    let tuple = rows[ri]
+    if tuple.length() != expected_len {
+      raise DatalogError::type_mismatch(
+        "arity mismatch for `\{rel}` at row \{ri}: expected \{expected_len}, got \{tuple.length()}",
+      )
+    }
+    let row : Array[ValId] = Array(capacity=expected_len)
+    for c = 0; c < sch.key_cols.length(); c = c + 1 {
+      let vid = self.vt.intern_value(tuple[c])
+      check_valid_col_type(sch.key_cols[c].1, vid, rel)
+      row.push(vid)
+    }
+    if sch.lattice is Some((_, lk)) {
+      let vid = self.vt.intern_value(tuple[tbl.key_arity])
+      check_valid_lattice_type(lk, vid, rel)
+      row.push(vid)
+    }
+    stager.stage_row(self, rid, row, true)
+  }
+  stager.commit(self)
+}
+
+///|
+/// Single-pass atomic staging accumulator shared by `load_json_rows`, `load_json_doc`, and `load_json_shred`.
 ///
 /// Deduplicates candidate EDB rows once (skipping rows already present in EDB),
 /// tracks exact per-table new primary keys and projected arena-cell deltas in O(1),
@@ -678,7 +745,8 @@ priv struct FactBatchStager {
   add_edb_rows : Array[Int32]
   add_pks : Array[Int32]
   add_page_ext : Array[Int32]
-  novel_rows : Array[(Int32, Array[ValId])]
+  novel_rids : Array[Int32]
+  novel_rows : Array[Array[ValId]]
   mut total_new_pks : Int32
   mut total_ext_est : Int32
   mut added_count : Int32
@@ -696,6 +764,7 @@ fn new_fact_batch_stager(n_rels : Int32) -> FactBatchStager {
     add_edb_rows: [],
     add_pks: [],
     add_page_ext: [],
+    novel_rids: [],
     novel_rows: [],
     total_new_pks: 0,
     total_ext_est: 0,
@@ -799,7 +868,8 @@ fn FactBatchStager::stage_row(
       eng.vt.check_ext_budget(self.total_ext_est)
     }
   }
-  self.novel_rows.push((rid, row))
+  self.novel_rids.push(rid)
+  self.novel_rows.push(row)
 }
 
 ///|
@@ -825,8 +895,9 @@ fn FactBatchStager::commit(
         }
       },
     )
-    for pair in self.novel_rows {
-      let (rid, row) = pair
+    for ni = 0; ni < self.novel_rids.length(); ni = ni + 1 {
+      let rid = self.novel_rids[ni]
+      let row = self.novel_rows[ni]
       let tbl = eng.tables[rid]
       if tbl.lat_kind is Some(lk) {
         let s = cp.checked.rel_stratum[rid]
@@ -922,12 +993,14 @@ fn FactBatchStager::commit(
   if pre_proof_needed > 0 {
     eng.ensure_proof_capacity(pre_proof_needed, None)
   }
+  eng.ensure_epoch_headroom(1)
 
   // Infallible commit over already-deduplicated novel EDB rows
   let ep = eng.next_epoch()
   let dirty_strata = Array::make(eng.strata.length(), false)
-  for pair in self.novel_rows {
-    let (rid, row) = pair
+  for ni = 0; ni < self.novel_rids.length(); ni = ni + 1 {
+    let rid = self.novel_rids[ni]
+    let row = self.novel_rows[ni]
     let tbl = eng.tables[rid]
     let s = cp.checked.rel_stratum[rid]
     let mut edb_novel = false
@@ -937,7 +1010,7 @@ fn FactBatchStager::commit(
     }
     if tbl.edb is None ||
       (!eng.strata[s].needs_recompute && !eng.stratum_has_widen[s]) {
-      if eng.insert_or_join_live_edb_row(rid, row, ep, prechecked=true) {
+      if eng.insert_or_join_live_edb_row(rid, s, row, ep, prechecked=true) {
         edb_novel = true
       }
     }
@@ -951,26 +1024,6 @@ fn FactBatchStager::commit(
     }
   }
   self.added_count
-}
-
-///|
-/// Atomically commits a pre-interned multi-relation EDB batch (used by JSON loaders).
-///
-/// Pre-checks all budgets (`max_facts`, `max_arena_cells`, `max_index_entries`,
-/// `max_proof_nodes`, `EdbStore` `MAX_SLOT_CAP`) and executes custom lattice joins
-/// BEFORE mutating any table, returning the count of newly added EDB rows.
-fn Engine::commit_fact_batch(
-  self : Engine,
-  batch : Array[(Int32, Array[ValId])],
-) -> Int32 raise DatalogError {
-  if batch.length() == 0 {
-    return 0
-  }
-  let stager = new_fact_batch_stager(self.tables.length())
-  for pair in batch {
-    stager.stage_row(self, pair.0, pair.1, false)
-  }
-  stager.commit(self)
 }
 
 ///|
@@ -1011,7 +1064,7 @@ pub fn Engine::retract(
       tbl.remove_tid(tid, self.vt, self.idx_budget)
       self.total_facts -= 1
       if tbl.has_proofs {
-        self.proofs.dead_hint += 1
+        self.proofs.bump_dead_hint(1)
       }
       self.mark_recompute_closure(s)
       true
@@ -1056,7 +1109,7 @@ pub fn Engine::retract_key(
       tbl.remove_tid(tid, self.vt, self.idx_budget)
       self.total_facts -= 1
       if tbl.has_proofs {
-        self.proofs.dead_hint += 1
+        self.proofs.bump_dead_hint(1)
       }
       self.mark_recompute_closure(s)
       true

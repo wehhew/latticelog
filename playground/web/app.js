@@ -1765,7 +1765,7 @@ async function main() {
       mode: 'audit',
       auditData: state.auditData,
       sourceName: getAuditSourceFilename(),
-      engineVersion: state.rt?.version || '0.2.2',
+      engineVersion: state.rt?.version || '0.3.0',
     });
     triggerFileDownload(
       'latticelog-audit.sarif.json',
@@ -1987,7 +1987,7 @@ async function main() {
       pgData: state.pgData,
       activeRel: state.pgActiveRel,
       sourceName: 'playground.dl',
-      engineVersion: state.rt?.version || '0.2.2',
+      engineVersion: state.rt?.version || '0.3.0',
     });
     triggerFileDownload(
       'latticelog-playground.sarif.json',

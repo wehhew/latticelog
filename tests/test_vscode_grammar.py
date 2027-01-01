@@ -143,6 +143,17 @@ class TestVSCodeTextMateGrammar(unittest.TestCase):
         for tok in ("true", "false", "Top", "IntervalEmpty"):
             self.assertIn(tok, const_blob)
 
+        # Rule annotations: @rule("id") matches `@` and `rule`, does not match bare `rule(` or `@other(`
+        self.assertIn("annotations", repo)
+        ann_pat = repo["annotations"]["patterns"][0]["match"]
+        m_ok = re.search(ann_pat, '@rule("sbom.cve.reachable")')
+        self.assertIsNotNone(m_ok)
+        assert m_ok is not None
+        self.assertEqual(m_ok.group(1), "@")
+        self.assertEqual(m_ok.group(2), "rule")
+        self.assertIsNone(re.search(ann_pat, 'rule("not_annotated")'))
+        self.assertIsNone(re.search(ann_pat, '@other("unsupported")'))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,29 @@ export interface ValidateProgramOptions {
   readonly customFns?: ReadonlyArray<CustomFnSpec>;
 }
 
+export interface DiagnosticItem {
+  readonly code: string;
+  readonly kind: ErrorKindName;
+  readonly message: string;
+  readonly diagnostic: string;
+  readonly span?: Span;
+  readonly source?: string;
+  readonly hint?: string;
+}
+
+export interface RelDeclSpan {
+  readonly name: string;
+  readonly is_lattice: boolean;
+  readonly span: Span;
+  readonly name_span: Span;
+}
+
+export interface DiagnosticReport {
+  readonly plan?: PlanSummary;
+  readonly diagnostics: ReadonlyArray<DiagnosticItem>;
+  readonly decl_spans: ReadonlyArray<RelDeclSpan>;
+}
+
 export type IntEncoding = "bigint" | "number" | "string" | "tagged";
 
 export interface QueryOptions {

@@ -77,7 +77,7 @@ priv enum ProofNode {
   )
   NegatedAbsence(
     rel_id~ : Int32,
-    key_pattern~ : FixedArray[ValId?],
+    key_pattern~ : FixedArray[ValId], // val_bottom for wildcard `_`
     val_pattern~ : ValId?,
     stratum~ : Int32,
     epoch~ : Int32,
@@ -94,11 +94,18 @@ priv struct ProofArena {
   nodes : Array[ProofNode]
   mut dead_hint : Int32
   mut next_gc_at : Int32
+  mut total_allocated : Int64
 }
 
 ///|
 fn new_proof_arena(max_nodes : Int32) -> ProofArena {
-  { max_nodes, nodes: [], dead_hint: 0, next_gc_at: PROOF_GC_MIN_THRESHOLD, }
+  {
+    max_nodes,
+    nodes: [],
+    dead_hint: 0,
+    next_gc_at: PROOF_GC_MIN_THRESHOLD,
+    total_allocated: 0L,
+  }
 }
 
 ///|
@@ -122,6 +129,7 @@ fn ProofArena::has_room(self : ProofArena, need : Int32) -> Bool {
 fn ProofArena::alloc_unchecked(self : ProofArena, node : ProofNode) -> Int32 {
   let id = self.nodes.length()
   self.nodes.push(node)
+  self.total_allocated = self.total_allocated + 1L
   id
 }
 
@@ -130,6 +138,7 @@ fn ProofArena::clear(self : ProofArena) -> Unit {
   self.nodes.clear()
   self.dead_hint = 0
   self.next_gc_at = PROOF_GC_MIN_THRESHOLD
+  self.total_allocated = 0L
 }
 
 ///|
@@ -139,14 +148,28 @@ fn ProofArena::clone(self : ProofArena) -> ProofArena {
     nodes: self.nodes.copy(),
     dead_hint: self.dead_hint,
     next_gc_at: self.next_gc_at,
+    total_allocated: self.total_allocated,
   }
 }
 
 ///|
-fn ProofArena::update_next_gc_at(
-  self : ProofArena,
-  live_count : Int32,
-) -> Unit {
+fn sat_add_i32(a : Int32, b : Int32) -> Int32 {
+  if b <= 0 {
+    a
+  } else if a > 2_147_483_647 - b {
+    2_147_483_647
+  } else {
+    a + b
+  }
+}
+
+///|
+fn ProofArena::bump_dead_hint(self : ProofArena, delta : Int32) -> Unit {
+  self.dead_hint = sat_add_i32(self.dead_hint, delta)
+}
+
+///|
+fn ProofArena::update_next_gc_at(self : ProofArena, live_count : Int32) -> Unit {
   self.dead_hint = 0
   let doubled = live_count * 2
   self.next_gc_at = if doubled > PROOF_GC_MIN_THRESHOLD && doubled > live_count {
@@ -184,6 +207,22 @@ fn for_each_proof_child(node : ProofNode, f : (Int32) -> Unit) -> Unit {
 }
 
 ///|
+fn remap_id_arr(
+  src : FixedArray[Int32],
+  remap : FixedArray[Int32],
+) -> FixedArray[Int32] {
+  let n = src.length()
+  if n == 0 {
+    return src
+  }
+  let out = FixedArray::make(n, -1)
+  for i = 0; i < n; i = i + 1 {
+    out.unsafe_set(i, remap.unsafe_get(src.unsafe_get(i)))
+  }
+  out
+}
+
+///|
 fn remap_proof_node(node : ProofNode, remap : FixedArray[Int32]) -> ProofNode {
   match node {
     EdbFact(_) | NegatedAbsence(_) => node
@@ -195,23 +234,16 @@ fn remap_proof_node(node : ProofNode, remap : FixedArray[Int32]) -> ProofNode {
       premises~,
       negations~,
       aggregates~,
-    ) => {
-      let new_p = FixedArray::makei(premises.length(), i => {
-        remap.unsafe_get(premises.unsafe_get(i))
-      })
-      let new_n = FixedArray::makei(negations.length(), i => {
-        remap.unsafe_get(negations.unsafe_get(i))
-      })
+    ) =>
       RuleDerivation(
         rule_id~,
         head_rel_id~,
         head_key~,
         head_val~,
-        premises=new_p,
-        negations=new_n,
+        premises=remap_id_arr(premises, remap),
+        negations=remap_id_arr(negations, remap),
         aggregates~,
       )
-    }
     LatticeJoin(rel_id~, key~, val~, prev_id~, contrib_id~) =>
       LatticeJoin(
         rel_id~,
@@ -264,6 +296,246 @@ fn remap_proof_node(node : ProofNode, remap : FixedArray[Int32]) -> ProofNode {
         narrowed_val~,
         step~,
       )
+  }
+}
+
+///|
+fn for_each_proof_valids(node : ProofNode, f : (ValId) -> Unit) -> Unit {
+  match node {
+    EdbFact(key~, val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      if val is Some(v) {
+        f(v)
+      }
+    }
+    RuleDerivation(head_key~, head_val~, aggregates~, ..) => {
+      for i = 0; i < head_key.length(); i = i + 1 {
+        f(head_key.unsafe_get(i))
+      }
+      if head_val is Some(v) {
+        f(v)
+      }
+      for i = 0; i < aggregates.length(); i = i + 1 {
+        let a = aggregates.unsafe_get(i)
+        for j = 0; j < a.group_key.length(); j = j + 1 {
+          f(a.group_key.unsafe_get(j))
+        }
+        f(a.result)
+      }
+    }
+    LatticeJoin(key~, val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      f(val)
+    }
+    Widened(key~, prev_val~, trigger_val~, joined_val~, widened_val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      f(prev_val)
+      f(trigger_val)
+      f(joined_val)
+      f(widened_val)
+    }
+    Narrowed(key~, prior_val~, rhs_val~, narrowed_val~, ..) => {
+      for i = 0; i < key.length(); i = i + 1 {
+        f(key.unsafe_get(i))
+      }
+      f(prior_val)
+      f(rhs_val)
+      f(narrowed_val)
+    }
+    NegatedAbsence(key_pattern~, val_pattern~, reason~, ..) => {
+      for i = 0; i < key_pattern.length(); i = i + 1 {
+        f(key_pattern.unsafe_get(i))
+      }
+      if val_pattern is Some(v) {
+        f(v)
+      }
+      match reason {
+        ValueMismatch(expected~, actual~) => {
+          f(expected)
+          f(actual)
+        }
+        AbsentInStratum | BottomValue => ()
+      }
+    }
+  }
+}
+
+///|
+fn remap_vid_arr(
+  src : FixedArray[ValId],
+  remap : (ValId) -> ValId,
+) -> FixedArray[ValId] {
+  let n = src.length()
+  if n == 0 {
+    return src
+  }
+  FixedArray::makei(n, i => remap(src.unsafe_get(i)))
+}
+
+///|
+fn remap_vid_opt(v : ValId?, remap : (ValId) -> ValId) -> ValId? {
+  match v {
+    Some(x) => Some(remap(x))
+    None => None
+  }
+}
+
+///|
+/// Rebuilds a `ProofNode` with fresh remapped `FixedArray[ValId]` payloads
+/// (zero in-place mutation so sibling `Engine::fork()` proofs never alias).
+fn remap_proof_node_valids(
+  node : ProofNode,
+  remap : (ValId) -> ValId,
+) -> ProofNode {
+  match node {
+    EdbFact(rel_id~, key~, val~, epoch~) =>
+      EdbFact(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        val=remap_vid_opt(val, remap),
+        epoch~,
+      )
+    RuleDerivation(
+      rule_id~,
+      head_rel_id~,
+      head_key~,
+      head_val~,
+      premises~,
+      negations~,
+      aggregates~,
+    ) => {
+      let new_aggs = if aggregates.length() == 0 {
+        aggregates
+      } else {
+        FixedArray::makei(aggregates.length(), i => {
+          let a = aggregates.unsafe_get(i)
+          {
+            op: a.op,
+            rel_id: a.rel_id,
+            group_key: remap_vid_arr(a.group_key, remap),
+            matched_count: a.matched_count,
+            result: remap(a.result),
+          }
+        })
+      }
+      RuleDerivation(
+        rule_id~,
+        head_rel_id~,
+        head_key=remap_vid_arr(head_key, remap),
+        head_val=remap_vid_opt(head_val, remap),
+        premises~,
+        negations~,
+        aggregates=new_aggs,
+      )
+    }
+    LatticeJoin(rel_id~, key~, val~, prev_id~, contrib_id~) =>
+      LatticeJoin(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        val=remap(val),
+        prev_id~,
+        contrib_id~,
+      )
+    Widened(
+      rel_id~,
+      key~,
+      prev_id~,
+      trigger_id~,
+      prev_val~,
+      trigger_val~,
+      joined_val~,
+      widened_val~,
+      upgrades_count~,
+      threshold_k~,
+    ) =>
+      Widened(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        prev_id~,
+        trigger_id~,
+        prev_val=remap(prev_val),
+        trigger_val=remap(trigger_val),
+        joined_val=remap(joined_val),
+        widened_val=remap(widened_val),
+        upgrades_count~,
+        threshold_k~,
+      )
+    Narrowed(
+      rel_id~,
+      key~,
+      prior_id~,
+      rhs_id~,
+      prior_val~,
+      rhs_val~,
+      narrowed_val~,
+      step~,
+    ) =>
+      Narrowed(
+        rel_id~,
+        key=remap_vid_arr(key, remap),
+        prior_id~,
+        rhs_id~,
+        prior_val=remap(prior_val),
+        rhs_val=remap(rhs_val),
+        narrowed_val=remap(narrowed_val),
+        step~,
+      )
+    NegatedAbsence(
+      rel_id~,
+      key_pattern~,
+      val_pattern~,
+      stratum~,
+      epoch~,
+      reason~,
+    ) => {
+      let new_reason = match reason {
+        ValueMismatch(expected~, actual~) =>
+          ValueMismatch(expected=remap(expected), actual=remap(actual))
+        AbsentInStratum | BottomValue => reason
+      }
+      NegatedAbsence(
+        rel_id~,
+        key_pattern=remap_vid_arr(key_pattern, remap),
+        val_pattern=remap_vid_opt(val_pattern, remap),
+        stratum~,
+        epoch~,
+        reason=new_reason,
+      )
+    }
+  }
+}
+
+///|
+fn remap_proof_node_epochs(
+  node : ProofNode,
+  map_ep : (Int32) -> Int32,
+) -> ProofNode {
+  match node {
+    EdbFact(rel_id~, key~, val~, epoch~) =>
+      EdbFact(rel_id~, key~, val~, epoch=map_ep(epoch))
+    NegatedAbsence(
+      rel_id~,
+      key_pattern~,
+      val_pattern~,
+      stratum~,
+      epoch~,
+      reason~,
+    ) =>
+      NegatedAbsence(
+        rel_id~,
+        key_pattern~,
+        val_pattern~,
+        stratum~,
+        epoch=map_ep(epoch),
+        reason~,
+      )
+    other => other
   }
 }
 
@@ -321,11 +593,11 @@ fn compact_proof_arena(
     arena.update_next_gc_at(0)
     return
   }
-  let alive = FixedArray::make(n, false)
+  let remap = FixedArray::make(n, -1)
   let stack : Array[Int32] = []
   let push_root = fn(pid : Int32) -> Unit {
-    if pid >= 0 && pid < n && !alive.unsafe_get(pid) {
-      alive.unsafe_set(pid, true)
+    if pid >= 0 && pid < n && remap.unsafe_get(pid) == -1 {
+      remap.unsafe_set(pid, -2)
       stack.push(pid)
     }
   }
@@ -355,45 +627,48 @@ fn compact_proof_arena(
     for_each_proof_child(arena.nodes[cur], push_root)
   }
 
-  let remap = FixedArray::make(n, -1)
   let mut live_count = 0
+  let mut first_dead = -1
   for old = 0; old < n; old = old + 1 {
-    if alive.unsafe_get(old) {
+    if remap.unsafe_get(old) == -2 {
       remap.unsafe_set(old, live_count)
       live_count += 1
+    } else if first_dead < 0 {
+      first_dead = old
     }
   }
-  if live_count == n {
+  if first_dead < 0 {
     arena.update_next_gc_at(live_count)
     return
   }
 
-  // Order-preserving in-place compaction (`dst <= old` always)
-  for old = 0; old < n; old = old + 1 {
+  // Order-preserving in-place compaction (`dst <= old`); prefix `[0 ..< first_dead)`
+  // has `remap[k] == k` and all children `< k < first_dead`, so it needs zero work.
+  for old = first_dead; old < n; old = old + 1 {
     let dst = remap.unsafe_get(old)
     if dst >= 0 {
       arena.nodes[dst] = remap_proof_node(arena.nodes[old], remap)
     }
   }
-  while arena.nodes.length() > live_count {
-    ignore(arena.nodes.pop())
-  }
+  arena.nodes.truncate(live_count)
 
-  // Remap all live table & staged proof references
+  // Remap all live table & staged proof references >= first_dead
   for tbl in tables {
     if !tbl.has_proofs {
       continue
     }
     for tid = 0; tid < tbl.len; tid = tid + 1 {
       let old = tbl.proofs.get(tid)
-      tbl.proofs.set(tid, remap.unsafe_get(old))
+      if old >= first_dead {
+        tbl.proofs.set(tid, remap.unsafe_get(old))
+      }
     }
   }
   if extra_staged is Some(sts) {
     for st in sts {
       for i = 0; i < st.proofs.length(); i = i + 1 {
         let old = st.proofs[i]
-        if old >= 0 {
+        if old >= first_dead {
           st.proofs[i] = remap.unsafe_get(old)
         }
       }
@@ -415,6 +690,145 @@ fn agg_op_name(op : AggOp) -> String {
 }
 
 ///|
+/// Compact open-addressed integer set (`>= 0` keys, `-1` empty sentinel) with
+/// O(|inputs|) `clear()`. Used by `export_proof_dag_json` so single-node `explain()`
+/// scales as O(|SubDAG|) rather than O(|ProofArena|).
+priv struct SparseIntSet {
+  mut keys : FixedArray[Int32]
+  mut mask : Int32
+  mut len : Int32
+}
+
+///|
+fn new_sparse_int_set() -> SparseIntSet {
+  { keys: [], mask: 0, len: 0, }
+}
+
+///|
+fn SparseIntSet::clear(self : SparseIntSet) -> Unit {
+  if self.len > 0 {
+    if self.keys.length() <= 64 {
+      self.keys.fill(-1)
+    } else {
+      self.keys = []
+      self.mask = 0
+    }
+    self.len = 0
+  }
+}
+
+///|
+fn SparseIntSet::insert_new(self : SparseIntSet, k : Int32) -> Bool {
+  let cap = self.keys.length()
+  if cap == 0 {
+    self.keys = FixedArray::make(16, -1)
+    self.mask = 15
+  } else if self.len + 1 >= cap - (cap >> 2) {
+    let ncap = cap * 2
+    let nmask = ncap - 1
+    let nkeys = FixedArray::make(ncap, -1)
+    for i = 0; i < cap; i = i + 1 {
+      let ok = self.keys.unsafe_get(i)
+      if ok >= 0 {
+        let mut p = (finalize_hash(ok.reinterpret_as_uint()) &
+        nmask.reinterpret_as_uint()).reinterpret_as_int()
+        while nkeys.unsafe_get(p) >= 0 {
+          p = (p + 1) & nmask
+        }
+        nkeys.unsafe_set(p, ok)
+      }
+    }
+    self.keys = nkeys
+    self.mask = nmask
+  }
+  let mask = self.mask
+  let mut pos = (finalize_hash(k.reinterpret_as_uint()) &
+  mask.reinterpret_as_uint()).reinterpret_as_int()
+  while true {
+    let cur = self.keys.unsafe_get(pos)
+    if cur < 0 {
+      self.keys.unsafe_set(pos, k)
+      self.len += 1
+      return true
+    }
+    if cur == k {
+      return false
+    }
+    pos = (pos + 1) & mask
+  }
+  false
+}
+
+///|
+fn find_local_pid(reachable : Array[Int32], target : Int32) -> Int32 {
+  let mut lo = 0
+  let mut hi = reachable.length() - 1
+  while lo <= hi {
+    let mid = lo + ((hi - lo) >> 1)
+    let v = reachable[mid]
+    if v == target {
+      return mid
+    } else if v < target {
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  abort("internal invariant violated: missing reachable proof node")
+}
+
+///|
+fn json_i32(n : Int32) -> Json {
+  Json::number(n.to_double())
+}
+
+///|
+fn json_local_pid(reachable : Array[Int32], id : Int32) -> Json {
+  json_i32(find_local_pid(reachable, id))
+}
+
+///|
+fn encode_local_ids(reachable : Array[Int32], ids : ArrayView[Int32]) -> Json {
+  let xs : Array[Json] = Array(capacity=ids.length())
+  for id in ids {
+    xs.push(json_local_pid(reachable, id))
+  }
+  Json::array(xs)
+}
+
+///|
+priv struct ProofJsonCtx {
+  vt : ValTable
+  memo : SetSortMemo
+  mat_budget : NodeBudget
+  json_budget : NodeBudget
+}
+
+///|
+fn ProofJsonCtx::vid(
+  self : ProofJsonCtx,
+  vid : ValId,
+) -> Json raise DatalogError {
+  encode_value_json(
+    self.vt.materialize_bounded_opt(vid, self.memo, self.mat_budget),
+    AsString,
+    budget=self.json_budget,
+  )
+}
+
+///|
+fn ProofJsonCtx::vids(
+  self : ProofJsonCtx,
+  arr : FixedArray[ValId],
+) -> Json raise DatalogError {
+  let xs : Array[Json] = Array(capacity=arr.length())
+  for i = 0; i < arr.length(); i = i + 1 {
+    xs.push(self.vid(arr.unsafe_get(i)))
+  }
+  Json::array(xs)
+}
+
+///|
 /// Cold-path iterative exporter producing a flat deduplicated JSON Proof DAG:
 /// `{ "version": 1, "root": <local_id>, "nodes": { "<local_id>": { ... } } }`.
 ///
@@ -427,21 +841,18 @@ fn export_proof_dag_json(
   root_pid : Int32,
   vt : ValTable,
   schemas : Array[RelSchema],
-  rules : Array[CompiledRule],
+  rules : FixedArray[CompiledRule],
 ) -> Json raise DatalogError {
-  let n = arena.nodes.length()
-  let visited = FixedArray::make(n, false)
+  let visited = new_sparse_int_set()
   let reachable : Array[Int32] = []
   let flat_join_pids : Array[Int32] = []
   let flat_join_lists : Array[Array[Int32]] = []
-  let mut fseen_bits : FixedArray[Byte] = []
-  let fseen_list : Array[Int32] = []
+  let fseen = new_sparse_int_set()
   let work : Array[Int32] = [root_pid]
-  visited.unsafe_set(root_pid, true)
+  ignore(visited.insert_new(root_pid))
 
   let mark_work = fn(ch : Int32) -> Unit {
-    if !visited.unsafe_get(ch) {
-      visited.unsafe_set(ch, true)
+    if visited.insert_new(ch) {
       work.push(ch)
     }
   }
@@ -453,20 +864,13 @@ fn export_proof_dag_json(
       LatticeJoin(rel_id=j_rel, key=j_key, prev_id~, contrib_id~, ..) => {
         // Iteratively flatten any nested LatticeJoin for the SAME (rel_id, key)
         // along BOTH `prev_id` and `contrib_id` spines (left-to-right order).
-        if fseen_bits.length() == 0 {
-          fseen_bits = FixedArray::make((n + 7) >> 3, b'\x00')
-        }
         let inputs : Array[Int32] = []
         let fstack : Array[Int32] = [contrib_id, prev_id]
         while fstack.length() > 0 {
           let cur = fstack.pop().unwrap()
-          let byte_i = cur >> 3
-          let mask = (1 << (cur & 7)).to_byte()
-          if (fseen_bits.unsafe_get(byte_i) & mask) != b'\x00' {
+          if !fseen.insert_new(cur) {
             continue
           }
-          fseen_bits.unsafe_set(byte_i, fseen_bits.unsafe_get(byte_i) | mask)
-          fseen_list.push(cur)
           match arena.nodes[cur] {
             LatticeJoin(
               rel_id=c_rel,
@@ -484,10 +888,7 @@ fn export_proof_dag_json(
             }
           }
         }
-        for id in fseen_list {
-          fseen_bits.unsafe_set(id >> 3, b'\x00')
-        }
-        fseen_list.clear()
+        fseen.clear()
         flat_join_pids.push(pid)
         flat_join_lists.push(inputs)
       }
@@ -496,56 +897,22 @@ fn export_proof_dag_json(
   }
 
   reachable.sort_by((a, b) => a.compare(b))
-  let lookup_local = fn(target : Int32) -> Int32 {
-    let mut lo = 0
-    let mut hi = reachable.length() - 1
-    while lo <= hi {
-      let mid = lo + ((hi - lo) >> 1)
-      let v = reachable[mid]
-      if v == target {
-        return mid
-      } else if v < target {
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-    abort("internal invariant violated: missing reachable proof node")
-  }
   let join_slot_by_local : FixedArray[Int32] = if flat_join_pids.length() == 0 {
     []
   } else {
     let m = FixedArray::make(reachable.length(), -1)
     for j = 0; j < flat_join_pids.length(); j = j + 1 {
-      m.unsafe_set(lookup_local(flat_join_pids[j]), j)
+      m.unsafe_set(find_local_pid(reachable, flat_join_pids[j]), j)
     }
     m
   }
 
-  let memo = SetSortMemo::new()
   let mat_limit = vt.materialize_node_limit()
-  let mat_budget = new_node_budget(mat_limit)
-  let json_budget = new_node_budget(mat_limit)
-  let encode_vid = fn(vid : ValId) -> Json raise DatalogError {
-    encode_value_json(
-      vt.materialize_bounded_opt(vid, memo, mat_budget),
-      AsString,
-      budget=json_budget,
-    )
-  }
-  let encode_vids = fn(arr : FixedArray[ValId]) -> Json raise DatalogError {
-    let xs : Array[Json] = Array(capacity=arr.length())
-    for i = 0; i < arr.length(); i = i + 1 {
-      xs.push(encode_vid(arr.unsafe_get(i)))
-    }
-    Json::array(xs)
-  }
-  let encode_local_ids = fn(ids : ArrayView[Int32]) -> Json {
-    let xs : Array[Json] = Array(capacity=ids.length())
-    for id in ids {
-      xs.push(Json::number(lookup_local(id).to_double()))
-    }
-    Json::array(xs)
+  let enc : ProofJsonCtx = {
+    vt,
+    memo: SetSortMemo::new(),
+    mat_budget: new_node_budget(mat_limit),
+    json_budget: new_node_budget(mat_limit),
   }
 
   let nodes_obj : Map[String, Json] = Map([])
@@ -556,11 +923,11 @@ fn export_proof_dag_json(
       EdbFact(rel_id~, key~, val~, epoch~) => {
         obj["type"] = Json::string("EdbFact")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
-        obj["key"] = encode_vids(key)
+        obj["key"] = enc.vids(key)
         if val is Some(v) {
-          obj["value"] = encode_vid(v)
+          obj["value"] = enc.vid(v)
         }
-        obj["epoch"] = Json::number(epoch.to_double())
+        obj["epoch"] = json_i32(epoch)
       }
       RuleDerivation(
         rule_id~,
@@ -572,7 +939,7 @@ fn export_proof_dag_json(
         aggregates~,
       ) => {
         obj["type"] = Json::string("RuleDerivation")
-        obj["rule_id"] = Json::number(rule_id.to_double())
+        obj["rule_id"] = json_i32(rule_id)
         let rname = if rule_id >= 0 && rule_id < rules.length() {
           rules[rule_id].rule_name
         } else {
@@ -581,22 +948,22 @@ fn export_proof_dag_json(
         obj["rule_name"] = safe_json_string(rname)
         let head_obj : Map[String, Json] = Map([])
         head_obj["rel"] = safe_json_string(schemas[head_rel_id].name)
-        head_obj["key"] = encode_vids(head_key)
+        head_obj["key"] = enc.vids(head_key)
         if head_val is Some(v) {
-          head_obj["value"] = encode_vid(v)
+          head_obj["value"] = enc.vid(v)
         }
         obj["head"] = Json::object(head_obj)
-        obj["premises"] = encode_local_ids(premises)
-        obj["negations"] = encode_local_ids(negations)
+        obj["premises"] = encode_local_ids(reachable, premises)
+        obj["negations"] = encode_local_ids(reachable, negations)
         let aggs : Array[Json] = Array(capacity=aggregates.length())
         for i = 0; i < aggregates.length(); i = i + 1 {
           let a = aggregates.unsafe_get(i)
           let ao : Map[String, Json] = Map([])
           ao["op"] = Json::string(agg_op_name(a.op))
           ao["rel"] = safe_json_string(schemas[a.rel_id].name)
-          ao["group_key"] = encode_vids(a.group_key)
-          ao["matched_count"] = Json::number(a.matched_count.to_double())
-          ao["result"] = encode_vid(a.result)
+          ao["group_key"] = enc.vids(a.group_key)
+          ao["matched_count"] = json_i32(a.matched_count)
+          ao["result"] = enc.vid(a.result)
           aggs.push(Json::object(ao))
         }
         obj["aggregates"] = Json::array(aggs)
@@ -604,10 +971,10 @@ fn export_proof_dag_json(
       LatticeJoin(rel_id~, key~, val~, ..) => {
         obj["type"] = Json::string("LatticeJoin")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
-        obj["key"] = encode_vids(key)
-        obj["value"] = encode_vid(val)
+        obj["key"] = enc.vids(key)
+        obj["value"] = enc.vid(val)
         let raw_inputs = flat_join_lists[join_slot_by_local.unsafe_get(local_id)]
-        obj["inputs"] = encode_local_ids(raw_inputs)
+        obj["inputs"] = encode_local_ids(reachable, raw_inputs)
       }
       Widened(
         rel_id~,
@@ -623,15 +990,15 @@ fn export_proof_dag_json(
       ) => {
         obj["type"] = Json::string("Widened")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
-        obj["key"] = encode_vids(key)
-        obj["prev_node"] = Json::number(lookup_local(prev_id).to_double())
-        obj["trigger_node"] = Json::number(lookup_local(trigger_id).to_double())
-        obj["prev_value"] = encode_vid(prev_val)
-        obj["trigger_value"] = encode_vid(trigger_val)
-        obj["joined_value"] = encode_vid(joined_val)
-        obj["widened_value"] = encode_vid(widened_val)
-        obj["upgrades_count"] = Json::number(upgrades_count.to_double())
-        obj["threshold_k"] = Json::number(threshold_k.to_double())
+        obj["key"] = enc.vids(key)
+        obj["prev_node"] = json_local_pid(reachable, prev_id)
+        obj["trigger_node"] = json_local_pid(reachable, trigger_id)
+        obj["prev_value"] = enc.vid(prev_val)
+        obj["trigger_value"] = enc.vid(trigger_val)
+        obj["joined_value"] = enc.vid(joined_val)
+        obj["widened_value"] = enc.vid(widened_val)
+        obj["upgrades_count"] = json_i32(upgrades_count)
+        obj["threshold_k"] = json_i32(threshold_k)
       }
       Narrowed(
         rel_id~,
@@ -645,13 +1012,13 @@ fn export_proof_dag_json(
       ) => {
         obj["type"] = Json::string("Narrowed")
         obj["rel"] = safe_json_string(schemas[rel_id].name)
-        obj["key"] = encode_vids(key)
-        obj["prior_node"] = Json::number(lookup_local(prior_id).to_double())
-        obj["rhs_node"] = Json::number(lookup_local(rhs_id).to_double())
-        obj["prior_value"] = encode_vid(prior_val)
-        obj["rhs_value"] = encode_vid(rhs_val)
-        obj["narrowed_value"] = encode_vid(narrowed_val)
-        obj["step"] = Json::number(step.to_double())
+        obj["key"] = enc.vids(key)
+        obj["prior_node"] = json_local_pid(reachable, prior_id)
+        obj["rhs_node"] = json_local_pid(reachable, rhs_id)
+        obj["prior_value"] = enc.vid(prior_val)
+        obj["rhs_value"] = enc.vid(rhs_val)
+        obj["narrowed_value"] = enc.vid(narrowed_val)
+        obj["step"] = json_i32(step)
       }
       NegatedAbsence(
         rel_id~,
@@ -665,24 +1032,26 @@ fn export_proof_dag_json(
         obj["rel"] = safe_json_string(schemas[rel_id].name)
         let kp : Array[Json] = Array(capacity=key_pattern.length())
         for i = 0; i < key_pattern.length(); i = i + 1 {
-          match key_pattern.unsafe_get(i) {
-            Some(v) => kp.push(encode_vid(v))
-            None => kp.push(Json::string("_"))
+          let v = key_pattern.unsafe_get(i)
+          if v == val_bottom {
+            kp.push(Json::string("_"))
+          } else {
+            kp.push(enc.vid(v))
           }
         }
         obj["key_pattern"] = Json::array(kp)
         if val_pattern is Some(vp) {
-          obj["val_pattern"] = encode_vid(vp)
+          obj["val_pattern"] = enc.vid(vp)
         }
-        obj["stratum"] = Json::number(stratum.to_double())
-        obj["epoch"] = Json::number(epoch.to_double())
+        obj["stratum"] = json_i32(stratum)
+        obj["epoch"] = json_i32(epoch)
         match reason {
           AbsentInStratum => obj["reason"] = Json::string("absent_in_stratum")
           BottomValue => obj["reason"] = Json::string("bottom_value")
           ValueMismatch(expected~, actual~) => {
             obj["reason"] = Json::string("value_mismatch")
-            obj["expected"] = encode_vid(expected)
-            obj["actual"] = encode_vid(actual)
+            obj["expected"] = enc.vid(expected)
+            obj["actual"] = enc.vid(actual)
           }
         }
       }
@@ -691,8 +1060,8 @@ fn export_proof_dag_json(
   }
 
   let root_obj : Map[String, Json] = Map([])
-  root_obj["version"] = Json::number(1.0)
-  root_obj["root"] = Json::number(lookup_local(root_pid).to_double())
+  root_obj["version"] = json_i32(1)
+  root_obj["root"] = json_local_pid(reachable, root_pid)
   root_obj["nodes"] = Json::object(nodes_obj)
   Json::object(root_obj)
 }

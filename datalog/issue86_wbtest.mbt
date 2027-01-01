@@ -242,7 +242,7 @@ test "issue86: val_skip never leaks into tables, indexes, EDB stores, or ProofAr
       }
       NegatedAbsence(key_pattern~, val_pattern~, reason~, ..) => {
         for v in key_pattern {
-          assert_true(v != Some(val_skip))
+          assert_true(v != val_skip)
         }
         assert_true(val_pattern != Some(val_skip))
         match reason {

@@ -379,19 +379,15 @@ test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_sam
     #|B(x) :- A(x).
   let p1_ast = parse_program(src1)
   let c1 = check_program(p1_ast, [], [], empty_check_env())
-  // Pure AST: `resolve_rule_body_calls` did not mutate `p1_ast` in place
-  let existing1 : Array[(RuleStmt, String)] = []
-  for i = 0; i < c1.rules.length(); i = i + 1 {
-    existing1.push((c1.rules[i], c1.rule_sources[i]))
-  }
   let src2_e003 = "A(x) :- In(x), not B(x)."
   let err_e003 = try {
     ignore(
       check_program(
         parse_program(src2_e003),
         c1.schemas,
-        existing1,
+        c1.rules,
         empty_check_env(),
+        existing_rule_sources=c1.rule_sources,
       ),
     )
     None
@@ -406,17 +402,15 @@ test "Issue #1 whitebox: chained agg_group_by, custom_fns collision, combine_sam
     #|lat H(x: Str; c: Max<Int>).
     #|L(x; v) :- H(x; v).
   let cl1 = check_program(parse_program(src_l1), [], [], empty_check_env())
-  let existing_l1 : Array[(RuleStmt, String)] = [
-    (cl1.rules[0], cl1.rule_sources[0]),
-  ]
   let src_l2 = "H(x; v) :- L(x; v)."
   let err_cross_e006 = try {
     ignore(
       check_program(
         parse_program(src_l2),
         cl1.schemas,
-        existing_l1,
+        cl1.rules,
         empty_check_env(),
+        existing_rule_sources=cl1.rule_sources,
       ),
     )
     None
@@ -474,7 +468,11 @@ test "Contract audit whitebox: concat_str zero-alloc cache hit, IntervalEmpty fo
   let s_f = checked.rel_stratum[checked.name_to_id["F"]]
   let s_out = checked.rel_stratum[checked.name_to_id["Out"]]
   assert_true(s_f != s_out)
-  assert_eq(checked.stratum_edges[s_f], [(s_out, true)])
+  let lo = checked.stratum_edge_starts[s_f]
+  let hi = checked.stratum_edge_starts[s_f + 1]
+  assert_eq(hi - lo, 1)
+  assert_eq(checked.stratum_edge_tos[lo], s_out)
+  assert_eq(checked.stratum_edge_strict[lo], true)
 }
 
 ///|
@@ -516,7 +514,7 @@ test "Wave 1 slim-wasm-generics whitebox: sort_valids_u32, SetSortMemo, str_spli
   let large_ids : Array[ValId] = []
   for i = 0; i < 64; i = i + 1 {
     let lo_v = (63 - i).reinterpret_as_uint()
-    let hi_v = 0x8000_0000U + ((i * 37) % 64).reinterpret_as_uint()
+    let hi_v = 0x8000_0000U + (i * 37 % 64).reinterpret_as_uint()
     large_ids.push(ValId(hi_v))
     large_ids.push(ValId(lo_v))
     if i % 5 == 0 {
@@ -594,10 +592,9 @@ test "Wave 1 slim-wasm-generics whitebox: sort_valids_u32, SetSortMemo, str_spli
   // 4. sort_strings_lex lexical ordering
   assert_eq(sort_strings_lex([]), [])
   assert_eq(sort_strings_lex(["only"]), ["only"])
-  assert_eq(
-    sort_strings_lex(["z", "aa", "", "ab", "a", "aa"]),
-    ["", "a", "aa", "aa", "ab", "z"],
-  )
+  assert_eq(sort_strings_lex(["z", "aa", "", "ab", "a", "aa"]), [
+    "", "a", "aa", "aa", "ab", "z",
+  ])
 
   // 5. CustomLatticeRegistry / CustomFnRegistry overwrite & clone deep-copy isolation
   let lreg = CustomLatticeRegistry::new()
@@ -804,7 +801,9 @@ test "ValTable rollback_to 0-element snapshot branch resets all 6 pools and pres
 
   // Pre-populated sentinels must remain intact; rolled-back values must be absent
   assert_true(vt.lookup_value(Set([])) == Some(val_empty_set))
-  assert_true(vt.lookup_value(Interval(lo=None, hi=None)) == Some(val_interval_top))
+  assert_true(
+    vt.lookup_value(Interval(lo=None, hi=None)) == Some(val_interval_top),
+  )
   assert_true(vt.lookup_value(first_str) is None)
   assert_true(vt.lookup_value(first_big) is None)
   assert_true(vt.lookup_value(first_flt) is None)

@@ -2,10 +2,10 @@
 
 [English](README.md) | **简体中文**
 
-这是一个完全零 Python、独立隔离的 MoonBit 1.0 组合示例，将两颗纯 MoonBit 库编译为**单个 ~500 KB raw / ~192–194 KB gzip-9 的 Wasm-GC 二进制**（同时支持 JS ESM）：
+这是一个完全零 Python、独立隔离的 MoonBit 1.0 组合示例，将两颗纯 MoonBit 库编译为**单个 ~502 KB raw / ~195 KB gzip-9 的 Wasm-GC 二进制**（同时支持压缩 JS ESM），既可在 Node.js 命令行运行，也可在浏览器 **100% 离线在线体验：[`https://wehhew.github.io/latticelog/k8s-audit/?lang=zh`](https://wehhew.github.io/latticelog/k8s-audit/?lang=zh)**：
 
 - **[`yuxuan-fan/moonmark`](https://github.com/yuxuan-fan/moonmark)（`@0.36.3`，`src/config`）**：通过 `yaml_parse_all` + `yaml_to_json` 直接解析多文档 Kubernetes YAML 1.2 清单。
-- **[`wehhew/latticelog`](https://github.com/wehhew/latticelog)（`@0.2.2`）**：通过 `ShredSpec` + `ShredExpr::Coalesce` 自动抽取 RBAC 事实表，结合 `--namespace` 解析省略了 `metadata.namespace` 的 `Role` / `RoleBinding` 命名空间，运行声明式 Lattice Datalog 权限提权规则（`HighRiskBinding` 与 `Max<Int>` 风险格 `SubjectMaxRisk`），产出完整 `explain()` 因果证明图，并在隔离的 `Engine::fork()` 副本中执行 ServiceAccount 豁免 What-If 推演。
+- **[`wehhew/latticelog`](https://github.com/wehhew/latticelog)（`@0.3.0`）**：通过 `ShredSpec` + `ShredExpr::Coalesce` 自动抽取 RBAC 事实表，结合 `--namespace` 解析省略了 `metadata.namespace` 的 `Role` / `RoleBinding` 命名空间，运行声明式 Lattice Datalog 权限提权规则（`HighRiskBinding` 与 `Max<Int>` 风险格 `SubjectMaxRisk`），产出完整 `explain()` 因果证明图，并在隔离的 `Engine::fork()` 副本中执行 ServiceAccount 豁免 What-If 推演。
 
 > **架构隔离说明**：本示例拥有独立的 `moon.work` 与 `moon.mod`，游离于根工作区之外，核心内核 `datalog/`（`wehhew/latticelog`）继续严格保持**零外部依赖**。
 
@@ -29,6 +29,9 @@ moon build --target js --release
 
 # 3. 审计内置示例清单（同时模拟豁免 platform/deploy-bot 的 What-If 推演）
 node run_k8s_audit.mjs sample_rbac.yaml --exempt platform/deploy-bot
+
+# 4. 构建并双后端烟雾校验浏览器离线工作台（产物输出至 web/dist/）
+node build_web.mjs --smoke --require-wasm
 ```
 
 直接审计真实 CNCF 官方发布清单（以 Argo CD `v2.13.3` 为例——其官方 `manifests/install.yaml` 面向 `kubectl apply -n argocd -f install.yaml`，6 个 `Role` 和 6 个 `RoleBinding` 均省略了 `metadata.namespace`，传入 `--namespace argocd` 即可正确归属命名空间）：
@@ -47,7 +50,7 @@ node run_k8s_audit.mjs argocd.yaml --namespace argocd --exempt argocd/argocd-app
 基于 `yuxuan-fan/moonmark@0.36.3` + `wehhew/latticelog@0.2.2`，在 3 份未修改的 CNCF 官方发布 YAML 上与独立 PyYAML + `latticelog` 真值逐条对拍：
 
 - **可复现干净重编体积**（`moon -C examples/k8s_yaml_audit build --target wasm-gc --release --strip`，`moonc v1.0.0-rc3+59b6157b9 (2026-12-22)`）：
-  **`499,975 B`（`500.0 KB`）raw / `193,704 B`（`193.7 KB`）gzip-9**（Node `zlib` level 9；不同平台 `gzip -9` 实现存在 ~1–2 KB 差异，raw 字节跨平台完全一致）。
+  **`501,835 B`（`501.8 KB`）raw / `194,907 B`（`194.9 KB`）gzip-9**（Node `zlib` level 9；`esbuild@0.28.2` 压缩 JS ESM 回退产物为 **`638,007 B`（`638.0 KB`）raw / `166,297 B`（`166.3 KB`）gzip-9**；不同平台 `gzip -9` 实现存在 ~1–2 KB 差异，raw 字节跨平台完全一致）。
 
 | 清单 | 原始 YAML | 文档数 | Wasm-GC 端到端（热态 P50 / 冷启） | JS ESM（热态 P50） | `wasm-gc == js` | 高危检出（vs PyYAML） | What-If `fork()` 豁免实测（`parent_unchanged=true`） |
 | :--- | ---: | :---: | ---: | ---: | :---: | :---: | :--- |
@@ -59,7 +62,9 @@ node run_k8s_audit.mjs argocd.yaml --namespace argocd --exempt argocd/argocd-app
 
 ## 目录说明
 
-- `audit.mbt`：`K8S_RBAC_RULES`（含 `DefaultNamespace` / `EffectiveObjNs` 命名空间规则）、`build_k8s_shred_spec()`，以及导出的 `yaml_to_items_json` / `audit_k8s_yaml_in_namespace` / `audit_k8s_yaml`。
-- `audit_test.mbt`：离线单元测试（静态校验、多文档 RBAC 审计、省略 namespace 的 `RoleBinding` 继承与双绑定联合豁免、`Group` 集群作用域、`moonmark@0.36.3` 多行折叠普通标量回归与非法 YAML Fail-Closed）。
+- `audit.mbt`：`K8S_RBAC_RULES`（含 `DefaultNamespace` / `EffectiveObjNs` 命名空间规则）、`build_k8s_shred_spec()`、CLI 导出函数（`yaml_to_items_json` / `audit_k8s_yaml_in_namespace` / `audit_k8s_yaml`），以及浏览器交互会话导出（`engine_version` / `k8s_rules_dsl` / `k8s_load` / `k8s_toggle_exempt` / `k8s_explain`）。
+- `audit_test.mbt`：离线单元测试（静态校验、多文档 RBAC 审计、省略 namespace 的 `RoleBinding` 继承与双绑定联合豁免、`Group` 集群作用域、交互会话 `fork()`/`explain()` 往返、`moonmark@0.36.3` 多行折叠普通标量回归与非法 YAML Fail-Closed）。
 - `sample_rbac.yaml`：精简 5 文档 Kubernetes YAML 样例（含 CRD + `ClusterRole` + `ClusterRoleBinding` + `Role` + `RoleBinding`）。
 - `run_k8s_audit.mjs`：零依赖 Node.js CLI 运行器，支持 `--namespace <ns>`（`-n`）、`--exempt <ns>/<sa>`、`--backend wasm-gc|js` 与 `--json`。
+- `build_web.mjs`：浏览器工作台构建、压缩与 Wasm-GC / JS ESM 双后端一致性烟雾脚本。
+- `web/`：零 CDN、零 `innerHTML`、中英双语 Carbon Graphite 浏览器工作台（部署于 `https://wehhew.github.io/latticelog/k8s-audit/`，支持拖拽 `.yaml`、`-n` 命名空间归属、纯 SVG 交互式 `explain()` Proof DAG、亚毫秒 `Engine::fork()` What-If 豁免推演与 SARIF 2.1.0 / JSON / SVG 导出）。

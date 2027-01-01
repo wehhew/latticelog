@@ -49,6 +49,32 @@ pub(all) struct PlanSummary {
 }
 
 ///|
+/// Declaration source span metadata for a declared `rel` or `lat`.
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct RelDeclSpan {
+  /// Declared relation or lattice name.
+  name : String
+  /// `true` for `lat` declarations, `false` for `rel` declarations.
+  is_lattice : Bool
+  /// Full declaration span (from `rel`/`lat` keyword through trailing `.`).
+  span : Span
+  /// Exact span of the relation/lattice identifier token.
+  name_span : Span
+}
+
+///|
+/// Multi-diagnostic static validation result returned by `validate_program_diagnostics`.
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct DiagnosticReport {
+  /// Static execution plan when `diagnostics` is empty; `None` if any error was found.
+  plan : PlanSummary?
+  /// Deterministically ordered syntax, type, stratification, and monotonicity diagnostics.
+  diagnostics : Array[DatalogError]
+  /// Declaration spans for every parsed `rel` and `lat` (retained even when rules fail).
+  decl_spans : Array[RelDeclSpan]
+}
+
+///|
 /// Internal static expression type distinguishing `Flat(T)` and `Custom(name)`
 /// without expanding the public `ColType` surface.
 #derive(Eq)
@@ -166,12 +192,18 @@ fn unify_expr_type_or_err(
 priv struct CheckEnv {
   custom_lattices : Map[String, Int32]
   custom_fn_idx : Map[String, Int32]
-  custom_fn_meta : Array[(Int32, Bool)] // index -> (arity, is_monotone)
+  custom_fn_arity : Array[Int32]
+  custom_fn_monotone : Array[Bool]
 }
 
 ///|
 fn empty_check_env() -> CheckEnv {
-  { custom_lattices: Map([]), custom_fn_idx: Map([]), custom_fn_meta: [] }
+  {
+    custom_lattices: Map([]),
+    custom_fn_idx: Map([]),
+    custom_fn_arity: [],
+    custom_fn_monotone: [],
+  }
 }
 
 ///|
@@ -192,10 +224,14 @@ fn CheckEnv::add_fn(
   is_monotone : Bool,
 ) -> Unit {
   match self.custom_fn_idx.get(name) {
-    Some(i) => self.custom_fn_meta[i] = (arity, is_monotone)
+    Some(i) => {
+      self.custom_fn_arity[i] = arity
+      self.custom_fn_monotone[i] = is_monotone
+    }
     None => {
-      let i = self.custom_fn_meta.length()
-      self.custom_fn_meta.push((arity, is_monotone))
+      let i = self.custom_fn_arity.length()
+      self.custom_fn_arity.push(arity)
+      self.custom_fn_monotone.push(is_monotone)
       self.custom_fn_idx[name] = i
     }
   }
@@ -209,7 +245,7 @@ fn CheckEnv::has_fn(self : CheckEnv, name : String) -> Bool {
 ///|
 fn CheckEnv::get_fn(self : CheckEnv, name : String) -> (Int32, Bool)? {
   match self.custom_fn_idx.get(name) {
-    Some(i) => Some(self.custom_fn_meta[i])
+    Some(i) => Some((self.custom_fn_arity[i], self.custom_fn_monotone[i]))
     None => None
   }
 }
@@ -233,7 +269,7 @@ priv struct ExprTypeEnv {
 
 ///|
 fn ExprTypeEnv::new() -> ExprTypeEnv {
-  { idx: Map([]), vals: [] }
+  { idx: Map([]), vals: [], }
 }
 
 ///|
@@ -270,6 +306,7 @@ priv struct DepEdge {
   source : String
   is_e006 : Bool
   is_new : Bool
+  rule_idx : Int32
 }
 
 ///|
@@ -281,8 +318,12 @@ priv struct CheckedProgram {
   rules : Array[RuleStmt]
   /// Source text owning each rule in `rules` (for multi-round diagnostics).
   rule_sources : Array[String]
-  /// Per-rule metadata for each `AggBind`: `(body_idx, res_col_type, group_by_vars)`.
-  agg_meta : Array[Array[(Int32, ColType, Array[String])]]
+  /// Flat CSR per-rule metadata for each `AggBind`: `body_idx`, `Scalar(res_col_type)`, `group_by_vars`.
+  agg_rule_starts : Array[Int32]
+  agg_body_idx : Array[Int32]
+  agg_res_types : Array[ExprType]
+  agg_group_starts : Array[Int32]
+  agg_group_names : Array[String]
   /// Stratum index for each relation ID.
   rel_stratum : Array[Int32]
   /// Ordered list of relation IDs in each stratum.
@@ -291,8 +332,10 @@ priv struct CheckedProgram {
   strata_rules : Array[Array[Int32]]
   /// Whether each stratum is recursive.
   strata_recursive : Array[Bool]
-  /// Inter-stratum edges: `stratum_edges[from_stratum]` -> `(to_stratum, is_strict)`.
-  stratum_edges : Array[Array[(Int32, Bool)]]
+  /// Flat CSR inter-stratum edges: `to_stratum` and `is_strict` per source stratum.
+  stratum_edge_starts : Array[Int32]
+  stratum_edge_tos : Array[Int32]
+  stratum_edge_strict : Array[Bool]
 }
 
 ///|
@@ -301,9 +344,18 @@ fn CheckedProgram::get_agg_meta(
   r_idx : Int32,
   b_idx : Int32,
 ) -> (ColType, Array[String]) {
-  for entry in self.agg_meta[r_idx] {
-    if entry.0 == b_idx {
-      return (entry.1, entry.2)
+  let lo = self.agg_rule_starts[r_idx]
+  let hi = self.agg_rule_starts[r_idx + 1]
+  for k = lo; k < hi; k = k + 1 {
+    if self.agg_body_idx[k] == b_idx {
+      guard self.agg_res_types[k] is Scalar(ct) else { abort("unreachable") }
+      let glo = self.agg_group_starts[k]
+      let ghi = self.agg_group_starts[k + 1]
+      let groups : Array[String] = Array(capacity=ghi - glo)
+      for g = glo; g < ghi; g = g + 1 {
+        groups.push(self.agg_group_names[g])
+      }
+      return (ct, groups)
     }
   }
   abort("internal invariant violated: missing AggBind metadata")
@@ -400,32 +452,6 @@ fn check_atom_arity(
         )
       }
     }
-  }
-}
-
-///|
-fn collect_expr_vars(expr : Expr, out : Array[(String, Span)]) -> Unit {
-  match expr {
-    LitInt(_)
-    | LitFloat(_)
-    | LitBool(_)
-    | LitStr(_)
-    | LitTop(_)
-    | LitIntervalEmpty(_) => ()
-    Var(name, sp) => out.push((name, sp))
-    Unary(_, inner, _) => collect_expr_vars(inner, out)
-    Binary(_, l, r, _) => {
-      collect_expr_vars(l, out)
-      collect_expr_vars(r, out)
-    }
-    LitSet(elems, _) =>
-      for e in elems {
-        collect_expr_vars(e, out)
-      }
-    Call(_, args, _) =>
-      for a in args {
-        collect_expr_vars(a, out)
-      }
   }
 }
 

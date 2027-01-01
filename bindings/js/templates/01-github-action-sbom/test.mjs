@@ -209,3 +209,127 @@ test("Template 01: CycloneDX 1.5 ingested via loadJsonShred (JS ESM + Wasm-GC pa
     assert.equal(wasmOut, jsOut);
   }
 });
+
+test("Template 01: multi-hop SBOM SARIF 2.1.0 resolves distinct per-hop manifests & CLI --sarif", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const { createRequire } = await import("node:module");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const {
+    buildSbomSarifReport,
+    extractNpmLockfileLocations,
+  } = await import("./index.mjs");
+  const { isStandardThreadFlowKind } = await import("../../dist/sarif.js");
+
+  const eng = createSbomGateEngine({
+    npmLockfile: SAMPLE_NPM_LOCK_V3,
+    osvAdvisories: [
+      { pkg: "deep-parser@1.2.3", cve: "GHSA-2026-9999", severity: "CRITICAL" },
+    ],
+  });
+  try {
+    const report = collectSbomReport(eng);
+    const pkgLocations = extractNpmLockfileLocations(SAMPLE_NPM_LOCK_V3);
+    const sarif = buildSbomSarifReport(report, { pkgLocations });
+
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs.length, 1);
+    const vulnRes = sarif.runs[0].results.find((r) => r.ruleId === "LL-SBOM-VULN");
+    assert.ok(vulnRes, "Expected LL-SBOM-VULN result");
+    assert.equal(vulnRes.properties?.proofDag, undefined, "raw proofDag must be opt-in");
+    assert.ok(vulnRes.codeFlows && vulnRes.codeFlows.length === 1);
+
+    const hops = vulnRes.codeFlows[0].threadFlows[0].locations;
+    const uris = hops.map((h) => h.location?.physicalLocation?.artifactLocation?.uri);
+    assert.ok(uris.includes("package.json"), `Missing root manifest in hops: ${uris}`);
+    assert.ok(
+      uris.includes("packages/shared/package.json"),
+      `Missing intermediate workspace manifest in hops: ${uris}`,
+    );
+    assert.ok(
+      uris.includes("node_modules/deep-parser/package.json"),
+      `Missing vulnerable leaf manifest in hops: ${uris}`,
+    );
+    for (const h of hops) {
+      for (const k of h.kinds ?? []) {
+        assert.equal(isStandardThreadFlowKind(k), true, `Non-standard SARIF kind: ${k}`);
+      }
+    }
+
+    // Regression: spaces in manifestUri must be encoded once (%20), never double-encoded (%2520)
+    const spaceSarif = buildSbomSarifReport(report, {
+      manifestUri: "my dir/package lock.json",
+    });
+    const spaceVuln = spaceSarif.runs[0].results.find((r) => r.ruleId === "LL-SBOM-VULN");
+    assert.equal(
+      spaceVuln.locations[0].physicalLocation.artifactLocation.uri,
+      "my%20dir/package%20lock.json",
+    );
+    for (const h of spaceVuln.codeFlows[0].threadFlows[0].locations) {
+      assert.equal(
+        h.location.physicalLocation.artifactLocation.uri,
+        "my%20dir/package%20lock.json",
+      );
+    }
+
+    // Validate against official OASIS SARIF 2.1.0 schema when configured (mandatory when LATTICELOG_REQUIRE_SARIF_SCHEMA=1)
+    const schemaPath = process.env.LATTICELOG_SARIF_SCHEMA_PATH;
+    if (process.env.LATTICELOG_REQUIRE_SARIF_SCHEMA === "1") {
+      assert.ok(schemaPath && fs.existsSync(schemaPath), "Missing official SARIF 2.1.0 schema");
+    }
+    if (schemaPath && fs.existsSync(schemaPath)) {
+      const toolsDir = process.env.LATTICELOG_NPM_TOOLS_DIR;
+      const req = createRequire(
+        toolsDir ? path.join(toolsDir, "package.json") : import.meta.url,
+      );
+      const Ajv = req("ajv").default ?? req("ajv");
+      const addFormats = req("ajv-formats").default ?? req("ajv-formats");
+      const rawSchema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
+      const adapted = { ...rawSchema };
+      delete adapted.$schema;
+      if (adapted.id && !adapted.$id) {
+        adapted.$id = adapted.id;
+        delete adapted.id;
+      }
+      const ajv = new Ajv({ strict: false, allErrors: true });
+      addFormats(ajv);
+      const validate = ajv.compile(adapted);
+      assert.equal(validate(sarif), true, JSON.stringify(validate.errors, null, 2));
+    }
+
+    // Verify runnable CLI `--sarif` end-to-end
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ll-sbom-sarif-"));
+    try {
+      const lockPath = path.join(tmpDir, "package-lock.json");
+      const advPath = path.join(tmpDir, "advisories.json");
+      const outPath = path.join(tmpDir, "sbom.sarif");
+      fs.writeFileSync(lockPath, JSON.stringify(SAMPLE_NPM_LOCK_V3, null, 2), "utf8");
+      fs.writeFileSync(
+        advPath,
+        JSON.stringify([{ pkg: "deep-parser@1.2.3", cve: "GHSA-2026-9999", severity: "CRITICAL" }]),
+        "utf8",
+      );
+      const { fileURLToPath } = await import("node:url");
+      const cliPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "cli.mjs");
+      let exitCode = 0;
+      try {
+        execFileSync(
+          process.execPath,
+          [cliPath, "--lockfile", lockPath, "--advisories", advPath, "--sarif", outPath],
+          { encoding: "utf8" },
+        );
+      } catch (err) {
+        exitCode = err.status ?? 2;
+      }
+      assert.equal(exitCode, 1, "CLI must exit 1 on SBOM violations while writing SARIF");
+      const written = JSON.parse(fs.readFileSync(outPath, "utf8"));
+      assert.equal(written.version, "2.1.0");
+      assert.ok(written.runs[0].results.some((r) => r.ruleId === "LL-SBOM-VULN"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    eng.dispose();
+  }
+});

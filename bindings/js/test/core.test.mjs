@@ -11,8 +11,16 @@ import * as wasmMod from "../dist/wasm-node.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 const DIST_DIR = path.resolve(__dirname, "..", "dist");
 const WASM_PATH = path.join(DIST_DIR, "latticelog_core.wasm");
+const EXPECTED_CORE_VERSION =
+  fs
+    .readFileSync(path.join(REPO_ROOT, "datalog", "moon.mod"), "utf8")
+    .match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "";
+const EXPECTED_PKG_VERSION = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, "..", "package.json"), "utf8"),
+).version;
 
 const {
   DatalogError,
@@ -88,21 +96,21 @@ function assertDatalogError(fn, expectedCode, expectedKind) {
 }
 
 test("version, createRequire sync load, shared Engine class, and WasmSource variants", async () => {
-  assert.equal(VERSION, "0.2.4");
-  assert.equal(version(), "0.2.2");
+  assert.equal(VERSION, EXPECTED_PKG_VERSION);
+  assert.equal(version(), EXPECTED_CORE_VERSION);
 
   // Synchronous createRequire load (proves zero top-level await)
   const req = createRequire(import.meta.url);
   const syncCore = req(path.join(DIST_DIR, "index.js"));
-  assert.equal(syncCore.VERSION, "0.2.4");
-  assert.equal(syncCore.version(), "0.2.2");
+  assert.equal(syncCore.VERSION, EXPECTED_PKG_VERSION);
+  assert.equal(syncCore.version(), EXPECTED_CORE_VERSION);
 
   // Memoized supportsWasmRuntime()
   assert.equal(wasmMod.supportsWasmRuntime(), WASM_SUPPORTED);
 
   if (WASM_SUPPORTED && sharedWasmRuntime) {
     assert.equal(sharedWasmRuntime.backend, "wasm-gc");
-    assert.equal(sharedWasmRuntime.version(), "0.2.2");
+    assert.equal(sharedWasmRuntime.version(), EXPECTED_CORE_VERSION);
     const we = sharedWasmRuntime.createEngine();
     assert.equal(we instanceof Engine, true, "wasmEng instanceof Engine must be true");
     assert.equal(we.backend, "wasm-gc");
@@ -121,7 +129,7 @@ test("version, createRequire sync load, shared Engine class, and WasmSource vari
 
     for (const src of [u8, ab, mod, respLike, fileUrl, WASM_PATH]) {
       const rt = await wasmMod.loadWasmRuntime(src);
-      assert.equal(rt.version(), "0.2.2");
+      assert.equal(rt.version(), EXPECTED_CORE_VERSION);
       const eng = rt.createEngine();
       assert.equal(eng instanceof Engine, true);
       eng.dispose();
@@ -284,7 +292,7 @@ test("dual-backend 100% byte-exact parity across all 21 bridge primitives", () =
     assert.equal(outputs[1].out, outputs[0].out, "JS ESM vs Wasm-GC parity diff!");
   }
   const parsed = JSON.parse(outputs[0].out);
-  assert.equal(parsed.ver, "0.2.2");
+  assert.equal(parsed.ver, EXPECTED_CORE_VERSION);
   assert.equal(parsed.postResetRels, 0);
   assert.equal(parsed.flagAdded, true);
   assert.equal(parsed.flagDup, false);
@@ -1827,8 +1835,8 @@ test("issue #90: strict CSP precompiled WebAssembly.Module, non-poisoning cached
   `);
   const parsedCsp = JSON.parse(cspRes);
   assert.equal(parsedCsp.supUnderCsp, false);
-  assert.equal(parsedCsp.verNode, "0.2.2");
-  assert.equal(parsedCsp.verBrowser, "0.2.2");
+  assert.equal(parsedCsp.verNode, EXPECTED_CORE_VERSION);
+  assert.equal(parsedCsp.verBrowser, EXPECTED_CORE_VERSION);
   assert.equal(parsedCsp.unbuiltErr?.code, "E_WASM_UNSUPPORTED");
   assert.equal(parsedCsp.unbuiltErr?.kind, "WasmUnsupported");
   assert.equal(parsedCsp.supAfterRestore, true, "CSP CompileError must NOT poison cachedSupport");
@@ -1853,9 +1861,9 @@ test("issue #90: strict CSP precompiled WebAssembly.Module, non-poisoning cached
   `);
   const parsedStream = JSON.parse(streamRes);
   assert.ok(parsedStream.streamCalls >= 2, `expected instantiateStreaming to be used, got ${parsedStream.streamCalls}`);
-  assert.equal(parsedStream.v1, "0.2.2");
-  assert.equal(parsedStream.v2, "0.2.2");
-  assert.equal(parsedStream.v3, "0.2.2");
+  assert.equal(parsedStream.v1, EXPECTED_CORE_VERSION);
+  assert.equal(parsedStream.v2, EXPECTED_CORE_VERSION);
+  assert.equal(parsedStream.v3, EXPECTED_CORE_VERSION);
 
   // 5. createWasmEngine() caches default runtime across repeated & concurrent calls
   const cacheRes = runSub(`
@@ -2040,14 +2048,65 @@ test("issue #90 adversarial: map(reviveDatalogValue) >128, cross-realm, invalid/
     }));
   `);
   const parsed = JSON.parse(advOut);
-  assert.equal(parsed.structVer, "0.2.2");
-  assert.equal(parsed.streamVer, "0.2.2");
+  assert.equal(parsed.structVer, EXPECTED_CORE_VERSION);
+  assert.equal(parsed.streamVer, EXPECTED_CORE_VERSION);
   assert.equal(parsed.canceled, true, "unused fallbackResp.body must be canceled on streaming success");
   assert.equal(parsed.foreignCode, "E015", "foreign Wasm module link error must throw E015, not E_WASM_UNSUPPORTED");
-  assert.equal(parsed.promModVer, "0.2.2");
+  assert.equal(parsed.promModVer, EXPECTED_CORE_VERSION);
   assert.equal(parsed.firstFailed, true);
   assert.equal(parsed.recoveredOk, true, "createWasmEngine() must recover after transient failure");
 });
 
+test("issue #101/#102: validateProgramDiagnostics() returns multi-diagnostics, plan, and decl_spans (dual-backend)", () => {
+  const outputs = [];
+  for (const b of BACKENDS) {
+    const validateDiags = b.label === "js-esm"
+      ? core.validateProgramDiagnostics
+      : sharedWasmRuntime.validateProgramDiagnostics;
+    assert.equal(typeof validateDiags, "function", `[${b.label}] validateProgramDiagnostics must be exported`);
 
+    const validDsl = `
+      rel Edge(src: Str, dst: Str).
+      lat Dist(node: Str; d: Min<Int>).
+      @rule("base")
+      Dist(x; 0) :- Edge(x, _).
+    `;
+    const okRep = validateDiags(validDsl);
+    assert.equal(okRep.diagnostics.length, 0);
+    assert.ok(okRep.plan);
+    assert.equal(okRep.plan.rule_count, 1);
+    assert.equal(okRep.decl_spans.length, 2);
+    assert.equal(okRep.decl_spans[0].name, "Edge");
+    assert.equal(okRep.decl_spans[0].is_lattice, false);
+    assert.equal(okRep.decl_spans[1].name, "Dist");
+    assert.equal(okRep.decl_spans[1].is_lattice, true);
+    assert.equal(
+      validDsl.slice(okRep.decl_spans[1].name_span.offset, okRep.decl_spans[1].name_span.offset + okRep.decl_spans[1].name_span.length),
+      "Dist",
+    );
 
+    const multiErrDsl = `
+      rel A(x: Str).
+      rel B(x: Int).
+      B(x) :- A(x).
+      C(x) :- A(x).
+    `;
+    const errRep = validateDiags(multiErrDsl);
+    assert.equal(errRep.plan, undefined);
+    assert.ok(errRep.diagnostics.length >= 2);
+    assert.equal(errRep.decl_spans.length, 2);
+
+    const customRep = validateDiags(
+      `lat Cust(k: Str; v: MyLat). rel Out(k: Str, y: Any). Out(k, y) :- Cust(k; v), let y = my_fn(v).`,
+      { customLattices: ["MyLat"], customFns: [{ name: "my_fn", arity: 1, isMonotone: true }] },
+    );
+    assert.equal(customRep.diagnostics.length, 0);
+    assert.ok(customRep.plan);
+
+    outputs.push(JSON.stringify({ okRep, errRep, customRep }));
+  }
+
+  if (outputs.length > 1) {
+    assert.equal(outputs[1], outputs[0], "JS ESM vs Wasm-GC validateProgramDiagnostics parity diff!");
+  }
+});

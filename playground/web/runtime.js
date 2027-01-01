@@ -1,4 +1,4 @@
-// Zero-dependency MoonBit browser runtime loader for wehhew/latticelog v0.2.2.
+// Zero-dependency MoonBit browser runtime loader for wehhew/latticelog v0.3.0.
 // Prefers Wasm-GC (`use-js-builtin-string`, ~453.5 KB raw / ~181.9 KB gzip-9)
 // with automatic zero-download feature probe fallback to minified ES Module JS
 // (`--target js --release` + esbuild@0.28.2, ~566.4 KB raw / ~151.7 KB gzip-9).

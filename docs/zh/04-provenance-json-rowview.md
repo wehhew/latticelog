@@ -65,7 +65,7 @@ let global_proof : @json.Json? = eng.explain("Alert", [])
 | `type` | 精确 JSON 字段 | 含义与可选字段说明 |
 | :--- | :--- | :--- |
 | `EdbFact` | `type`, `rel`, `key`, `value?`, `epoch` | 外部输入的原始事实（EDB）。`value` **仅**在 `lat` 格表时输出。 |
-| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head`（`{rel, key, value?}`）, `premises`, `negations`, `aggregates` | 单次规则触发。无正前提原子时 `premises` 为 `[]`；`head.value` 仅在 `lat` 表头时出现。`aggregates` 每项是 O(1) 摘要：`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`，不会因聚合 10 万行而把 JSON 撑爆。 |
+| `RuleDerivation` | `type`, `rule_id`, `rule_name`, `head`（`{rel, key, value?}`）, `premises`, `negations`, `aggregates` | 单次规则触发。若规则带有可选注解 `@rule("stable_id")`，`rule_name` 原样记录该稳定 ID；未加注解时沿用规则源码切片。无正前提原子时 `premises` 为 `[]`；`head.value` 仅在 `lat` 表头时出现。`aggregates` 每项是 O(1) 摘要：`{"op": "count"\|"count_distinct"\|"sum"\|"min"\|"max"\|"collect_set", "rel": "<name>", "group_key": [...], "matched_count": <int>, "result": <val>}`，不会因聚合 10 万行而把 JSON 撑爆。 |
 | `LatticeJoin` | `type`, `rel`, `key`, `value`, `inputs` | 多路来源合并出一个格值（`inputs.length() >= 2`）。同一个 `(rel, key)` 上的多层嵌套合并会沿 `prev_id` 和 `contrib_id` 两条链迭代拍平为单个 `inputs` 数组。 |
 | `Widened` | `type`, `rel`, `key`, `prev_node`, `trigger_node`, `prev_value`, `trigger_value`, `joined_value`, `widened_value`, `upgrades_count`, `threshold_k` | **仅**在加宽真正改写了边界时产出（`widened_value != joined_value`）。`trigger_value` 对应 `trigger_node` 的推导值；`joined_value` 为加宽前的 `join(prev_value, trigger_value)`；`threshold_k` 等于 `EngineConfig::widen_delay`。 |
 | `Narrowed` | `type`, `rel`, `key`, `prior_node`, `rhs_node`, `prior_value`, `rhs_value`, `narrowed_value`, `step` | **仅**在有界窄化（`narrow_iterations > 0`）严格收紧了已加宽的值时产出（`narrowed_value != prior_value`）。`prior_node` 指向窄化前的后不动点证据，`rhs_node` 指向重算规则右端产出 `rhs_value` 的证据，`step` 为 1-based 窄化轮次。 |
@@ -382,8 +382,9 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 ### `RowView` 接口与快照逃逸安全
 
-- **按列取值方法**：`len()`、`col_index(name) -> Int32?`、`get_int32(col)`（带 `[-2^31, 2^31 - 1]` 范围检查）、`get_int64(col)`、`get_float(col)`、`get_bool(col)`、`get_str(col)`、`is_top(col)`（用于 `Flat<T>`）、`get_value(col)`、`to_values()`。下标越界、类型不符或整数越界均报 `DecodeError`（`E015`）。对 `lat` 格表，`cols[key_arity]` 就是格值列。
-- **引擎重置后依然可读**：每个 `RowView` 都保存一份不可变的 `FixedArray[ValId]` 快照并持有对应 `ValTable` 引用。就算你把 `query_rows` 回调里的 `RowView` 存下来，之后再调 `eng.clear_derived()` 或 `eng.reset()`（会给引擎换上新的 `ValTable`），手里留存的 `RowView` 仍然 100% 安全可读。
+- **列元数据与按列取值方法**：`len()`、`col_index(name) -> Int32?`、`col_name(col) -> String?`、`col_names() -> Array[String]`（返回防御性拷贝）、`get_int32(col)`（带 `[-2^31, 2^31 - 1]` 范围检查）、`get_int64(col)`、`get_float(col)`、`get_bool(col)`、`get_str(col)`、`is_top(col)`（用于 `Flat<T>`）、`get_set(col) -> Array[Value]`（规范排序并受节点预算保护）、`get_interval(col) -> (Int64?, Int64?)?`（`None` 表示 `IntervalEmpty`，否则为 `Some((lo, hi))`）、`get_custom(col) -> (Int32, Bytes)`、`get_value(col)`、`to_values()`。下标越界、类型不符或整数越界均报 `DecodeError`（`E015`）。对 `lat` 格表，`cols[key_arity]` 就是格值列。
+- **`to_values()` 分配与顺序契约**：`to_values()` 每次调用都会按声明列顺序（主键列在前、格值列在后）新分配一个 `Array[Value]` 并递归按规范顺序物化嵌套 `Value::Set`。在热路径或处理不可信嵌套集合时，优先使用强类型读取器（`get_int32`、`get_int64`、`get_str`、`get_interval`、`get_custom`、`get_set`）或带预算保护的 `get_value(col)`。
+- **引擎重置后依然可读**：每个 `RowView` 都保存一份不可变的 `FixedArray[ValId]` 快照并持有对应 `ValTable` 引用。就算你把 `query_rows` 或 `query_key_row` 返回的 `RowView` 存下来，之后再调 `eng.clear_derived()`、`eng.compact_values()` 或 `eng.reset()`（会给引擎换上新的 `ValTable`），手里留存的 `RowView` 仍然 100% 安全可读。
 
 ### 实测提速与查询接口选型表
 
@@ -398,6 +399,9 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 
 | 你的使用需求 | 推荐接口 |
 | :--- | :--- |
+| `O(1)` 活行数统计或主键存在性/单行点查（免全表排序，`v0.3.0`） | `count_rows(rel)` / `contains_key(rel, keys)` / `query_key(rel, keys)` / `query_key_row(rel, keys)`（命中与未命中均零 `ValTable` 分配） |
+| 原子单 epoch 批量写入 EDB（中途报错全量回滚，`v0.3.0`） | `add_facts(rel, rows)`（复用 `FactBatchStager`） |
+| 检测是否存在脏层、回撤层或可加宽递归暂存事实（`v0.3.0`） | `needs_run()`（向可加宽递归 `Interval` 写入事实后在 `run()` 前返回 `true`） |
 | 转 MoonBit 结构体、追求极限速度、含混合 `Int32`/`Int64` | `query_typed_rows[T : FromRow]` |
 | 边扫边汇总、不分配中间结果数组 | `query_rows(rel, rv => ...)` |
 | 已有 `@json.FromJson` 结构体或对接外部 JSON 协议 | `query_typed` + `col_encodings` |
@@ -414,7 +418,8 @@ let rows : Array[AuditRowFast] = eng.query_typed_rows("Audit")
 - **02** · [DSL 语义与 10 种格选型手册](02-dsl-and-lattices.md)
 - **03** · [E006 单调性、分层与诊断排错](03-e006-and-diagnostics.md)
 - **04** · [因果溯源图（`explain()`）、JSON 桥接与零 JSON 快速读取](04-provenance-json-rowview.md) *（当前页面）*
-- **05** · [四大工业实战范例（Cookbook）](05-cookbook.md)
+- **05** · [五大工业实战范例（Cookbook）](05-cookbook.md)
 - **06** · [引擎内部原理、Wasm32 内存预算与故障恢复](06-architecture-and-budgets.md)
 - **07** · [生态全景导读：一核三壳架构解析](07-ecosystem-overview.md)
+- **08** · [术语表与速查手册](08-glossary-and-cheatsheet.md)
 - 返回 [核心包 API 与语法速查（`datalog-reference.md`）](datalog-reference.md)

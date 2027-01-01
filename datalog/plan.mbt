@@ -15,6 +15,15 @@ priv enum WindowRole {
 }
 
 ///|
+fn WindowRole::to_tag(self : WindowRole) -> Int32 {
+  match self {
+    Old => 0
+    Delta => 1
+    Total => 2
+  }
+}
+
+///|
 /// Half-open epoch window `(lo_excl, hi_incl]` unifying cold start, Unified
 /// Round 1, multi-upstream Bootstrap, mutual recursion, and non-recursive strata (`Cut 3`).
 priv struct EpochWindow {
@@ -53,6 +62,20 @@ fn BranchWindows::for_role(
 }
 
 ///|
+fn BranchWindows::for_role_tag(
+  self : BranchWindows,
+  tag : Int32,
+) -> EpochWindow {
+  if tag == 0 {
+    self.old_win
+  } else if tag == 1 {
+    self.delta_win
+  } else {
+    self.total_win
+  }
+}
+
+///|
 /// Compiled expression with pre-interned `ValId` literals and register indices.
 priv enum CompiledExpr {
   Const(ValId)
@@ -83,13 +106,13 @@ priv struct IntersectSide {
   role : WindowRole
   idx_id : Int32
   probe_regs : FixedArray[Int32]
-  eq_outer : FixedArray[(Int32, Int32)]
-  intra_outer : FixedArray[(Int32, Int32)]
-  binds_outer : FixedArray[(Int32, Int32)]
+  eq_outer : FixedArray[Int32]
+  intra_outer : FixedArray[Int32]
+  binds_outer : FixedArray[Int32]
   key_regs_inner : FixedArray[Int32]
-  eq_inner : FixedArray[(Int32, Int32)]
-  intra_inner : FixedArray[(Int32, Int32)]
-  binds_inner : FixedArray[(Int32, Int32)]
+  eq_inner : FixedArray[Int32]
+  intra_inner : FixedArray[Int32]
+  binds_inner : FixedArray[Int32]
 }
 
 ///|
@@ -101,9 +124,9 @@ priv enum PlanOp {
     rel_id~ : Int32,
     pos_idx~ : Int32,
     role~ : WindowRole,
-    eq_checks~ : FixedArray[(Int32, Int32)],
-    intra_eq~ : FixedArray[(Int32, Int32)],
-    binds~ : FixedArray[(Int32, Int32)],
+    eq_checks~ : FixedArray[Int32],
+    intra_eq~ : FixedArray[Int32],
+    binds~ : FixedArray[Int32],
     zone_preds~ : FixedArray[ZonePred],
   )
   ProbePk(
@@ -111,9 +134,9 @@ priv enum PlanOp {
     pos_idx~ : Int32,
     role~ : WindowRole,
     key_regs~ : FixedArray[Int32],
-    eq_checks~ : FixedArray[(Int32, Int32)],
-    intra_eq~ : FixedArray[(Int32, Int32)],
-    binds~ : FixedArray[(Int32, Int32)],
+    eq_checks~ : FixedArray[Int32],
+    intra_eq~ : FixedArray[Int32],
+    binds~ : FixedArray[Int32],
   )
   ProbeIndex(
     rel_id~ : Int32,
@@ -121,9 +144,9 @@ priv enum PlanOp {
     role~ : WindowRole,
     idx_id~ : Int32,
     probe_regs~ : FixedArray[Int32],
-    eq_checks~ : FixedArray[(Int32, Int32)],
-    intra_eq~ : FixedArray[(Int32, Int32)],
-    binds~ : FixedArray[(Int32, Int32)],
+    eq_checks~ : FixedArray[Int32],
+    intra_eq~ : FixedArray[Int32],
+    binds~ : FixedArray[Int32],
   )
   ProbeIntersectMin(side_a~ : IntersectSide, side_b~ : IntersectSide)
   DedupCut(
@@ -133,11 +156,7 @@ priv enum PlanOp {
     precheck_idx_id~ : Int32,
     precheck_regs~ : FixedArray[Int32],
   )
-  NegCheck(
-    rel_id~ : Int32,
-    mode~ : NegMode,
-    eq_checks~ : FixedArray[(Int32, Int32)],
-  )
+  NegCheck(rel_id~ : Int32, mode~ : NegMode, eq_checks~ : FixedArray[Int32])
   Filter(CompiledExpr)
   EvalLet(dst_reg~ : Int32, expr~ : CompiledExpr)
   CheckLetEq(dst_reg~ : Int32, expr~ : CompiledExpr)
@@ -152,8 +171,8 @@ priv enum PlanOp {
     agg_col_outer_reg~ : Int32,
     group_cols~ : FixedArray[Int32],
     group_regs~ : FixedArray[Int32],
-    eq_checks~ : FixedArray[(Int32, Int32)],
-    intra_eq~ : FixedArray[(Int32, Int32)],
+    eq_checks~ : FixedArray[Int32],
+    intra_eq~ : FixedArray[Int32],
   )
   EmitHead(
     head_rel_id~ : Int32,
@@ -166,7 +185,8 @@ priv enum PlanOp {
 /// One semi-naive evaluation branch (fixed driving atom + O(1) pre-check table list).
 priv struct CompiledBranch {
   drive_in_stratum : Bool
-  atom_checks : FixedArray[(Int32, WindowRole)]
+  /// Flat interleaved `[rel_id_0, role_tag_0, ...]` pre-check list.
+  atom_checks : FixedArray[Int32]
   dedup_slot_widths : FixedArray[Int32]
   ops : FixedArray[PlanOp]
 }
@@ -215,8 +235,148 @@ priv struct CompiledRule {
 priv struct CompiledProgram {
   checked : CheckedProgram
   index_reg : IndexRegistry
-  rules : Array[CompiledRule]
+  rules : FixedArray[CompiledRule]
   stratum_agg_slots : Array[Int32]
+}
+
+///|
+fn CompiledExpr::for_each_const(
+  self : CompiledExpr,
+  f : (ValId) -> Unit,
+) -> Unit {
+  match self {
+    Const(v) => f(v)
+    Reg(_) | Builtin0(_) => ()
+    Unary(_, e) | Builtin1(_, e) => e.for_each_const(f)
+    Binary(_, l, r) | Builtin2(_, l, r) => {
+      l.for_each_const(f)
+      r.for_each_const(f)
+    }
+    Builtin3(_, a, b, c) => {
+      a.for_each_const(f)
+      b.for_each_const(f)
+      c.for_each_const(f)
+    }
+    SetLit(xs) | CallCustom(_, xs) =>
+      for i = 0; i < xs.length(); i = i + 1 {
+        xs.unsafe_get(i).for_each_const(f)
+      }
+  }
+}
+
+///|
+fn CompiledExpr::remap_valids(
+  self : CompiledExpr,
+  remap : (ValId) -> ValId,
+) -> CompiledExpr {
+  match self {
+    Const(v) => Const(remap(v))
+    Reg(_) | Builtin0(_) => self
+    Unary(op, e) => Unary(op, e.remap_valids(remap))
+    Binary(op, l, r) => Binary(op, l.remap_valids(remap), r.remap_valids(remap))
+    Builtin1(op, a) => Builtin1(op, a.remap_valids(remap))
+    Builtin2(op, a, b) =>
+      Builtin2(op, a.remap_valids(remap), b.remap_valids(remap))
+    Builtin3(op, a, b, c) =>
+      Builtin3(
+        op,
+        a.remap_valids(remap),
+        b.remap_valids(remap),
+        c.remap_valids(remap),
+      )
+    SetLit(xs) =>
+      SetLit(
+        FixedArray::makei(xs.length(), i => xs.unsafe_get(i).remap_valids(remap)),
+      )
+    CallCustom(name, xs) =>
+      CallCustom(
+        name,
+        FixedArray::makei(xs.length(), i => xs.unsafe_get(i).remap_valids(remap)),
+      )
+  }
+}
+
+///|
+fn PlanOp::for_each_const(self : PlanOp, f : (ValId) -> Unit) -> Unit {
+  match self {
+    Filter(e) | EvalLet(expr=e, ..) | CheckLetEq(expr=e, ..) =>
+      e.for_each_const(f)
+    EmitHead(key_exprs~, lat_expr~, ..) => {
+      for i = 0; i < key_exprs.length(); i = i + 1 {
+        key_exprs.unsafe_get(i).for_each_const(f)
+      }
+      if lat_expr is Some(le) {
+        le.for_each_const(f)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn PlanOp::remap_valids(self : PlanOp, remap : (ValId) -> ValId) -> PlanOp {
+  match self {
+    Filter(e) => Filter(e.remap_valids(remap))
+    EvalLet(dst_reg~, expr~) =>
+      EvalLet(dst_reg~, expr=expr.remap_valids(remap))
+    CheckLetEq(dst_reg~, expr~) =>
+      CheckLetEq(dst_reg~, expr=expr.remap_valids(remap))
+    EmitHead(head_rel_id~, key_exprs~, lat_expr~) =>
+      EmitHead(
+        head_rel_id~,
+        key_exprs=FixedArray::makei(key_exprs.length(), i => {
+          key_exprs.unsafe_get(i).remap_valids(remap)
+        }),
+        lat_expr=match lat_expr {
+          Some(le) => Some(le.remap_valids(remap))
+          None => None
+        },
+      )
+    _ => self
+  }
+}
+
+///|
+fn CompiledProgram::for_each_const(
+  self : CompiledProgram,
+  f : (ValId) -> Unit,
+) -> Unit {
+  for ri = 0; ri < self.rules.length(); ri = ri + 1 {
+    let r = self.rules.unsafe_get(ri)
+    for ci = 0; ci < r.const_vals.length(); ci = ci + 1 {
+      f(r.const_vals.unsafe_get(ci))
+    }
+    for bi = 0; bi < r.branches.length(); bi = bi + 1 {
+      let ops = r.branches.unsafe_get(bi).ops
+      for oi = 0; oi < ops.length(); oi = oi + 1 {
+        ops.unsafe_get(oi).for_each_const(f)
+      }
+    }
+  }
+}
+
+///|
+/// Deep-clones `self.rules` with remapped `const_vals` and `CompiledExpr::Const`
+/// so sibling `Engine::fork()` instances sharing the prior `CompiledProgram` suffer zero aliasing.
+fn CompiledProgram::remap_valids(
+  self : CompiledProgram,
+  remap : (ValId) -> ValId,
+) -> CompiledProgram {
+  let new_rules = FixedArray::makei(self.rules.length(), ri => {
+    let r = self.rules.unsafe_get(ri)
+    let new_consts = FixedArray::makei(r.const_vals.length(), ci => {
+      remap(r.const_vals.unsafe_get(ci))
+    })
+    let new_branches = FixedArray::makei(r.branches.length(), bi => {
+      let br = r.branches.unsafe_get(bi)
+      let new_ops = FixedArray::makei(br.ops.length(), oi => {
+        br.ops.unsafe_get(oi).remap_valids(remap)
+      })
+      { ..br, ops: new_ops }
+    })
+    { ..r, const_vals: new_consts, branches: new_branches }
+  })
+  { ..self, rules: new_rules }
 }
 
 ///|
@@ -264,7 +424,8 @@ fn plan_expr_is_guaranteed_bool(expr : Expr) -> Bool {
 ///|
 /// True iff evaluating `expr` at runtime performs ZERO `ValTable` pool allocations
 /// (all literals are pre-interned into `Const(ValId)` during `load_program` Phase 3).
-fn plan_expr_no_alloc(expr : Expr) -> Bool {
+/// Strictly excludes `flat_unwrap`, `iv_lo`, `iv_hi`, `parse_int`, and all allocating ops.
+fn plan_expr_no_alloc_typed(expr : Expr) -> Bool {
   match expr {
     LitInt(_)
     | LitFloat(_)
@@ -274,29 +435,36 @@ fn plan_expr_no_alloc(expr : Expr) -> Bool {
     | LitIntervalEmpty(_)
     | Var(_) => true
     LitSet(_) => false
-    Unary(Not, inner, _) => plan_expr_no_alloc(inner)
+    Unary(Not, inner, _) => plan_expr_no_alloc_typed(inner)
     Unary(Neg, _, _) => false
-    Binary(Eq | Ne | And | Or, l, r, _) =>
-      plan_expr_no_alloc(l) && plan_expr_no_alloc(r)
-    Binary(_, _, _, _) => false
-    Call(name, args, _) =>
-      match lookup_builtin_op(name) {
-        Some(IvEmpty | IvTop) if args.length() == 0 => true
-        Some(IsTop | Flat | FlatUnwrap) if args.length() == 1 =>
-          plan_expr_no_alloc(args[0])
+    Binary(op, l, r, _) =>
+      match op {
+        Eq | Ne | Lt | Le | Gt | Ge | And | Or | In | NotIn =>
+          plan_expr_no_alloc_typed(l) && plan_expr_no_alloc_typed(r)
         _ => false
       }
+    Call(name, args, _) =>
+      match lookup_builtin_op(name) {
+        Some(op) =>
+          match op {
+            IvEmpty | IvTop => args.length() == 0
+            IsTop | Flat | IvIsEmpty | IvNotEmpty | IvIsBounded =>
+              args.length() == 1 && plan_expr_no_alloc_typed(args[0])
+            IsSubset
+            | IvLoLe
+            | IvHiGe
+            | IvContains
+            | StrContains
+            | StrStartsWith
+            | StrEndsWith =>
+              args.length() == 2 &&
+              plan_expr_no_alloc_typed(args[0]) &&
+              plan_expr_no_alloc_typed(args[1])
+            _ => false
+          }
+        None => false
+      }
   }
-}
-
-///|
-fn plan_expr_is_guaranteed_bool_noalloc(expr : Expr) -> Bool {
-  plan_expr_is_guaranteed_bool(expr) && plan_expr_no_alloc(expr)
-}
-
-///|
-fn plan_expr_is_infallible_noalloc(expr : Expr) -> Bool {
-  !plan_expr_can_error(expr) && plan_expr_no_alloc(expr)
 }
 
 ///|
@@ -311,15 +479,64 @@ fn plan_item_can_error(item : BodyItem) -> Bool {
 }
 
 ///|
-fn plan_all_expr_vars_bound(expr : Expr, bound : Map[String, Int32]) -> Bool {
-  let vs : Array[(String, Span)] = []
-  collect_expr_vars(expr, vs)
-  for p in vs {
-    if !bound.contains(p.0) {
-      return false
+fn plan_has_earlier_fallible(
+  rest_items : Array[BodyItem],
+  rest_done : Array[Bool],
+  ri : Int32,
+) -> Bool {
+  for rj = 0; rj < ri; rj = rj + 1 {
+    if !rest_done[rj] && plan_item_can_error(rest_items[rj]) {
+      return true
     }
   }
-  true
+  false
+}
+
+///|
+fn plan_var_used_in_pending_pos(
+  pos_atoms : Array[AtomPat],
+  pos_done : Array[Bool],
+  target : String,
+) -> Bool {
+  for i = 0; i < pos_atoms.length(); i = i + 1 {
+    if pos_done[i] {
+      continue
+    }
+    let a = pos_atoms[i]
+    for kp in a.keys {
+      if kp is Var(v, _) && v == target {
+        return true
+      }
+    }
+    if a.lat_val is Some(Var(v, _)) && v == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn plan_all_expr_vars_bound(expr : Expr, bound : Map[String, Int32]) -> Bool {
+  match expr {
+    LitInt(_)
+    | LitFloat(_)
+    | LitBool(_)
+    | LitStr(_)
+    | LitTop(_)
+    | LitIntervalEmpty(_) => true
+    Var(name, _) => bound.contains(name)
+    Unary(_, inner, _) => plan_all_expr_vars_bound(inner, bound)
+    Binary(_, l, r, _) =>
+      plan_all_expr_vars_bound(l, bound) && plan_all_expr_vars_bound(r, bound)
+    LitSet(elems, _) | Call(_, elems, _) => {
+      for e in elems {
+        if !plan_all_expr_vars_bound(e, bound) {
+          return false
+        }
+      }
+      true
+    }
+  }
 }
 
 ///|
@@ -442,17 +659,6 @@ fn compile_expr(
 }
 
 ///|
-fn array_to_fixed_pairs(
-  xs : Array[(Int32, Int32)],
-) -> FixedArray[(Int32, Int32)] {
-  let out = FixedArray::make(xs.length(), (0, 0))
-  for i = 0; i < xs.length(); i = i + 1 {
-    out.unsafe_set(i, xs[i])
-  }
-  out
-}
-
-///|
 fn array_to_fixed_i32(xs : Array[Int32]) -> FixedArray[Int32] {
   let out = FixedArray::make(xs.length(), 0)
   for i = 0; i < xs.length(); i = i + 1 {
@@ -508,12 +714,13 @@ fn schema_col_expr_type(sch : RelSchema, col : Int32) -> ExprType {
 
 ///|
 fn narrow_proven_type(cur : ExprType, col_et : ExprType) -> ExprType {
-  if cur == Scalar(Any) {
-    col_et
-  } else if col_et != Scalar(Any) {
-    col_et
-  } else {
-    cur
+  match (cur, col_et) {
+    (Scalar(Any), _) => col_et
+    (_, Scalar(Any)) => cur
+    (Scalar(_), _) => cur
+    (_, Scalar(_)) => col_et
+    (Flat(Any), Flat(_)) => col_et
+    _ => cur
   }
 }
 
@@ -607,59 +814,76 @@ fn compiled_expr_can_error(
     Unary(Not, inner) =>
       !compiled_expr_is_guaranteed_bool(inner, reg_types, const_vals, var_count)
     Unary(Neg, _) => true
-    Binary(Eq | Ne, l, r) =>
-      compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(r, reg_types, const_vals, var_count)
-    Binary(And | Or, l, r) =>
-      !(compiled_expr_is_guaranteed_bool(l, reg_types, const_vals, var_count) &&
-      compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count))
-    Binary(Lt | Le | Gt | Ge, l, r) => {
-      if compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
-        compiled_expr_can_error(r, reg_types, const_vals, var_count) {
-        return true
-      }
-      match
-        (
-          compiled_expr_type(l, reg_types, const_vals, var_count),
-          compiled_expr_type(r, reg_types, const_vals, var_count),
-        ) {
-        (Scalar(Int), Scalar(Int))
-        | (Scalar(Float), Scalar(Float))
-        | (Scalar(Str), Scalar(Str)) => false
+    Binary(op, l, r) =>
+      match op {
+        Eq | Ne =>
+          compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(r, reg_types, const_vals, var_count)
+        And | Or =>
+          !(compiled_expr_is_guaranteed_bool(
+            l, reg_types, const_vals, var_count,
+          ) &&
+          compiled_expr_is_guaranteed_bool(r, reg_types, const_vals, var_count))
+        Lt | Le | Gt | Ge => {
+          if compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+            compiled_expr_can_error(r, reg_types, const_vals, var_count) {
+            return true
+          }
+          match
+            (
+              compiled_expr_type(l, reg_types, const_vals, var_count),
+              compiled_expr_type(r, reg_types, const_vals, var_count),
+            ) {
+            (Scalar(Int), Scalar(Int))
+            | (Scalar(Float), Scalar(Float))
+            | (Scalar(Str), Scalar(Str)) => false
+            _ => true
+          }
+        }
+        In | NotIn =>
+          compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(r, reg_types, const_vals, var_count) ||
+          compiled_expr_type(r, reg_types, const_vals, var_count) != Scalar(Set)
         _ => true
       }
-    }
-    Binary(In | NotIn, l, r) =>
-      compiled_expr_can_error(l, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(r, reg_types, const_vals, var_count) ||
-      compiled_expr_type(r, reg_types, const_vals, var_count) != Scalar(Set)
-    Binary(_, _, _) => true
     Builtin0(IvEmpty | IvTop) => false
     Builtin0(_) => true
-    Builtin1(IsTop | Flat | FlatUnwrap, a0) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count)
-    Builtin1(IvIsEmpty | IvNotEmpty | IvIsBounded, a0) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) !=
-      Scalar(Interval)
-    Builtin1(_, _) => true
-    Builtin2(IvLoLe | IvHiGe | IvContains, a0, a1) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) !=
-      Scalar(Interval) ||
-      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Int)
-    Builtin2(IsSubset, a0, a1) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) != Scalar(Set) ||
-      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Set)
-    Builtin2(StrContains | StrStartsWith | StrEndsWith, a0, a1) =>
-      compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
-      compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
-      compiled_expr_type(a0, reg_types, const_vals, var_count) != Scalar(Str) ||
-      compiled_expr_type(a1, reg_types, const_vals, var_count) != Scalar(Str)
-    Builtin2(_, _, _) | Builtin3(_, _, _, _) | CallCustom(_, _) => true
+    Builtin1(op, a0) =>
+      match op {
+        IsTop | Flat =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count)
+        IvIsEmpty | IvNotEmpty | IvIsBounded =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Interval)
+        _ => true
+      }
+    Builtin2(op, a0, a1) =>
+      match op {
+        IvLoLe | IvHiGe | IvContains =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Interval) ||
+          compiled_expr_type(a1, reg_types, const_vals, var_count) !=
+          Scalar(Int)
+        IsSubset =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Set) ||
+          compiled_expr_type(a1, reg_types, const_vals, var_count) !=
+          Scalar(Set)
+        StrContains | StrStartsWith | StrEndsWith =>
+          compiled_expr_can_error(a0, reg_types, const_vals, var_count) ||
+          compiled_expr_can_error(a1, reg_types, const_vals, var_count) ||
+          compiled_expr_type(a0, reg_types, const_vals, var_count) !=
+          Scalar(Str) ||
+          compiled_expr_type(a1, reg_types, const_vals, var_count) !=
+          Scalar(Str)
+        _ => true
+      }
+    Builtin3(_, _, _, _) | CallCustom(_, _) => true
   }
 }
 
@@ -878,9 +1102,10 @@ fn advance_proven_types(
   const_vals : Array[ValId],
   var_count : Int32,
 ) -> Unit {
-  let apply_pairs = fn(sch : RelSchema, pairs : FixedArray[(Int32, Int32)]) {
-    for i = 0; i < pairs.length(); i = i + 1 {
-      let (col, reg) = pairs.unsafe_get(i)
+  let apply_pairs = fn(sch : RelSchema, pairs : FixedArray[Int32]) {
+    for i = 0; i < pairs.length(); i = i + 2 {
+      let col = pairs.unsafe_get(i)
+      let reg = pairs.unsafe_get(i + 1)
       if reg >= 0 && reg < var_count {
         reg_types[reg] = narrow_proven_type(
           reg_types[reg],
@@ -961,12 +1186,9 @@ fn op_defs_and_uses(
       mark(arr, regs.unsafe_get(i))
     }
   }
-  let mark_pair_regs = fn(
-    arr : Array[Bool],
-    pairs : FixedArray[(Int32, Int32)],
-  ) {
-    for i = 0; i < pairs.length(); i = i + 1 {
-      mark(arr, pairs.unsafe_get(i).1)
+  let mark_pair_regs = fn(arr : Array[Bool], pairs : FixedArray[Int32]) {
+    for i = 0; i < pairs.length(); i = i + 2 {
+      mark(arr, pairs.unsafe_get(i + 1))
     }
   }
   match op {
@@ -1117,29 +1339,19 @@ fn attach_zone_preds(
     if ops[scan_idx]
       is ScanFull(rel_id~, pos_idx~, role~, eq_checks~, intra_eq~, binds~, ..) {
       let sch = schemas[rel_id]
-      let scan_var_col : Array[(Int32, Int32)] = Array::make(var_count, (-1, 0))
+      let scan_var_col = Array::make(var_count * 2, -1)
       let mut scan_var_cnt = 0
-      for bi = 0; bi < binds.length(); bi = bi + 1 {
-        let (col, reg) = binds.unsafe_get(bi)
+      for bi = 0; bi < binds.length(); bi = bi + 2 {
+        let col = binds.unsafe_get(bi)
+        let reg = binds.unsafe_get(bi + 1)
         let zk = schema_col_zone_kind(sch, col)
         if zk > 0 && reg >= 0 && reg < var_count {
-          scan_var_col[reg] = (col, zk)
+          scan_var_col[reg * 2] = col
+          scan_var_col[reg * 2 + 1] = zk
           scan_var_cnt += 1
         }
       }
       if scan_var_cnt > 0 {
-        let lookup_scan_col = fn(r : Int32) -> (Int32, Int32)? {
-          if r >= 0 && r < var_count {
-            let entry = scan_var_col[r]
-            if entry.0 >= 0 {
-              Some(entry)
-            } else {
-              None
-            }
-          } else {
-            None
-          }
-        }
         let zpreds : Array[ZonePred] = []
         let fwd_types = proven_before.copy()
         advance_proven_types(
@@ -1192,16 +1404,16 @@ fn attach_zone_preds(
           bound_expr : CompiledExpr,
           op : ZoneOp,
         ) -> Bool {
-          if var_expr is Reg(vr) {
-            match lookup_scan_col(vr) {
-              Some((col, zk)) => {
-                let breg = resolve_bound_reg(bound_expr, zk)
-                if breg >= 0 {
-                  zpreds.push({ col, op, bound_reg: breg, })
-                }
-                true
+          if var_expr is Reg(vr) && vr >= 0 && vr < var_count {
+            let col = scan_var_col[vr * 2]
+            if col >= 0 {
+              let breg = resolve_bound_reg(bound_expr, scan_var_col[vr * 2 + 1])
+              if breg >= 0 {
+                zpreds.push({ col, op, bound_reg: breg, })
               }
-              None => false
+              true
+            } else {
+              false
             }
           } else {
             false
@@ -1297,38 +1509,8 @@ fn insert_dedup_cuts(
     return (ops, dedup_widths)
   }
   let n_ops = ops.length()
-  let proven_per_op : Array[Array[ExprType]] = Array(capacity=n_ops)
-  let cur_types : Array[ExprType] = Array::make(var_count, Scalar(Any))
-  for i = 0; i < n_ops; i = i + 1 {
-    proven_per_op.push(cur_types.copy())
-    advance_proven_types(ops[i], schemas, cur_types, const_list, var_count)
-  }
-  let op_defs : Array[Array[Bool]] = Array(capacity=n_ops)
-  let op_uses : Array[Array[Bool]] = Array(capacity=n_ops)
-  for i = 0; i < n_ops; i = i + 1 {
-    let d = Array::make(var_count, false)
-    let u = Array::make(var_count, false)
-    op_defs_and_uses(ops[i], var_count, d, u)
-    op_defs.push(d)
-    op_uses.push(u)
-  }
-  let live_after : Array[Array[Bool]] = Array::makei(n_ops, _ => {
-    Array::make(var_count, false)
-  })
-  for i = n_ops - 2; i >= 0; i = i - 1 {
-    let next_after = live_after[i + 1]
-    let next_uses = op_uses[i + 1]
-    let next_defs = op_defs[i + 1]
-    let cur_after = live_after[i]
-    for r = 0; r < var_count; r = r + 1 {
-      cur_after[r] = (next_after[r] || next_uses[r]) && !next_defs[r]
-    }
-  }
-  let suffix_safe = Array::make(n_ops, true)
-  let suffix_has_work = Array::make(n_ops, false)
-  let op_is_safe = fn(k : Int32) -> Bool {
-    let pt = proven_per_op[k]
-    match ops[k] {
+  let op_is_safe = fn(op : PlanOp, pt : Array[ExprType]) -> Bool {
+    match op {
       Agg(_) => false
       Filter(ce) =>
         compiled_expr_is_guaranteed_bool(ce, pt, const_list, var_count)
@@ -1359,6 +1541,41 @@ fn insert_dedup_cuts(
       _ => true
     }
   }
+  let op_safe = Array::make(n_ops, true)
+  let cur_types : Array[ExprType] = Array::make(var_count, Scalar(Any))
+  let total_cells = n_ops * var_count
+  let op_defs = Array::make(total_cells, false)
+  let op_uses = Array::make(total_cells, false)
+  let tmp_d = Array::make(var_count, false)
+  let tmp_u = Array::make(var_count, false)
+  for i = 0; i < n_ops; i = i + 1 {
+    let op = ops[i]
+    op_safe[i] = op_is_safe(op, cur_types)
+    advance_proven_types(op, schemas, cur_types, const_list, var_count)
+    for r = 0; r < var_count; r = r + 1 {
+      tmp_d[r] = false
+      tmp_u[r] = false
+    }
+    op_defs_and_uses(op, var_count, tmp_d, tmp_u)
+    let base = i * var_count
+    for r = 0; r < var_count; r = r + 1 {
+      op_defs[base + r] = tmp_d[r]
+      op_uses[base + r] = tmp_u[r]
+    }
+  }
+  let live_after = Array::make(total_cells, false)
+  for i = n_ops - 2; i >= 0; i = i - 1 {
+    let cur_base = i * var_count
+    let next_base = (i + 1) * var_count
+    for r = 0; r < var_count; r = r + 1 {
+      live_after[cur_base + r] = (
+          live_after[next_base + r] || op_uses[next_base + r]
+        ) &&
+        !op_defs[next_base + r]
+    }
+  }
+  let suffix_safe = Array::make(n_ops, true)
+  let suffix_has_work = Array::make(n_ops, false)
   let op_is_work = fn(k : Int32) -> Bool {
     match ops[k] {
       ScanFull(_)
@@ -1370,7 +1587,7 @@ fn insert_dedup_cuts(
     }
   }
   for i = n_ops - 2; i >= 0; i = i - 1 {
-    suffix_safe[i] = suffix_safe[i + 1] && op_is_safe(i + 1)
+    suffix_safe[i] = suffix_safe[i + 1] && op_safe[i + 1]
     suffix_has_work[i] = suffix_has_work[i + 1] || op_is_work(i + 1)
   }
   let out : Array[PlanOp] = Array(capacity=n_ops + 2)
@@ -1378,9 +1595,9 @@ fn insert_dedup_cuts(
   let mut saw_join_since_cut = false
   for i = 0; i < n_ops; i = i + 1 {
     out.push(ops[i])
-    let defs_i = op_defs[i]
+    let base = i * var_count
     for r = 0; r < var_count; r = r + 1 {
-      if defs_i[r] {
+      if op_defs[base + r] {
         active_vars[r] = true
       }
     }
@@ -1394,7 +1611,7 @@ fn insert_dedup_cuts(
       suffix_safe[i] &&
       suffix_has_work[i] {
       let at_end_of_run = match ops[i + 1] {
-        Filter(_) | CheckLetEq(_) => false
+        Filter(_) | CheckLetEq(_) | EvalLet(_) => false
         _ =>
           match ops[i] {
             ScanFull(_)
@@ -1402,22 +1619,22 @@ fn insert_dedup_cuts(
             | ProbeIndex(_)
             | ProbeIntersectMin(_)
             | Filter(_)
-            | CheckLetEq(_) => true
+            | CheckLetEq(_)
+            | EvalLet(_) => true
             _ => false
           }
       }
       if at_end_of_run {
-        let la = live_after[i]
         let mut dead_here = 0
         for r = 0; r < var_count; r = r + 1 {
-          if active_vars[r] && !la[r] {
+          if active_vars[r] && !live_after[base + r] {
             dead_here += 1
           }
         }
         if dead_here > 0 {
           let live_arr : Array[Int32] = []
           for r = 0; r < var_count; r = r + 1 {
-            if la[r] {
+            if live_after[base + r] {
               live_arr.push(r)
             }
           }
@@ -1439,7 +1656,7 @@ fn insert_dedup_cuts(
             ),
           )
           for r = 0; r < var_count; r = r + 1 {
-            active_vars[r] = la[r]
+            active_vars[r] = live_after[base + r]
           }
           saw_join_since_cut = false
         }
@@ -1451,7 +1668,7 @@ fn insert_dedup_cuts(
 
 ///|
 priv enum KeyProbeMode {
-  PkProbe(FixedArray[Int32], Array[(Int32, Int32)])
+  PkProbe(FixedArray[Int32], Array[Int32])
   IdxProbe(Int32, FixedArray[Int32])
   ScanProbe
 }
@@ -1463,7 +1680,7 @@ fn resolve_key_probe_mode(
   klen : Int32,
   total_cols : Int32,
   bound_col_reg : Array[Int32],
-  all_eq : Array[(Int32, Int32)],
+  all_eq : Array[Int32],
   allow_val_col : Bool,
   track_counts~ : Bool = false,
 ) -> KeyProbeMode {
@@ -1476,10 +1693,11 @@ fn resolve_key_probe_mode(
   }
   if all_keys_bound {
     let key_regs = FixedArray::makei(klen, c => bound_col_reg[c])
-    let extra_eq : Array[(Int32, Int32)] = []
-    for pair in all_eq {
-      if pair.0 >= klen {
-        extra_eq.push(pair)
+    let extra_eq : Array[Int32] = []
+    for i = 0; i < all_eq.length(); i = i + 2 {
+      if all_eq[i] >= klen {
+        extra_eq.push(all_eq[i])
+        extra_eq.push(all_eq[i + 1])
       }
     }
     return PkProbe(key_regs, extra_eq)
@@ -1490,12 +1708,7 @@ fn resolve_key_probe_mode(
       cand_cols.push(c)
     }
   }
-  let idx_id = index_reg.register(
-    sch,
-    cand_cols,
-    allow_val_col,
-    track_counts~,
-  )
+  let idx_id = index_reg.register(sch, cand_cols, allow_val_col, track_counts~)
   if idx_id >= 0 {
     let spec = index_reg.per_rel[sch.id][idx_id]
     let probe_regs = FixedArray::makei(spec.cols.length(), i => {
@@ -1551,9 +1764,25 @@ fn compile_program(
   let n_strata = checked.strata_rels.length()
   let index_reg = new_index_registry(n_rels)
   let stratum_agg_slots = Array::make(n_strata, 0)
-  let compiled_rules : Array[CompiledRule] = Array(
-    capacity=checked.rules.length(),
-  )
+  let compiled_rules : FixedArray[CompiledRule] = if checked.rules.length() == 0 {
+    []
+  } else {
+    FixedArray::make(checked.rules.length(), {
+      rule_id: -1,
+      rule_name: "",
+      head_rel_id: -1,
+      pos_count: 0,
+      pos_rel_ids: [],
+      agg_count: 0,
+      neg_specs: [],
+      agg_specs: [],
+      var_count: 0,
+      const_vals: [],
+      branches: [],
+      head_key_types: [],
+      head_lat_kind: None,
+    })
+  }
 
   for r_idx = 0; r_idx < checked.rules.length(); r_idx = r_idx + 1 {
     let rule = checked.rules[r_idx]
@@ -1564,7 +1793,8 @@ fn compile_program(
     // Collect positive atoms vs non-positive items preserving original indices
     let pos_atoms : Array[AtomPat] = []
     let pos_schemas : Array[RelSchema] = []
-    let rest_items : Array[(Int32, BodyItem)] = []
+    let rest_bidx : Array[Int32] = []
+    let rest_items : Array[BodyItem] = []
     let pos_vars : Map[String, Int32] = Map([])
     let var_to_reg : Map[String, Int32] = Map([])
     let mut next_var_reg = 0
@@ -1604,7 +1834,8 @@ fn compile_program(
               ignore(alloc_var(target))
             _ => ()
           }
-          rest_items.push((b_idx, item))
+          rest_bidx.push(b_idx)
+          rest_items.push(item)
         }
       }
     }
@@ -1622,25 +1853,28 @@ fn compile_program(
       r
     }
 
-    // Pre-allocate exclusive LazyGroupCache slot per `AggBind` in this rule
-    let agg_cache_slots : Array[(Int32, Int32)] = Array::make(
-      rule.body.length(),
-      (-1, -1),
-    ) // body_idx -> (cache_slot, local_agg_idx)
+    // Pre-allocate exclusive LazyGroupCache slot per `AggBind` and count `NegAtom`s in this rule
+    let agg_cache_slots = Array::make(rule.body.length() * 2, -1) // body_idx*2 -> cache_slot, +1 -> local_agg_idx
     let mut local_agg_count = 0
-    for pair in rest_items {
-      let (b_idx, item) = pair
-      if item is AggBind(_) {
-        let slot = stratum_agg_slots[rule_stratum]
-        stratum_agg_slots[rule_stratum] = slot + 1
-        agg_cache_slots[b_idx] = (slot, local_agg_count)
-        local_agg_count += 1
+    let mut local_neg_count = 0
+    for ri = 0; ri < rest_items.length(); ri = ri + 1 {
+      match rest_items[ri] {
+        AggBind(_) => {
+          let b_idx = rest_bidx[ri]
+          let slot = stratum_agg_slots[rule_stratum]
+          stratum_agg_slots[rule_stratum] = slot + 1
+          agg_cache_slots[b_idx * 2] = slot
+          agg_cache_slots[b_idx * 2 + 1] = local_agg_count
+          local_agg_count += 1
+        }
+        NegAtom(_) => local_neg_count += 1
+        _ => ()
       }
     }
 
     let pending_bind_targets : Map[String, Int32] = Map([])
-    for pair in rest_items {
-      match pair.1 {
+    for item in rest_items {
+      match item {
         LetBind(target~, ..) =>
           if !pos_vars.contains(target) {
             pending_bind_targets[target] = 1
@@ -1678,11 +1912,34 @@ fn compile_program(
     let pos_rel_ids = FixedArray::makei(pos_schemas.length(), i => {
       pos_schemas[i].id
     })
-    let neg_spec_list : Array[CompiledNegSpec] = []
-    let agg_spec_list : Array[CompiledAggSpec] = []
-    for pair in rest_items {
-      let (b_idx, item) = pair
-      match item {
+    let neg_specs : FixedArray[CompiledNegSpec] = if local_neg_count == 0 {
+      []
+    } else {
+      FixedArray::make(local_neg_count, {
+        rel_id: -1,
+        stratum: 0,
+        key_pat_regs: [],
+        all_keys_bound: false,
+        val_pat_reg: -1,
+        is_lat: false,
+      })
+    }
+    let agg_specs : FixedArray[CompiledAggSpec] = if local_agg_count == 0 {
+      []
+    } else {
+      FixedArray::make(local_agg_count, {
+        agg_idx: 0,
+        op: Count,
+        rel_id: -1,
+        dst_reg: -1,
+        group_regs: [],
+      })
+    }
+    let mut neg_pos = 0
+    let mut agg_pos = 0
+    for ri = 0; ri < rest_items.length(); ri = ri + 1 {
+      let b_idx = rest_bidx[ri]
+      match rest_items[ri] {
         NegAtom(na, _) => {
           let rid = checked.name_to_id[na.rel]
           let sch = checked.schemas[rid]
@@ -1707,7 +1964,7 @@ fn compile_program(
               alloc_const(vid)
             }
           }
-          neg_spec_list.push({
+          neg_specs.unsafe_set(neg_pos, {
             rel_id: rid,
             stratum: checked.rel_stratum[rid],
             key_pat_regs,
@@ -1715,13 +1972,14 @@ fn compile_program(
             val_pat_reg,
             is_lat: sch.lattice is Some(_),
           })
+          neg_pos += 1
         }
         AggBind(target~, op~, atom~, ..) => {
           let rid = checked.name_to_id[atom.rel]
           let sch = checked.schemas[rid]
-          let (_, agg_idx) = agg_cache_slots[b_idx]
+          let agg_idx = agg_cache_slots[b_idx * 2 + 1]
           let (_, group_by_names) = checked.get_agg_meta(r_idx, b_idx)
-          agg_spec_list.push({
+          agg_specs.unsafe_set(agg_pos, {
             agg_idx,
             op,
             rel_id: rid,
@@ -1733,28 +1991,27 @@ fn compile_program(
               var_to_reg,
             ),
           })
+          agg_pos += 1
         }
         _ => ()
       }
     }
-    let neg_specs = FixedArray::makei(neg_spec_list.length(), i => {
-      neg_spec_list[i]
-    })
-    let agg_specs = FixedArray::makei(agg_spec_list.length(), i => {
-      agg_spec_list[i]
-    })
     let r_src = checked.rule_sources[r_idx]
     let rsp = rule.span
-    let rule_name = if rsp.offset >= 0 &&
-      rsp.length > 0 &&
-      rsp.offset + rsp.length <= r_src.length() {
-      let sub = r_src.clamped_view(
-        start=rsp.offset,
-        end=rsp.offset + rsp.length,
-      )
-      sub.to_owned()
-    } else {
-      head_sch.name
+    let rule_name = match rule.name {
+      Some(id) => id
+      None =>
+        if rsp.offset >= 0 &&
+          rsp.length > 0 &&
+          rsp.offset + rsp.length <= r_src.length() {
+          let sub = r_src.clamped_view(
+            start=rsp.offset,
+            end=rsp.offset + rsp.length,
+          )
+          sub.to_owned()
+        } else {
+          head_sch.name
+        }
     }
 
     // Helper: compile a single `PosAtom` step given currently bound vars
@@ -1772,9 +2029,9 @@ fn compile_program(
         Some(_) => klen + 1
       }
       let bound_col_reg : Array[Int32] = Array::make(total_cols, -1)
-      let all_eq : Array[(Int32, Int32)] = []
-      let intra_eq : Array[(Int32, Int32)] = []
-      let binds : Array[(Int32, Int32)] = []
+      let all_eq : Array[Int32] = []
+      let intra_eq : Array[Int32] = []
+      let binds : Array[Int32] = []
       let new_var_first_col : Map[String, Int32] = Map([])
 
       let handle_pat = fn(c : Int32, pat : Pattern) -> Unit raise DatalogError {
@@ -1784,13 +2041,18 @@ fn compile_program(
             if bound.contains(v) {
               let reg = var_to_reg[v]
               bound_col_reg[c] = reg
-              all_eq.push((c, reg))
+              all_eq.push(c)
+              all_eq.push(reg)
             } else {
               match new_var_first_col.get(v) {
-                Some(first_c) => intra_eq.push((first_c, c))
+                Some(first_c) => {
+                  intra_eq.push(first_c)
+                  intra_eq.push(c)
+                }
                 None => {
                   new_var_first_col[v] = c
-                  binds.push((c, var_to_reg[v]))
+                  binds.push(c)
+                  binds.push(var_to_reg[v])
                 }
               }
             }
@@ -1798,7 +2060,8 @@ fn compile_program(
             let vid = intern_pattern_literal(pat, vt).unwrap()
             let creg = alloc_const(vid)
             bound_col_reg[c] = creg
-            all_eq.push((c, creg))
+            all_eq.push(c)
+            all_eq.push(creg)
           }
         }
       }
@@ -1833,9 +2096,9 @@ fn compile_program(
             pos_idx~,
             role~,
             key_regs~,
-            eq_checks=array_to_fixed_pairs(extra_eq),
-            intra_eq=array_to_fixed_pairs(intra_eq),
-            binds=array_to_fixed_pairs(binds),
+            eq_checks=array_to_fixed_i32(extra_eq),
+            intra_eq=array_to_fixed_i32(intra_eq),
+            binds=array_to_fixed_i32(binds),
           )
         IdxProbe(idx_id, probe_regs) =>
           ProbeIndex(
@@ -1844,18 +2107,18 @@ fn compile_program(
             role~,
             idx_id~,
             probe_regs~,
-            eq_checks=array_to_fixed_pairs(all_eq),
-            intra_eq=array_to_fixed_pairs(intra_eq),
-            binds=array_to_fixed_pairs(binds),
+            eq_checks=array_to_fixed_i32(all_eq),
+            intra_eq=array_to_fixed_i32(intra_eq),
+            binds=array_to_fixed_i32(binds),
           )
         ScanProbe =>
           ScanFull(
             rel_id=sch.id,
             pos_idx~,
             role~,
-            eq_checks=array_to_fixed_pairs(all_eq),
-            intra_eq=array_to_fixed_pairs(intra_eq),
-            binds=array_to_fixed_pairs(binds),
+            eq_checks=array_to_fixed_i32(all_eq),
+            intra_eq=array_to_fixed_i32(intra_eq),
+            binds=array_to_fixed_i32(binds),
             zone_preds=[],
           )
       }
@@ -1871,7 +2134,7 @@ fn compile_program(
         Some(_) => klen + 1
       }
       let bound_col_reg : Array[Int32] = Array::make(total_cols, -1)
-      let all_eq : Array[(Int32, Int32)] = []
+      let all_eq : Array[Int32] = []
 
       let handle_neg_pat = fn(
         c : Int32,
@@ -1882,13 +2145,15 @@ fn compile_program(
           Var(v, _) => {
             let reg = var_to_reg[v]
             bound_col_reg[c] = reg
-            all_eq.push((c, reg))
+            all_eq.push(c)
+            all_eq.push(reg)
           }
           _ => {
             let vid = intern_pattern_literal(pat, vt).unwrap()
             let creg = alloc_const(vid)
             bound_col_reg[c] = creg
-            all_eq.push((c, creg))
+            all_eq.push(c)
+            all_eq.push(creg)
           }
         }
       }
@@ -1899,7 +2164,7 @@ fn compile_program(
         handle_neg_pat(klen, vp)
       }
       // NegAtom always reads strictly lower (frozen) stratum -> val col index legal
-      let (mode, eq_final) : (NegMode, Array[(Int32, Int32)]) = match
+      let (mode, eq_final) : (NegMode, Array[Int32]) = match
         resolve_key_probe_mode(
           index_reg,
           sch,
@@ -1913,7 +2178,7 @@ fn compile_program(
         IdxProbe(idx_id, probe_regs) => (NegIndex(idx_id, probe_regs), all_eq)
         ScanProbe => (NegScan, all_eq)
       }
-      NegCheck(rel_id=rid, mode~, eq_checks=array_to_fixed_pairs(eq_final))
+      NegCheck(rel_id=rid, mode~, eq_checks=array_to_fixed_i32(eq_final))
     }
 
     // Helper: compile an `AggBind` step
@@ -1929,12 +2194,13 @@ fn compile_program(
       let klen = sch.key_cols.length()
       let (static_ty, group_by_names) = checked.get_agg_meta(r_idx, b_idx)
       let group_by_set = build_group_by_set(group_by_names)
-      let (cache_slot, agg_idx) = agg_cache_slots[b_idx]
+      let cache_slot = agg_cache_slots[b_idx * 2]
+      let agg_idx = agg_cache_slots[b_idx * 2 + 1]
 
       let group_cols : Array[Int32] = []
       let group_regs : Array[Int32] = []
-      let eq_checks : Array[(Int32, Int32)] = []
-      let intra_eq : Array[(Int32, Int32)] = []
+      let eq_checks : Array[Int32] = []
+      let intra_eq : Array[Int32] = []
       let seen_var_col : Map[String, Int32] = Map([])
       let mut col_idx = -1
       let mut agg_col_outer_reg = -1
@@ -1953,7 +2219,10 @@ fn compile_program(
               }
             }
             match seen_var_col.get(v) {
-              Some(first_c) => intra_eq.push((first_c, c))
+              Some(first_c) => {
+                intra_eq.push(first_c)
+                intra_eq.push(c)
+              }
               None => {
                 seen_var_col[v] = c
                 if group_by_set.contains(v) {
@@ -1965,7 +2234,8 @@ fn compile_program(
           }
           _ => {
             let vid = intern_pattern_literal(pat, vt).unwrap()
-            eq_checks.push((c, alloc_const(vid)))
+            eq_checks.push(c)
+            eq_checks.push(alloc_const(vid))
           }
         }
       }
@@ -1986,23 +2256,31 @@ fn compile_program(
         agg_col_outer_reg~,
         group_cols=array_to_fixed_i32(group_cols),
         group_regs=array_to_fixed_i32(group_regs),
-        eq_checks=array_to_fixed_pairs(eq_checks),
-        intra_eq=array_to_fixed_pairs(intra_eq),
+        eq_checks=array_to_fixed_i32(eq_checks),
+        intra_eq=array_to_fixed_i32(intra_eq),
       )
     }
 
     // Build branches: 1 branch for 0-PosAtom rule, or `pos_atoms.length()` branches (one per driving atom)
     let n_pos = pos_atoms.length()
     let branch_count = if n_pos == 0 { 1 } else { n_pos }
-    let branches : Array[CompiledBranch] = Array(capacity=branch_count)
+    let branches : FixedArray[CompiledBranch] = FixedArray::make(branch_count, {
+      drive_in_stratum: false,
+      atom_checks: [],
+      dedup_slot_widths: [],
+      ops: [],
+    })
 
     for br = 0; br < branch_count; br = br + 1 {
       let ops : Array[PlanOp] = []
       let bound : Map[String, Int32] = Map([])
+      let var_types : Array[ExprType] = Array::make(var_count, Scalar(Any))
+      let pos_done = Array::make(n_pos, false)
       let rest_done = Array::make(rest_items.length(), false)
-      let atom_checks_arr : Array[(Int32, WindowRole)] = []
+      let atom_checks_arr : Array[Int32] = []
 
-      // Safe pushdown helper: ONLY pushes statically error-free & zero-alloc items
+      // Safe pushdown helper: ONLY pushes statically proven error-free, non-Skip,
+      // zero-alloc items respecting the no-earlier-fallible-item barrier.
       let drain_safe_pushdowns = fn() -> Unit raise DatalogError {
         let mut progress = true
         while progress {
@@ -2011,7 +2289,7 @@ fn compile_program(
             if rest_done[ri] {
               continue
             }
-            match rest_items[ri].1 {
+            match rest_items[ri] {
               NegAtom(na, _) =>
                 if plan_all_atom_vars_bound(na, bound) {
                   rest_done[ri] = true
@@ -2019,25 +2297,55 @@ fn compile_program(
                   progress = true
                 }
               Filter(fe) =>
-                if plan_expr_is_guaranteed_bool_noalloc(fe) &&
+                if !plan_has_earlier_fallible(rest_items, rest_done, ri) &&
+                  !expr_can_skip(fe) &&
+                  plan_expr_no_alloc_typed(fe) &&
                   plan_all_expr_vars_bound(fe, bound) {
-                  rest_done[ri] = true
-                  ops.push(Filter(compile_expr(fe, var_to_reg, vt)))
-                  progress = true
+                  let ce = compile_expr(fe, var_to_reg, vt)
+                  if compiled_expr_is_guaranteed_bool(
+                      ce, var_types, const_list, var_count,
+                    ) {
+                    rest_done[ri] = true
+                    ops.push(Filter(ce))
+                    progress = true
+                  }
                 }
-              LetBind(target~, expr~, ..) =>
-                if bound.contains(target) &&
-                  plan_expr_is_infallible_noalloc(expr) &&
+              LetBind(target~, expr~, ..) => {
+                let is_bound = bound.contains(target)
+                if (
+                    is_bound ||
+                    plan_var_used_in_pending_pos(pos_atoms, pos_done, target)
+                  ) &&
+                  !plan_has_earlier_fallible(rest_items, rest_done, ri) &&
+                  !expr_can_skip(expr) &&
+                  plan_expr_no_alloc_typed(expr) &&
                   plan_all_expr_vars_bound(expr, bound) {
-                  rest_done[ri] = true
-                  ops.push(
-                    CheckLetEq(
-                      dst_reg=var_to_reg[target],
-                      expr=compile_expr(expr, var_to_reg, vt),
-                    ),
-                  )
-                  progress = true
+                  let ce = compile_expr(expr, var_to_reg, vt)
+                  if !compiled_expr_can_error(
+                      ce, var_types, const_list, var_count,
+                    ) {
+                    rest_done[ri] = true
+                    if is_bound {
+                      ops.push(CheckLetEq(dst_reg=var_to_reg[target], expr=ce))
+                    } else {
+                      bound[target] = 1
+                      let let_op = PlanOp::EvalLet(
+                        dst_reg=var_to_reg[target],
+                        expr=ce,
+                      )
+                      ops.push(let_op)
+                      advance_proven_types(
+                        let_op,
+                        checked.schemas,
+                        var_types,
+                        const_list,
+                        var_count,
+                      )
+                    }
+                    progress = true
+                  }
                 }
+              }
               _ => ()
             }
           }
@@ -2056,20 +2364,26 @@ fn compile_program(
           }
         })
         for i = 0; i < n_pos; i = i + 1 {
-          atom_checks_arr.push((pos_schemas[i].id, roles[i]))
+          atom_checks_arr.push(pos_schemas[i].id)
+          atom_checks_arr.push(roles[i].to_tag())
         }
         // Step 1: Driving atom `br` ALWAYS goes first
-        let pos_done = Array::make(n_pos, false)
         pos_done[br] = true
-        ops.push(
-          compile_pos_atom_op(
-            pos_atoms[br],
-            pos_schemas[br],
-            br,
-            Delta,
-            bound,
-            false,
-          ),
+        let drive_op = compile_pos_atom_op(
+          pos_atoms[br],
+          pos_schemas[br],
+          br,
+          Delta,
+          bound,
+          false,
+        )
+        ops.push(drive_op)
+        advance_proven_types(
+          drive_op,
+          checked.schemas,
+          var_types,
+          const_list,
+          var_count,
         )
         drain_safe_pushdowns()
 
@@ -2253,10 +2567,18 @@ fn compile_program(
                   intra_inner: intra_b2,
                   binds_inner: binds_b2,
                 }
-                ops.push(ProbeIntersectMin(side_a~, side_b~))
+                let isect_op = PlanOp::ProbeIntersectMin(side_a~, side_b~)
+                ops.push(isect_op)
                 pos_done[a] = true
                 pos_done[b] = true
                 rem_pos -= 2
+                advance_proven_types(
+                  isect_op,
+                  checked.schemas,
+                  var_types,
+                  const_list,
+                  var_count,
+                )
                 drain_safe_pushdowns()
               }
               _ =>
@@ -2267,15 +2589,21 @@ fn compile_program(
           } else {
             pos_done[best_i] = true
             rem_pos -= 1
-            ops.push(
-              compile_pos_atom_op(
-                pos_atoms[best_i],
-                pos_schemas[best_i],
-                best_i,
-                roles[best_i],
-                bound,
-                false,
-              ),
+            let step_op = compile_pos_atom_op(
+              pos_atoms[best_i],
+              pos_schemas[best_i],
+              best_i,
+              roles[best_i],
+              bound,
+              false,
+            )
+            ops.push(step_op)
+            advance_proven_types(
+              step_op,
+              checked.schemas,
+              var_types,
+              const_list,
+              var_count,
             )
             drain_safe_pushdowns()
           }
@@ -2294,8 +2622,8 @@ fn compile_program(
         // Tier 0: first ready infallible item
         for ri = 0; ri < rest_items.length(); ri = ri + 1 {
           if !rest_done[ri] &&
-            !plan_item_can_error(rest_items[ri].1) &&
-            plan_item_is_ready(rest_items[ri].1, bound, pending_bind_targets) {
+            !plan_item_can_error(rest_items[ri]) &&
+            plan_item_is_ready(rest_items[ri], bound, pending_bind_targets) {
             picked = ri
             break
           }
@@ -2304,7 +2632,7 @@ fn compile_program(
         if picked < 0 {
           for ri = 0; ri < rest_items.length(); ri = ri + 1 {
             if !rest_done[ri] &&
-              plan_item_is_ready(rest_items[ri].1, bound, pending_bind_targets) {
+              plan_item_is_ready(rest_items[ri], bound, pending_bind_targets) {
               picked = ri
               break
             }
@@ -2317,7 +2645,8 @@ fn compile_program(
         }
         rest_done[picked] = true
         remaining -= 1
-        let (b_idx, item) = rest_items[picked]
+        let b_idx = rest_bidx[picked]
+        let item = rest_items[picked]
         match item {
           NegAtom(na, _) => ops.push(compile_neg_op(na))
           Filter(fe) => ops.push(Filter(compile_expr(fe, var_to_reg, vt)))
@@ -2384,18 +2713,14 @@ fn compile_program(
       for oi = 0; oi < final_ops.length(); oi = oi + 1 {
         ops_fixed.unsafe_set(oi, final_ops[oi])
       }
-      let checks_fixed = FixedArray::make(atom_checks_arr.length(), (0, Total))
-      for ci = 0; ci < atom_checks_arr.length(); ci = ci + 1 {
-        checks_fixed.unsafe_set(ci, atom_checks_arr[ci])
-      }
       let drive_in_stratum = if n_pos > 0 {
         checked.rel_stratum[pos_schemas[br].id] == rule_stratum
       } else {
         false
       }
-      branches.push({
+      branches.unsafe_set(br, {
         drive_in_stratum,
-        atom_checks: checks_fixed,
+        atom_checks: array_to_fixed_i32(atom_checks_arr),
         dedup_slot_widths: array_to_fixed_i32(dedup_widths),
         ops: ops_fixed,
       })
@@ -2405,11 +2730,7 @@ fn compile_program(
     for ci = 0; ci < const_list.length(); ci = ci + 1 {
       const_vals.unsafe_set(ci, const_list[ci])
     }
-    let branches_fixed = FixedArray::make(branches.length(), branches[0])
-    for bi = 0; bi < branches.length(); bi = bi + 1 {
-      branches_fixed.unsafe_set(bi, branches[bi])
-    }
-    compiled_rules.push({
+    compiled_rules.unsafe_set(r_idx, {
       rule_id: r_idx,
       rule_name,
       head_rel_id: head_id,
@@ -2420,7 +2741,7 @@ fn compile_program(
       agg_specs,
       var_count,
       const_vals,
-      branches: branches_fixed,
+      branches,
       head_key_types,
       head_lat_kind,
     })

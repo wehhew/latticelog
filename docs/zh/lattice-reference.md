@@ -98,6 +98,15 @@ assert_eq(@lattice.check_widening_laws(samples), None)
 
 ---
 
+## 形式化 SMT 证明（`moon prove`）
+
+除了上述运行期公理检验器，`datalog/lattice/laws.mbtp` 还通过 `moon -C datalog prove lattice` 直接对 `#proof_pure` 实现证明了 **41 条代数引理**（Linux CI `z3 4.13.3` 下实测 `47 goals proved`；Why3 子目标拆分数量会随 Z3 版本略有差异），并作为 `dev`/`main` 的强制阻断（blocking）Linux CI 门禁运行：
+
+- **Z3 SMT 形式化证明**：`MinInt`、`MaxInt`、`BoolOr`、`BoolAnd` 与 `Flat[Int64]`（覆盖幂等律、交换律、结合律、`Bottom` 单位元、有界格 `Top` 吸收律、`leq`/`join` 一致性、`join` 上界以及 `Flat[Int64]` 偏序公理与 `join` 单调性）。
+- **性质测试与差分测试**：`MinFloat`、`MaxFloat`、`ValSet[T]` 与 `Interval`（`join`、`meet`、外扩饱和算术、加宽、阈值加宽与窄化）通过 `test/lattice_test.mbt` 与 `scripts/lattice_diff.py` 全面验证。`Interval` 的 SMT 形式化引理受上游 MoonBit `moonc-prove` 对带标签枚举构造器 `Range(lo~, hi~)` 的限制（`#proof_pure` 函数体内触发 `Error [4207]`、`.mbtp` 模式匹配触发 `Error [3002]`），留待上游修复后在 `#106` 中补齐。
+
+---
+
 ## 延伸阅读
 
 - [`wehhew/latticelog` 包使用总览与速查手册](datalog-reference.md)
