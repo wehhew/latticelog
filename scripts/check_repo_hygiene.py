@@ -56,6 +56,7 @@ _FORBIDDEN_GLOBS: tuple[str, ...] = (
     "bindings/js/dist/*",
     "bindings/js/node_modules/*",
     "bindings/wasm-universal/dist/*",
+    "tools/cli/dist/*",
     "node_modules/*",
     "*/node_modules/*",
     "*.tgz",

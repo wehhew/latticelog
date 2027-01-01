@@ -1,0 +1,38 @@
+{
+  "name": "@latticelog/cli",
+  "version": "0.2.2",
+  "description": "Standalone native CLI and persistent JSONL daemon for wehhew/latticelog",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "latticelog": "./bin/latticelog.mjs"
+  },
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wehhew/latticelog.git",
+    "directory": "tools/cli"
+  },
+  "keywords": [
+    "datalog",
+    "lattice",
+    "latticelog",
+    "cli",
+    "sarif",
+    "codegen",
+    "moonbit"
+  ],
+  "optionalDependencies": {
+    "@latticelog/cli-linux-x64": "0.2.2",
+    "@latticelog/cli-linux-arm64": "0.2.2",
+    "@latticelog/cli-darwin-arm64": "0.2.2",
+    "@latticelog/cli-win32-x64": "0.2.2"
+  }
+}

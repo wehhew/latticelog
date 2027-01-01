@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "wehhew/latticelog_codegen"
 
 import {
@@ -7,6 +7,8 @@ import {
 
 // Values
 pub fn generate_moonbit_bindings(StringView, custom_lattices? : ArrayView[String], custom_fns? : ArrayView[(String, Int32, Bool)]) -> String raise @latticelog.DatalogError
+
+pub fn generate_typescript_bindings(StringView, custom_lattices? : ArrayView[String], custom_fns? : ArrayView[(String, Int32, Bool)], core_import? : String) -> String raise @latticelog.DatalogError
 
 // Errors
 

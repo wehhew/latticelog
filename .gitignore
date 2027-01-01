@@ -37,6 +37,7 @@ examples/k8s_yaml_audit/web/dist/
 bindings/js/dist/
 bindings/js/node_modules/
 bindings/wasm-universal/dist/
+tools/cli/dist/
 node_modules/
 *.tgz
 *.tsbuildinfo
