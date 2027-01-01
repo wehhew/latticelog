@@ -120,24 +120,36 @@ jobs:
       - name: Verify checksum and attach assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
           IS_PRERELEASE: ${{ needs.validate-version.outputs.is_prerelease }}
         run: |
           (cd release-assets && sha256sum -c latticelog-universal.wasm.sha256)
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+          set +e
+          VIEW_OUT=$(gh release view "$TAG_NAME" --repo "$GH_REPO" 2>&1)
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
             gh release upload "$TAG_NAME" \
+              --repo "$GH_REPO" \
               release-assets/latticelog-universal.wasm \
               release-assets/latticelog-universal.wasm.sha256 \
               --clobber
-          else
+          elif printf '%s\n' "$VIEW_OUT" | grep -qi 'release not found'; then
             PRERELEASE_FLAG=""
             if [ "$IS_PRERELEASE" = "true" ]; then
               PRERELEASE_FLAG="--prerelease"
             fi
             gh release create "$TAG_NAME" \
+              --repo "$GH_REPO" \
               release-assets/latticelog-universal.wasm \
               release-assets/latticelog-universal.wasm.sha256 \
               --title "$TAG_NAME" \
               --generate-notes \
+              --draft \
               $PRERELEASE_FLAG
+          else
+            echo "Unexpected error querying release for $TAG_NAME (exit $VIEW_RC):" >&2
+            printf '%s\n' "$VIEW_OUT" >&2
+            exit 1
           fi

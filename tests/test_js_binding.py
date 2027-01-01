@@ -251,10 +251,22 @@ class JsBindingContractTests(unittest.TestCase):
         self.assertIn("node scripts/build_wasm_universal.mjs --test", build_run)
         self.assertIn("latticelog-universal.wasm.sha256", build_run)
 
-        pub_run = "\n".join(str(s.get("run", "")) for s in jobs["publish-release"]["steps"])
+        pub_steps = jobs["publish-release"]["steps"]
+        pub_run = "\n".join(str(s.get("run", "")) for s in pub_steps)
+        pub_envs = {
+            k: v
+            for s in pub_steps
+            for k, v in (s.get("env") or {}).items()
+        }
+        self.assertEqual(
+            pub_envs.get("GH_REPO"),
+            "${{ github.repository }}",
+            "publish-release must set GH_REPO because it runs without actions/checkout",
+        )
         self.assertIn("latticelog-universal.wasm", pub_run)
         self.assertIn("latticelog-universal.wasm.sha256", pub_run)
         self.assertIn("gh release", pub_run)
+        self.assertIn('--repo "$GH_REPO"', pub_run)
 
 
 if __name__ == "__main__":
