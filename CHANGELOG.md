@@ -7,7 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/) within the `0
 
 ## [0.3.0] - 2027-01-01
 
-> **100% API Backward-Compatible Minor Release** — **0 breaking `.mbti` removals** (`+32` strictly additive public signatures on `wehhew/latticelog`, `0`-line `.mbti` diff on `wehhew/latticelog/lattice`), while delivering major kernel performance, security/scale hardening, formal Z3 verification, universal zero-import linear Wasm, SARIF 2.1.0, standalone CLI, and an in-process LSP + VS Code extension.
+> **100% API Backward-Compatible Minor Release** — **0 removed public symbols** relative to `v0.2.2` (`479260e`):
+> - **`wehhew/latticelog` (`datalog/pkg.generated.mbti`)**: **`+19` additive `pub fn`s** (`96` → `115`: `validate_program_diagnostics`, `DatalogError::resource_limit_i64`, `DiagnosticReport::equal`, `RelDeclSpan::equal`, `Engine::{add_facts, compact_values, contains_key, count_rows, needs_run, query_key, query_key_row}`, `EngineConfig::{max_join_steps, with_max_join_steps}`, `RowView::{col_name, col_names, get_custom, get_interval, get_set}`, `RunStats::join_steps`) plus **`2` new `pub(all)` structs** (`DiagnosticReport`, `RelDeclSpan`); net `+21` lines (`286` → `307`, including MoonBit 1.0 `rc3` opaque-struct `.mbti` notation `pub struct X { // private fields }` → `type X`).
+> - **`wehhew/latticelog/lattice` (`datalog/lattice/pkg.generated.mbti`)**: **0 public functions or types added or removed** (relative to `v0.2.2`, only the MoonBit 1.0 `rc3` abstract-type `.mbti` notation update `pub struct ValSet[T] { // private fields }` → `type ValSet[T]` from `#67` / `2b459e5`, with the public method set unchanged).
+> - Delivers major kernel performance, security/scale hardening, formal Z3 verification, universal zero-import linear Wasm, SARIF 2.1.0, standalone CLI, and an in-process LSP + VS Code extension.
 
 ### Kernel Performance, Safety, Diagnostics & Formal Proofs (`datalog/`)
 

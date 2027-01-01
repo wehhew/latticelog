@@ -279,9 +279,9 @@ let typed : Array[AuditRowJson] = eng.query_typed(
 | **B7-narrow** | 50 变量带守卫 `Interval` 分析（`narrow_iterations=4`） | **244.08 µs** | **623.06 µs** | **959.87 µs** | **910.25 µs** |
 | **B7-thresh** | 50 变量带守卫 `Interval`（`widen_thresholds` + `narrow_iterations=4`） | **304.27 µs** | **791.04 µs** | **1.24 ms** | **1.20 ms** |
 
-**Release Wasm 产物体积**（实测于 **`v0.2.2`**，复现命令 `python3 scripts/measure_wasm_size.py`，**`moonc v1.0.0-rc3`**、Linux `zlib 1.3.1`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
-- `wasm-gc --release --strip`：**473.5 KB raw / 181.8 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**467.2 KB raw / 178.2 KB gz9**
-- `wasm --release --strip`：**482.6 KB raw / 199.4 KB gz9**（gz9 较 `moonc v1.0.0-rc2` 的 `555.4 KB / 247.5 KB` 下降 **`-19.4%`**）；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**474.0 KB raw / 195.9 KB gz9**
+**Release Wasm 产物体积**（实测于 **`v0.3.0`**，复现命令 `python3 scripts/measure_wasm_size.py`，**`moonc v1.0.0-rc3+59b6157b9`**、Linux `zlib 1.3.1`，十进制 `1 KB = 1,000 B`，完整调用全量公开 API 的裸引擎探针，零 `BigInt`/`quickcheck` 依赖泄漏；raw `.wasm` 字节跨 OS 完全一致，`gzip` level 9 字节随宿主 `zlib` 实现略有差异）：
+- `wasm-gc --release --strip`：**474.8 KB raw / 182.4 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**465.2 KB raw / 178.8 KB gz9**
+- `wasm --release --strip`：**491.1 KB raw / 202.7 KB gz9**；不含 `Int64::from_json` 路径（`no_i64_fromjson`）：**482.5 KB raw / 199.6 KB gz9**
 
 本地复现命令：
 
@@ -307,7 +307,7 @@ python3 scripts/measure_wasm_size.py
 | **溯源与数据桥接** | 平坦 JSON Why-Provenance DAG（6 类节点含 `Narrowed` + 标记-压缩回收）、零 JSON `RowView`/`FromRow`、无损 RFC 8259 JSON 桥接（`ShredSpec` + `Coalesce`、`load_json_doc`） | 无 | 无 |
 | **目标端与依赖** | 四端确定性（`wasm-gc` / `wasm` / `js` / `native`，Linux + Windows 四端 CI），零第三方依赖，64 位 Soufflé + 纯 Python Lattice 预言机双异构差分 CI | 偏向 `wasm`，依赖 `moonbitlang/x` | `wasm-gc` |
 
-> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.2.x` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层有意选择了“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除已规划在 `v0.3.0` 中实现。
+> **适用边界说明**：针对“纯正 Datalog 场景下删除单条原始事实”的细分需求，`icyaaaww/moondelta` 实现了专用的 DRed（删除并重推）算法。`latticelog` `v0.3.x` 为了在格加宽/窄化、分层否定与聚合规则并存时严守语义绝对一致，在 `retract` 与可加宽递归层继续采用“受影响分层传递闭包重算”；支持格语义的 DRed 增量删除**未包含在 `v0.3.0` 中**，已延期至 `v1.1+` 并按真实负载火焰图按需启动。
 
 ---
 

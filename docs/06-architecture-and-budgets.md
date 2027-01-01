@@ -18,7 +18,7 @@ flowchart TD
   E --> I["ProofArena (Append-Only Int32 DAG + Mark-and-Compact GC)"]
 ```
 
-- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.2.2`, `python3 scripts/measure_wasm_size.py`, `moonc v1.0.0-rc3`, decimal `1 KB = 1,000 B`, Linux `zlib 1.3.1` — `wasm-gc --release --strip`: **473.5 KB raw / 181.8 KB gz9**; `wasm --release --strip`: **482.6 KB raw / 199.4 KB gz9**, down `-19.4%` gz9 from `rc2`).
+- **Zero third-party dependencies**: pure MoonBit 1.0 (`moonbitlang/core` only), with zero `BigInt` or test/quickcheck code pulled into release builds (`v0.3.0`, `python3 scripts/measure_wasm_size.py`, `moonc v1.0.0-rc3+59b6157b9`, decimal `1 KB = 1,000 B`, Linux `zlib 1.3.1` — `wasm-gc --release --strip`: **474.8 KB raw / 182.4 KB gz9**; `wasm --release --strip`: **491.1 KB raw / 202.7 KB gz9**).
 - **Zero reference-counting memory cycles (zero Perceus RC cycles)**: every internal graph (`ValTable`, `Table`, `FlatHashIndex`, `ProofArena`) connects records using plain integer array indices (`UInt32` / `Int32`), never cyclic heap object pointers — so reference-counted targets (`wasm` / `native`) never leak memory.
 
 ---
