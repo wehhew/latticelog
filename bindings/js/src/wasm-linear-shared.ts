@@ -10,12 +10,14 @@ import {
   DatalogError,
   Engine,
   createEngineWithBridge,
+  validateProgramDiagnosticsWithBridge,
   validateProgramWithBridge,
   validateProgramWithOptionsBridge,
   versionWithBridge,
 } from "./engine.js";
 import { makeBridgeValidationError } from "./errors.js";
 import type {
+  DiagnosticReport,
   EngineConfig,
   PlanSummary,
   ValidateProgramOptions,
@@ -65,6 +67,10 @@ export interface WasmLinearRuntime {
     src: string,
     options?: ValidateProgramOptions,
   ): PlanSummary;
+  validateProgramDiagnostics(
+    src: string,
+    options?: ValidateProgramOptions,
+  ): DiagnosticReport;
   createEngine(config?: EngineConfig): Engine;
 }
 
@@ -133,6 +139,7 @@ const OP_ENGINE_RESET = 18;
 const OP_ENGINE_STATS = 19;
 const OP_ENGINE_EXPLAIN_PLAN = 20;
 const OP_ENGINE_IS_ABORTED = 21;
+const OP_VALIDATE_PROGRAM_DIAGNOSTICS = 22;
 
 const INT32_MAX = 2_147_483_647;
 
@@ -503,6 +510,11 @@ function wrapWasmLinearExports(
         strArg(src, "src"),
         strArg(optionsJson, "options"),
       ]),
+    validateProgramDiagnostics: (src, optionsJson) =>
+      execOp(OP_VALIDATE_PROGRAM_DIAGNOSTICS, 0, [
+        strArg(src, "src"),
+        strArg(optionsJson, "options"),
+      ]),
     engineNew: (configJson) =>
       execOp(OP_ENGINE_NEW, 0, [strArg(configJson, "config")]),
     engineDispose: (handle) => {
@@ -586,6 +598,10 @@ function wrapWasmLinearExports(
     validateProgram: (src: string) => validateProgramWithBridge(adapter, src),
     validateProgramWith: (src: string, options?: ValidateProgramOptions) =>
       validateProgramWithOptionsBridge(adapter, src, options),
+    validateProgramDiagnostics: (
+      src: string,
+      options?: ValidateProgramOptions,
+    ) => validateProgramDiagnosticsWithBridge(adapter, src, options),
     createEngine: (config?: EngineConfig) =>
       createEngineWithBridge(adapter, config),
   };

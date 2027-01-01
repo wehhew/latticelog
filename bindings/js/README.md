@@ -3,7 +3,7 @@
 Zero-runtime-dependency **Lattice Datalog** engine for Node.js, Bun, Deno, Cloudflare Workers, and browsers — package `0.2.4` (`VERSION`) compiled from pure MoonBit 1.0 kernel `wehhew/latticelog@0.2.2` (`version()`).
 
 - **Monotone fixed-point evaluation** over 9 built-in lattices (`Min<Int>`, `Max<Int>`, `Min<Float>`, `Max<Float>`, `BoolOr`, `BoolAnd`, `SetUnion`, `Flat<T>`, `Interval` with threshold widening & bounded narrowing), stratified `not`, and 6 aggregates.
-- **Static `E006` loop-safety checking** at program load time (`validateProgram` / `validateProgramWith` / `engine.loadProgram`).
+- **Static `E006` loop-safety & multi-diagnostic checking** at program load time (`validateProgram` / `validateProgramWith` / `validateProgramDiagnostics` / `engine.loadProgram`).
 - **Why-Provenance DAGs** (`engine.explain()`) with all 6 proof node kinds (`EdbFact`, `RuleDerivation`, `LatticeJoin`, `Widened`, `Narrowed`, `NegatedAbsence`) plus zero-dep tree/summary helpers (`@latticelog/core/proof`).
 - **Isolated counterfactual What-If** via `engine.withFork(...)` / `engine.withForkAsync(...)` / `engine.fork()`.
 - **Synchronous zero-setup JS ESM default** (`@latticelog/core`, including Node `>= 20.19` sync `require()` with zero top-level `await`) + **tree-shakable optional Wasm-GC acceleration** (`@latticelog/core/wasm`).
@@ -16,13 +16,13 @@ Measured on `@latticelog/core@0.2.4` / `wehhew/latticelog@0.2.2` (`moonc v1.0.0-
 
 | Entrypoint | Purpose | Measured Output Size | Tree-Shakes `bridge-js.js`? |
 | :--- | :--- | :--- | :---: |
-| `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `601,906 B` (`587.8 KiB`) raw / **`154.9 KiB` gz9** | Uses JS bridge |
-| `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `472,979 B` (`461.9 KiB`) raw / **`184.4 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
-| `@latticelog/core/wasm-linear` | Universal zero-import linear Wasm 1.0 MVP runtime (`supportsWasmLinearRuntime`, `loadWasmLinearRuntime`, `createWasmLinearEngine`) for Node 20/22/24, Cloudflare Workers, Safari, Bun, Deno | `dist/latticelog_universal.wasm` `543.6 KB` raw / **`220.9 KB` gz9** (`imports: []`) | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
+| `@latticelog/core` | Default synchronous JS ESM engine (`Engine`, `validateProgram`, `validateProgramDiagnostics`, value helpers, `ShredSpec` builders) | `dist/bridge-js.js` `~619 KB` raw / **`~158 KiB` gz9** | Uses JS bridge |
+| `@latticelog/core/wasm` | Optional Wasm-GC runtime (`supportsWasmRuntime`, `loadWasmRuntime`, `createWasmEngine`, shared `Engine` class) | `dist/latticelog_core.wasm` `~473–485 KB` raw / **`~184–188 KiB` gz9** + `~15–19.5 KB` JS wrapper | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
+| `@latticelog/core/wasm-linear` | Universal zero-import linear Wasm 1.0 MVP runtime (`supportsWasmLinearRuntime`, `loadWasmLinearRuntime`, `createWasmLinearEngine`) for Node 20/22/24, Cloudflare Workers, Safari, Bun, Deno | `dist/latticelog_universal.wasm` `<= 235 KB` gz9 (`imports: []`, 23 opcodes) | **Yes** (`0 B` of `bridge-js.js` in esbuild, Vite, Webpack 5) |
 | `@latticelog/core/proof` | Pure JS Proof DAG traversal, leaf extraction, and tree/summary formatters | `~2.7–3.6 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
 | `@latticelog/core/sarif` | Zero-dep OASIS SARIF 2.1.0 exporter mapping bounded `ProofDag`s to multi-location `codeFlows` (strict §3.38.8 `kinds`, SHA-256 `partialFingerprints`, opt-in raw `proofDag`) | `~14.6–20.9 KB` bundled | **Yes** (`0 B` of `bridge-js.js`) |
-| `@latticelog/core/latticelog.wasm` | Raw Wasm-GC `.wasm` asset export for custom bundlers or explicit byte loading (`ArrayBuffer` / `Response` / `URL`; see Workers caveat below) | `472,979 B` (`461.9 KiB`) | Asset only |
-| `@latticelog/core/latticelog-universal.wasm` | Zero-import (`imports: []`) linear Wasm 1.0 asset export (`ll_abi_version` / `ll_alloc` / `ll_free` / `ll_exec`) for Cloudflare Workers, Safari, Python (`wasmtime`), Go (`wazero`), and Rust | `543.6 KB` raw / `220.9 KB` gz9 | Asset only |
+| `@latticelog/core/latticelog.wasm` | Raw Wasm-GC `.wasm` asset export for custom bundlers or explicit byte loading (`ArrayBuffer` / `Response` / `URL`; see Workers caveat below) | `~473–485 KB` raw | Asset only |
+| `@latticelog/core/latticelog-universal.wasm` | Zero-import (`imports: []`) linear Wasm 1.0 asset export (`ll_abi_version` / `ll_alloc` / `ll_free` / `ll_exec`) for Cloudflare Workers, Safari, Python (`wasmtime`), Go (`wazero`), and Rust | `<= 235 KB` gz9 | Asset only |
 
 ---
 

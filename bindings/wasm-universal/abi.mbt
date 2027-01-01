@@ -93,6 +93,9 @@ const OP_ENGINE_EXPLAIN_PLAN : Int = 20
 const OP_ENGINE_IS_ABORTED : Int = 21
 
 ///|
+const OP_VALIDATE_PROGRAM_DIAGNOSTICS : Int = 22
+
+///|
 #borrow(b)
 extern "wasm" fn arr_data_ptr(b : FixedArray[Byte]) -> Int =
   #|(func (param $arr i32) (result i32)
@@ -600,6 +603,12 @@ fn dispatch_op(
       reader.expect_eof()
       op_engine_is_aborted(handle)
     }
+    OP_VALIDATE_PROGRAM_DIAGNOSTICS => {
+      let src = reader.read_str()
+      let options_json = reader.read_str()
+      reader.expect_eof()
+      op_validate_program_diagnostics(src, options_json)
+    }
     _ =>
       raise @latticelog.DatalogError::make(
         DecodeError,
@@ -609,7 +618,7 @@ fn dispatch_op(
 }
 
 ///|
-/// Dispatches one of the 22 universal linear Wasm bridge operations.
+/// Dispatches one of the 23 universal linear Wasm bridge operations.
 ///
 /// Reads `len` bytes from the pinned input buffer at `ptr` (or accepts
 /// `ptr == 0 && len == 0` for 0-argument operations), executes the operation,

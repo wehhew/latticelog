@@ -48,7 +48,7 @@ test("universal linear Wasm module has zero host imports and fits <= 235 KB gz9 
   }
 });
 
-test("wasm-linear passes 100% byte-exact parity against JS ESM (and Wasm-GC when supported) across all 22 operations", async () => {
+test("wasm-linear passes 100% byte-exact parity against JS ESM (and Wasm-GC when supported) across all 23 operations", async () => {
   assert.equal(wasmLinear.supportsWasmLinearRuntime(), true);
   const linRt = await wasmLinear.loadWasmLinearRuntime();
   assert.equal(linRt.backend, "wasm-linear");
@@ -68,6 +68,15 @@ test("wasm-linear passes 100% byte-exact parity against JS ESM (and Wasm-GC when
   `;
 
   assert.deepEqual(linRt.validateProgram(dsl), core.validateProgram(dsl));
+  assert.deepEqual(
+    linRt.validateProgramDiagnostics(dsl),
+    core.validateProgramDiagnostics(dsl),
+  );
+  const badDiagDsl = `rel A(x: Str). rel B(x: Int). B(x) :- A(x). C(x) :- A(x).`;
+  assert.deepEqual(
+    linRt.validateProgramDiagnostics(badDiagDsl),
+    core.validateProgramDiagnostics(badDiagDsl),
+  );
   const customDsl = `
     lat Cust(k: Str; v: MyLat).
     rel Out(k: Str, y: Any).
@@ -80,6 +89,10 @@ test("wasm-linear passes 100% byte-exact parity against JS ESM (and Wasm-GC when
   assert.deepEqual(
     linRt.validateProgramWith(customDsl, valOpts),
     core.validateProgramWith(customDsl, valOpts),
+  );
+  assert.deepEqual(
+    linRt.validateProgramDiagnostics(customDsl, valOpts),
+    core.validateProgramDiagnostics(customDsl, valOpts),
   );
 
   function runFullMatrix(eng) {

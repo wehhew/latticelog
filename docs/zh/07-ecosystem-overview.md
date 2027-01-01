@@ -11,9 +11,9 @@ flowchart TB
   K["datalog/ (wehhew/latticelog@0.2.2) — 零依赖 MoonBit 1.0 核心内核 (wasm-gc | wasm | js | native)"]
 
   S1["壳 1：playground/ — 浏览器离线 SBOM 审计与演练场 (Wasm-GC + JS ESM 回退 + SVG 溯源图)"]
-  S2["壳 2：bindings/js/ (@latticelog/core) — 21 导出薄句柄桥接 + 同步 JS ESM + /wasm & /proof + 4 套模板"]
+  S2["壳 2：bindings/js/ (@latticelog/core) — 23 导出薄句柄桥接 + 同步 JS ESM + /wasm、/wasm-linear、/proof、/sarif + 4 套模板"]
   S3["壳 3：wehhew/latticelog-mcp（独立仓）— Stdio MCP 服务 + SEP-1865 面板 + 快照护栏 & audit_diff"]
-  T["仓内工具 tools/* — cli | ci_audit | souffle_diff | analysis_kit | codegen"]
+  T["仓内工具 tools/* 与 editors/vscode — cli | lsp | ci_audit | souffle_diff | analysis_kit | codegen"]
 
   K --> S1
   K --> S2
@@ -50,12 +50,13 @@ flowchart TB
 
 ### `@latticelog/core`（`bindings/js/`）内部机制
 
-1. **21 导出薄句柄桥接（`bindings/js/bridge/`）**：用从 `1` 开始单调递增的 `Int32` 句柄表管理活跃 `@latticelog.Engine`（避免 Wasm 中 `ToInt32(undefined) == 0` 误命中，句柄触顶时返回 `E017`）。
+1. **23 导出薄句柄桥接（`bindings/js/bridge/`）**：用从 `1` 开始单调递增的 `Int32` 句柄表管理活跃 `@latticelog.Engine`（避免 Wasm 中 `ToInt32(undefined) == 0` 误命中，句柄触顶时返回 `E017`），并提供 `validateProgramDiagnostics` 一次性返回多诊断、可选 `plan` 与 `decl_spans`。
 2. **严格数值与 JSON 无损往返**：`addFacts` 先按表结构整批校验并归一化，再单次原子调用 `load_json_rows`。整数列遇到不安全浮点（`9007199254740992.0`）或浮点列遇到超界 `BigInt` 会直接报 `E014`；`Int` 列传入 `float(42)` 报 `E004`；查询结果通过按列 `colEncodings` 无损还原 `BigInt` / `Float` / `Set` / `Interval`，孤立 UTF-16 代理统一替换为 `U+FFFD`。
 3. **可 Tree-Shake 的拆分打包**：`scripts/build_npm_core.mjs` 使用单遍 `esbuild --splitting` 产出 `index`、`proof`、`sarif`、`wasm-node`、`wasm-browser`、`wasm-linear-node`、`wasm-linear-browser` 七入口，并设 `"sideEffects": ["./dist/index.js"]`。业务方仅写 `import { Engine } from "@latticelog/core"` 时，esbuild / Vite / Webpack 5 均能保留默认桥接注册；而引入 `@latticelog/core/wasm`、`@latticelog/core/wasm-linear`、`@latticelog/core/proof` 或 `@latticelog/core/sarif` 的打包产物含 **0 字节** `bridge-js.js`。加载 Wasm-GC `.wasm` 前，`assertWasmRuntimeSupported()` 先运行 50 字节零网络探针，在 Node 22 或 Safari 等不支持环境上直接以 `E_WASM_UNSUPPORTED` 拒绝，绝不白下载 `.wasm`。
-4. **通用零导入线性 Wasm（`bindings/wasm-universal/` 与 `@latticelog/core/wasm-linear`）**：以 `--target wasm --release --strip` 编译出 **`imports: []`**（零宿主导入）的标准 WebAssembly 1.0 二进制，通过 Perceus RC 安全的固定缓冲槽（`Pinned FixedArray[Byte] / Bytes`）导出 `memory`、`ll_abi_version`、`ll_alloc`、`ll_free`、`ll_exec` 及长度前缀 UTF-8 二进制帧（`<= 235 KB` gz9、1,000 轮循环 `0 B` 内存增长、与 JS ESM / Wasm-GC 22 个操作 100% 逐字节等价），并附带 [`wit/latticelog.wit`](https://github.com/wehhew/latticelog/blob/main/wit/latticelog.wit) 草案，一步打通 Node 20/22/24、Cloudflare Workers（`workerd`）、Safari、Bun、Deno 及非 JS Wasm 宿主。
+4. **通用零导入线性 Wasm（`bindings/wasm-universal/` 与 `@latticelog/core/wasm-linear`）**：以 `--target wasm --release --strip` 编译出 **`imports: []`**（零宿主导入）的标准 WebAssembly 1.0 二进制，通过 Perceus RC 安全的固定缓冲槽（`Pinned FixedArray[Byte] / Bytes`）导出 `memory`、`ll_abi_version`、`ll_alloc`、`ll_free`、`ll_exec` 及长度前缀 UTF-8 二进制帧（`<= 235 KB` gz9、1,000 轮循环 `0 B` 内存增长、与 JS ESM / Wasm-GC 23 个操作 100% 逐字节等价），并附带 [`wit/latticelog.wit`](https://github.com/wehhew/latticelog/blob/main/wit/latticelog.wit) 草案，一步打通 Node 20/22/24、Cloudflare Workers（`workerd`）、Safari、Bun、Deno 及非 JS Wasm 宿主。
 5. **OASIS SARIF 2.1.0 代码扫描集成（`@latticelog/core/sarif` 与 `ci_self_audit.py --sarif`）**：将 `explain()` Proof DAG 映射为有界多位置 `codeFlows`（严格遵守 OASIS SARIF 2.1.0 §3.38.8 标准 `threadFlowLocation.kinds` 词表、逐跳文件/行号解析器、确定性 SHA-256 `partialFingerprints`，原始 `proofDag` 默认 `includeRawProofDag: false` 按需开启）。已接入 `templates/01-github-action-sbom/cli.mjs`、`templates/04-ts-code-audit/cli.mjs` 以及带 `FnDef`/`FnCall`/`DocLink` 行号映射的 `scripts/ci_self_audit.py --sarif`，并在 CI 中以官方 OASIS `sarif-schema-2.1.0.json` 校验。
 6. **独立 `latticelog` CLI 与双语强类型代码生成（`tools/cli/` 与 `tools/codegen/`）**：零第三方依赖原生 CLI（提供 `check`、`eval --format json|table|sarif`、声明式 `test`、`explain --format json|mermaid|tree`、`gen --lang moonbit|ts --check` 以及支持 `fork()` 隔离的常驻 `serve-jsonl` stdio JSON-RPC 守护进程），通过 4 平台原生二进制（`linux-x64`、`linux-arm64`、`darwin-arm64`、`win32-x64`，避免带宿主异步导入的 WASI 产物）以及 `moonx` / 可选 `@latticelog/cli` 分发。`tools/codegen` 为 MoonBit 生成 `#derive(Eq, @debug.Debug)`、`retract_key_*` 与 `explain_*`，为 TypeScript 生成严格 ES2022 `ValSet`/`IntervalValue` 包装（全部 17 套 DSL 均在 CI 中实时通过 `moon check --deny-warn` 与 `tsc --noEmit --strict`）。
+7. **零依赖进程内 LSP 与 VS Code / Open VSX 扩展（`tools/lsp/` 与 `editors/vscode/`）**：直接由 `@latticelog/core` 的 `validateProgramDiagnostics()` 驱动，提供实时 `E001–E019` 诊断与精确 UTF-16 `Span.offset` 坐标转换（多字节 Emoji 0 偏移）、悬停 Schema/内置函数提示（编辑语法报错期间保留最后有效 `PlanSummary`）、51 个内置函数与格类型补全、注释/字符串感知跳转定义、严格按区间过滤的词法级快速修复（`quickfix`）以及规范的 JSON-RPC `-32601 MethodNotFound` 响应；由 `scripts/build_vscode_vsix.mjs --test` 零外部运行时依赖打包为确定性 `.vsix`。
 
 ### `04-ts-code-audit`（直接分析 `.ts`/`.js` AST）
 

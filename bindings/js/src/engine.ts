@@ -11,6 +11,8 @@ import {
   makeBridgeValidationError,
 } from "./errors.js";
 import type {
+  DiagnosticItem,
+  DiagnosticReport,
   EngineConfig,
   IntEncoding,
   KeyOptions,
@@ -19,6 +21,7 @@ import type {
   PlanSummary,
   ProofDag,
   QueryOptions,
+  RelDeclSpan,
   RunStats,
   ShredSpec,
   ValidateProgramOptions,
@@ -126,6 +129,32 @@ export function validateProgramWithOptionsBridge(
     bridge.validateProgramWith(assertStringArg(src, "src"), optionsJson),
   );
   return env.plan;
+}
+
+export function validateProgramDiagnosticsWithBridge(
+  bridge: BridgeAdapter,
+  src: string,
+  options?: ValidateProgramOptions,
+): DiagnosticReport {
+  const optionsJson =
+    options === undefined ? "" : serializeDatalogJson(options);
+  const env = parseEnvelope<{
+    plan?: PlanSummary;
+    diagnostics: ReadonlyArray<DiagnosticItem>;
+    decl_spans: ReadonlyArray<RelDeclSpan>;
+  }>(
+    bridge.validateProgramDiagnostics(assertStringArg(src, "src"), optionsJson),
+  );
+  return env.plan !== undefined
+    ? {
+        plan: env.plan,
+        diagnostics: env.diagnostics,
+        decl_spans: env.decl_spans,
+      }
+    : {
+        diagnostics: env.diagnostics,
+        decl_spans: env.decl_spans,
+      };
 }
 
 export function versionWithBridge(bridge: BridgeAdapter): string {

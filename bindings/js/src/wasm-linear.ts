@@ -50,6 +50,8 @@ export { shredExpr, shredRule, shredSpec, shredStep } from "./shred.js";
 export type {
   ColType,
   CustomFnSpec,
+  DiagnosticItem,
+  DiagnosticReport,
   EngineConfig,
   ErrorKind,
   ErrorKindName,
@@ -64,6 +66,7 @@ export type {
   ProofHead,
   ProofNode,
   QueryOptions,
+  RelDeclSpan,
   RelSchema,
   RunStats,
   ShredExpr,
