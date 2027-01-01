@@ -55,7 +55,16 @@
       "import": "./dist/wasm-browser.js",
       "default": "./dist/wasm-browser.js"
     },
-    "./latticelog.wasm": "./dist/latticelog_core.wasm"
+    "./wasm-linear": {
+      "types": "./dist/wasm-linear.d.ts",
+      "workerd": "./dist/wasm-linear-browser.js",
+      "browser": "./dist/wasm-linear-browser.js",
+      "node": "./dist/wasm-linear-node.js",
+      "import": "./dist/wasm-linear-browser.js",
+      "default": "./dist/wasm-linear-browser.js"
+    },
+    "./latticelog.wasm": "./dist/latticelog_core.wasm",
+    "./latticelog-universal.wasm": "./dist/latticelog_universal.wasm"
   },
   "files": [
     "dist/",

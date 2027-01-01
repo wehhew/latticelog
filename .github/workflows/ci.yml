@@ -364,6 +364,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Strict check & test standalone tools (analysis_kit and codegen)
         run: |
           moon -C tools/analysis_kit check --deny-warn
@@ -372,6 +377,9 @@ jobs:
           moon -C tools/codegen test --target wasm-gc
           python scripts/verify_codegen.py
           python -m unittest tests/test_verify_codegen.py -v
+
+      - name: Strict check, test, and verify zero-import universal linear Wasm (<= 235 KB gz9)
+        run: node scripts/build_wasm_universal.mjs --test --max-gz-kb 235
 
       - name: Strict check & test standalone K8s YAML audit example
         run: |

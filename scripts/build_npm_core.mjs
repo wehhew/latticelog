@@ -29,6 +29,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 const JS_DIR = path.join(REPO_ROOT, "bindings", "js");
 const BRIDGE_DIR = path.join(JS_DIR, "bridge");
+const UNIVERSAL_DIR = path.join(REPO_ROOT, "bindings", "wasm-universal");
 const DIST_DIR = path.join(JS_DIR, "dist");
 
 const isWin = process.platform === "win32";
@@ -105,6 +106,35 @@ function findBridgeArtifact(target, ext) {
   );
 }
 
+function findUniversalWasmArtifact() {
+  const candidates = [
+    path.join(
+      UNIVERSAL_DIR,
+      "_build",
+      "wasm",
+      "release",
+      "build",
+      "wehhew",
+      "latticelog_wasm_universal",
+      "latticelog_wasm_universal.wasm",
+    ),
+    path.join(
+      UNIVERSAL_DIR,
+      "_build",
+      "wasm",
+      "release",
+      "build",
+      "latticelog_wasm_universal.wasm",
+    ),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new Error(
+    `Missing universal linear Wasm artifact: checked ${candidates.join(", ")}`,
+  );
+}
+
 function gzip9Size(buf) {
   return zlib.gzipSync(buf, { level: 9 }).length;
 }
@@ -136,7 +166,7 @@ function verifySplittingIsolation() {
     const text = fs.readFileSync(path.join(DIST_DIR, name), "utf8");
     if (text.includes("bridge-js.js")) {
       throw new Error(
-        `Bundle isolation violated: dist/${name} references bridge-js.js (must be tree-shakable for Wasm/Proof consumers)`,
+        `Bundle isolation violated: dist/${name} references bridge-js.js (must be tree-shakable for Wasm/Proof/SARIF consumers)`,
       );
     }
   }
@@ -144,17 +174,16 @@ function verifySplittingIsolation() {
   if (!indexText.includes("./bridge-js.js")) {
     throw new Error("dist/index.js must import external ./bridge-js.js");
   }
-  const wasmBrowser = fs.readFileSync(
-    path.join(DIST_DIR, "wasm-browser.js"),
-    "utf8",
-  );
-  if (wasmBrowser.includes("node:")) {
-    throw new Error("dist/wasm-browser.js must not contain any node:* imports");
+  for (const browserEntry of ["wasm-browser.js", "wasm-linear-browser.js"]) {
+    const text = fs.readFileSync(path.join(DIST_DIR, browserEntry), "utf8");
+    if (text.includes("node:")) {
+      throw new Error(`dist/${browserEntry} must not contain any node:* imports`);
+    }
   }
 }
 
 function buildAll() {
-  console.log("=== 1. MoonBit bridge strict check & release build (js + wasm-gc) ===");
+  console.log("=== 1. MoonBit bridge & universal linear Wasm strict check & release build ===");
   const moonCmd = isWin ? "moon.exe" : "moon";
   runCmd(moonCmd, ["-C", BRIDGE_DIR, "check", "--target", "js", "--deny-warn"]);
   runCmd(moonCmd, [
@@ -163,6 +192,14 @@ function buildAll() {
     "check",
     "--target",
     "wasm-gc",
+    "--deny-warn",
+  ]);
+  runCmd(moonCmd, [
+    "-C",
+    UNIVERSAL_DIR,
+    "check",
+    "--target",
+    "wasm",
     "--deny-warn",
   ]);
   runCmd(moonCmd, ["-C", BRIDGE_DIR, "build", "--target", "js", "--release"]);
@@ -174,14 +211,28 @@ function buildAll() {
     "wasm-gc",
     "--release",
   ]);
+  runCmd(moonCmd, [
+    "-C",
+    UNIVERSAL_DIR,
+    "build",
+    "--target",
+    "wasm",
+    "--release",
+    "--strip",
+  ]);
 
   const rawJsPath = findBridgeArtifact("js", "js");
   const rawWasmPath = findBridgeArtifact("wasm-gc", "wasm");
+  const rawUniversalWasmPath = findUniversalWasmArtifact();
 
   fs.rmSync(DIST_DIR, { recursive: true, force: true });
   fs.mkdirSync(DIST_DIR, { recursive: true });
 
   fs.copyFileSync(rawWasmPath, path.join(DIST_DIR, "latticelog_core.wasm"));
+  fs.copyFileSync(
+    rawUniversalWasmPath,
+    path.join(DIST_DIR, "latticelog_universal.wasm"),
+  );
 
   console.log("\n=== 2. Minify MoonBit JS bridge -> dist/bridge-js.js ===");
   const esbuild = resolveBin("ESBUILD_BIN", "esbuild", `esbuild@${ESBUILD_VERSION}`);
@@ -194,7 +245,7 @@ function buildAll() {
     `--outfile=${path.join(DIST_DIR, "bridge-js.js")}`,
   ]);
 
-  console.log("\n=== 3. Single-pass esbuild --splitting for 5 entries ===");
+  console.log("\n=== 3. Single-pass esbuild --splitting for 7 entries ===");
   runCmd(
     esbuild.cmd,
     [
@@ -204,6 +255,8 @@ function buildAll() {
       "src/sarif.ts",
       "src/wasm-node.ts",
       "src/wasm-browser.ts",
+      "src/wasm-linear-node.ts",
+      "src/wasm-linear-browser.ts",
       "--bundle",
       "--splitting",
       "--format=esm",
@@ -221,7 +274,13 @@ function buildAll() {
   runCmd(tsc.cmd, [...tsc.prefixArgs, "-p", path.join(JS_DIR, "tsconfig.json")]);
 
   // Verify expected .d.ts entrypoints exist
-  for (const dts of ["index.d.ts", "proof.d.ts", "sarif.d.ts", "wasm.d.ts"]) {
+  for (const dts of [
+    "index.d.ts",
+    "proof.d.ts",
+    "sarif.d.ts",
+    "wasm.d.ts",
+    "wasm-linear.d.ts",
+  ]) {
     if (!fs.existsSync(path.join(DIST_DIR, dts))) {
       throw new Error(`Expected declaration file missing: dist/${dts}`);
     }
@@ -231,13 +290,15 @@ function buildAll() {
 }
 
 async function runSmoke(requireWasm) {
-  console.log("\n=== 5. Dual-backend smoke + createRequire sync check ===");
+  console.log("\n=== 5. Tri-backend smoke (JS ESM + Wasm-Linear + Wasm-GC) + createRequire sync check ===");
   const idxUrl = pathToFileURL(path.join(DIST_DIR, "index.js")).href;
   const wasmUrl = pathToFileURL(path.join(DIST_DIR, "wasm-node.js")).href;
+  const wasmLinearUrl = pathToFileURL(path.join(DIST_DIR, "wasm-linear-node.js")).href;
   const proofUrl = pathToFileURL(path.join(DIST_DIR, "proof.js")).href;
 
   const core = await import(idxUrl);
   const wasmMod = await import(wasmUrl);
+  const wasmLinearMod = await import(wasmLinearUrl);
   const proofMod = await import(proofUrl);
 
   if (core.VERSION !== EXPECTED_PACKAGE_VERSION) {
@@ -304,6 +365,25 @@ async function runSmoke(requireWasm) {
   }
   console.log("  [OK] JS ESM backend smoke passed");
 
+  // Always verify universal zero-import linear Wasm (works on Node 20/22/24, Safari, Workers)
+  const linRt = await wasmLinearMod.loadWasmLinearRuntime();
+  if (linRt.version() !== EXPECTED_VERSION) {
+    throw new Error(`Wasm-Linear version() mismatch: ${linRt.version()}`);
+  }
+  const linEng = linRt.createEngine({ enableProvenance: true });
+  try {
+    if (!(linEng instanceof core.Engine)) {
+      throw new Error("Shared Engine class check failed: linEng instanceof Engine === false");
+    }
+    const linOut = runScenario(linEng);
+    if (linOut !== jsOut) {
+      throw new Error(`JS ESM vs Wasm-Linear parity mismatch!\nJS:          ${jsOut}\nWASM-LINEAR: ${linOut}`);
+    }
+  } finally {
+    linEng.dispose();
+  }
+  console.log("  [OK] Wasm-Linear backend smoke passed (100% byte-exact parity + linEng instanceof Engine)");
+
   const wasmSupported = wasmMod.supportsWasmRuntime();
   console.log(`  Wasm-GC js-string runtime supported (Node ${process.version}): ${wasmSupported}`);
   if (!wasmSupported) {
@@ -312,7 +392,7 @@ async function runSmoke(requireWasm) {
         `--require-wasm set, but supportsWasmRuntime() returned false on Node ${process.version}`,
       );
     }
-    console.log("  [OK] Graceful fallback verified (supportsWasmRuntime() === false)");
+    console.log("  [OK] Graceful Wasm-GC fallback verified (supportsWasmRuntime() === false)");
     return;
   }
 
@@ -366,6 +446,7 @@ function runVerifyPack() {
     "esm-only",
     "--exclude-entrypoints",
     "./latticelog.wasm",
+    "./latticelog-universal.wasm",
   ]);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ll-core-verify-"));
@@ -406,8 +487,12 @@ function runVerifyPack() {
       "dist/wasm-browser.js",
       "dist/wasm-node.js",
       "dist/wasm.d.ts",
+      "dist/wasm-linear-browser.js",
+      "dist/wasm-linear-node.js",
+      "dist/wasm-linear.d.ts",
       "dist/bridge-js.js",
       "dist/latticelog_core.wasm",
+      "dist/latticelog_universal.wasm",
     ]) {
       if (!packedFiles.includes(reqFile)) {
         throw new Error(`Tarball missing required file: ${reqFile}`);
@@ -479,6 +564,12 @@ import {
   type WasmSource,
   type WasmRuntime,
 } from "@latticelog/core/wasm";
+import {
+  supportsWasmLinearRuntime,
+  loadWasmLinearRuntime,
+  createWasmLinearEngine,
+  type WasmLinearRuntime,
+} from "@latticelog/core/wasm-linear";
 
 export async function verifyTypes(src?: WasmSource): Promise<string> {
   const plan = validateProgram("rel A(x: Int).");
@@ -633,6 +724,13 @@ export async function verifyTypes(src?: WasmSource): Promise<string> {
     rtVer = rt.version();
     void rt.validateProgramWith("rel A(x: Int).", valOpts);
   }
+  if (supportsWasmLinearRuntime()) {
+    const lrt: WasmLinearRuntime = await loadWasmLinearRuntime(src);
+    rtVer = lrt.version();
+    const leng: Engine = await createWasmLinearEngine({ enableProvenance: false }, src);
+    leng.dispose();
+    void lrt.abiVersion();
+  }
   eng.dispose();
   void [plan, planWith, rows, rawJson, revivedErr, revivedVal, spec, formattedLines, formattedVal, sarifFlows, sarifJson, fp, kindOk, SARIF_SCHEMA_URL, SARIF_THREAD_FLOW_LOCATION_KINDS, float(1.5), interval(0, 10), valSet([1]), top(), custom(1, "00")];
   return summary + rtVer + DatalogError.name;
@@ -760,6 +858,10 @@ export function runBundledSmoke() {
       'import { loadWasmRuntime, supportsWasmRuntime } from "@latticelog/core/wasm";\nexport { loadWasmRuntime, supportsWasmRuntime };\n',
     );
     fs.writeFileSync(
+      path.join(consumerDir, "entry-wasm-linear.mjs"),
+      'import { loadWasmLinearRuntime, supportsWasmLinearRuntime } from "@latticelog/core/wasm-linear";\nexport { loadWasmLinearRuntime, supportsWasmLinearRuntime };\n',
+    );
+    fs.writeFileSync(
       path.join(consumerDir, "entry-proof.mjs"),
       'import { summarizeProofDag, formatProofTree } from "@latticelog/core/proof";\nexport { summarizeProofDag, formatProofTree };\n',
     );
@@ -798,7 +900,7 @@ export function runBundledSmoke() {
         }
       }
       console.log(
-        `  [OK] ${bundler.padEnd(8)} ${label.padEnd(6)} -> ${String(bytes).padStart(7)} B (${expectBridgeJs ? "runtime Engine OK" : "bridge-js leaked: NO"})`,
+        `  [OK] ${bundler.padEnd(8)} ${label.padEnd(11)} -> ${String(bytes).padStart(7)} B (${expectBridgeJs ? "runtime Engine OK" : "bridge-js leaked: NO"})`,
       );
     };
 
@@ -808,6 +910,7 @@ export function runBundledSmoke() {
     for (const [label, entry, conds, expectBridge] of [
       ["core", "entry-core.mjs", ["browser", "import"], true],
       ["wasm", "entry-wasm.mjs", ["workerd", "browser", "import"], false],
+      ["wasm-linear", "entry-wasm-linear.mjs", ["workerd", "browser", "import"], false],
       ["proof", "entry-proof.mjs", ["browser", "import"], false],
       ["sarif", "entry-sarif.mjs", ["browser", "import"], false],
     ]) {
@@ -843,6 +946,7 @@ export function runBundledSmoke() {
       for (const [label, entry, expectBridge] of [
         ["core", "entry-core.mjs", true],
         ["wasm", "entry-wasm.mjs", false],
+        ["wasm-linear", "entry-wasm-linear.mjs", false],
         ["proof", "entry-proof.mjs", false],
         ["sarif", "entry-sarif.mjs", false],
       ]) {
@@ -874,6 +978,7 @@ export function runBundledSmoke() {
       for (const [label, entry, expectBridge] of [
         ["core", "entry-core.mjs", true],
         ["wasm", "entry-wasm.mjs", false],
+        ["wasm-linear", "entry-wasm-linear.mjs", false],
         ["proof", "entry-proof.mjs", false],
         ["sarif", "entry-sarif.mjs", false],
       ]) {

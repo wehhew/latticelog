@@ -1,0 +1,155 @@
+name: Release
+
+permissions:
+  contents: read
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version override without leading v (e.g. 0.3.0; defaults to datalog/moon.mod version)"
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-version:
+    name: Validate release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve and validate release version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          MOD_VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' datalog/moon.mod)
+          if [ -z "$MOD_VER" ]; then
+            echo "Failed to parse version from datalog/moon.mod" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG_VER="${REF_NAME#v}"
+            if [ "$TAG_VER" != "$MOD_VER" ]; then
+              echo "Tag version ($TAG_VER) does not match datalog/moon.mod version ($MOD_VER)" >&2
+              exit 1
+            fi
+            REL_VER="$TAG_VER"
+          elif [ -n "$INPUT_VERSION" ]; then
+            REL_VER="$INPUT_VERSION"
+          else
+            REL_VER="$MOD_VER"
+          fi
+          if [[ "$REL_VER" == *$'\n'* || "$REL_VER" == *$'\r'* ]] || [[ ! "$REL_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid SemVer release version: $REL_VER" >&2
+            exit 1
+          fi
+          case "$REL_VER" in
+            *-*) IS_PRERELEASE="true" ;;
+            *)   IS_PRERELEASE="false" ;;
+          esac
+          printf 'version=%s\n' "$REL_VER" >> "$GITHUB_OUTPUT"
+          printf 'is_prerelease=%s\n' "$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $REL_VER (prerelease=$IS_PRERELEASE)"
+
+  build-wasm-universal:
+    name: Build zero-import linear Wasm artifact
+    needs: validate-version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify latticelog-universal.wasm + SHA-256 checksum
+        run: |
+          moon version --all
+          python3 scripts/check_version_sync.py
+          node scripts/build_wasm_universal.mjs --test --max-gz-kb 235
+          (cd bindings/wasm-universal/dist && sha256sum -c latticelog-universal.wasm.sha256)
+          ls -lh bindings/wasm-universal/dist/latticelog-universal.wasm bindings/wasm-universal/dist/latticelog-universal.wasm.sha256
+
+      - name: Upload universal Wasm release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: latticelog-universal-wasm
+          path: |
+            bindings/wasm-universal/dist/latticelog-universal.wasm
+            bindings/wasm-universal/dist/latticelog-universal.wasm.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Attach universal Wasm artifacts to GitHub Release
+    needs:
+      - validate-version
+      - build-wasm-universal
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download universal Wasm artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: latticelog-universal-wasm
+          path: release-assets
+
+      - name: Verify checksum and attach assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+          IS_PRERELEASE: ${{ needs.validate-version.outputs.is_prerelease }}
+        run: |
+          (cd release-assets && sha256sum -c latticelog-universal.wasm.sha256)
+          set +e
+          VIEW_OUT=$(gh release view "$TAG_NAME" --repo "$GH_REPO" 2>&1)
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            gh release upload "$TAG_NAME" \
+              --repo "$GH_REPO" \
+              release-assets/latticelog-universal.wasm \
+              release-assets/latticelog-universal.wasm.sha256 \
+              --clobber
+          elif printf '%s\n' "$VIEW_OUT" | grep -qi 'release not found'; then
+            PRERELEASE_FLAG=""
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_FLAG="--prerelease"
+            fi
+            gh release create "$TAG_NAME" \
+              --repo "$GH_REPO" \
+              release-assets/latticelog-universal.wasm \
+              release-assets/latticelog-universal.wasm.sha256 \
+              --title "$TAG_NAME" \
+              --generate-notes \
+              --draft \
+              $PRERELEASE_FLAG
+          else
+            echo "Unexpected error querying release for $TAG_NAME (exit $VIEW_RC):" >&2
+            printf '%s\n' "$VIEW_OUT" >&2
+            exit 1
+          fi

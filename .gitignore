@@ -33,9 +33,10 @@ Thumbs.db
 playground/web/dist/
 examples/k8s_yaml_audit/web/dist/
 
-# JS/TS npm binding compiled artifacts & local devDependencies
+# JS/TS npm binding & universal linear Wasm compiled artifacts & local devDependencies
 bindings/js/dist/
 bindings/js/node_modules/
+bindings/wasm-universal/dist/
 node_modules/
 *.tgz
 *.tsbuildinfo

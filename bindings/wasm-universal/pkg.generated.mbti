@@ -1,0 +1,19 @@
+// Generated file, DON'T EDIT IT
+package "wehhew/latticelog_wasm_universal"
+
+// Values
+pub fn ll_abi_version() -> Int32
+
+pub fn ll_alloc(Int32) -> Int32
+
+pub fn ll_exec(Int32, Int32, Int32, Int32) -> Int64
+
+pub fn ll_free(Int32, Int32) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

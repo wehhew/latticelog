@@ -26,6 +26,7 @@ def _build_fixture_repo(root: Path, ver: str = "0.2.2", js_ver: str | None = Non
     for mod_rel in (
         "playground/moon.mod",
         "bindings/js/bridge/moon.mod",
+        "bindings/wasm-universal/moon.mod",
         "tools/analysis_kit/moon.mod",
         "tools/ci_audit/moon.mod",
         "tools/codegen/moon.mod",
@@ -80,6 +81,10 @@ class VersionSyncTests(unittest.TestCase):
             ),
             (
                 "bindings/js/bridge/moon.mod",
+                lambda s: s.replace('version = "0.2.2"', 'version = "0.9.9"'),
+            ),
+            (
+                "bindings/wasm-universal/moon.mod",
                 lambda s: s.replace('version = "0.2.2"', 'version = "0.9.9"'),
             ),
             ("bindings/js/package.json", lambda s: s.replace('"0.2.3"', '"0.2.4"')),
